@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Copy,
   CreditCard,
+  Crown,
   Download,
   Gift,
   Heart,
@@ -3813,7 +3814,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   return (
                     <div
                       key={`fav-${item.id}`}
-                      className="group min-w-0 w-full max-w-full rounded-2xl border border-[#EFE2F5] bg-white overflow-hidden flex flex-col justify-between hover:border-[#9333EA] hover:shadow-md transition-all text-left"
+                      className={`group min-w-0 w-full max-w-full rounded-2xl border overflow-hidden flex flex-col justify-between transition-all text-left ${
+                        item.isGold
+                          ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/40 shadow-[0_6px_18px_-6px_rgba(180,83,9,0.28)] hover:border-[#B45309] hover:shadow-[0_10px_22px_-6px_rgba(180,83,9,0.38)]'
+                          : 'border-[#EFE2F5] bg-white hover:border-[#9333EA] hover:shadow-md'
+                      }`}
                     >
                       <div
                         role="button"
@@ -3827,7 +3832,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         }}
                         className="cursor-pointer min-w-0 w-full"
                       >
-                        <div className="aspect-square w-full max-w-full bg-gradient-to-br from-[#FDF2F8] to-[#F5F3FF] relative overflow-hidden border-b border-[#F4ECF8] flex items-center justify-center">
+                        <div
+                          className={`aspect-square w-full max-w-full relative overflow-hidden border-b flex items-center justify-center ${
+                            item.isGold
+                              ? 'bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7]/60 to-[#FDE68A]/35 border-[#F59E0B]/30'
+                              : 'bg-gradient-to-br from-[#FDF2F8] to-[#F5F3FF] border-[#F4ECF8]'
+                          }`}
+                        >
+                          {item.isGold && (
+                            <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[#92400E] via-[#FDE68A] to-[#92400E] z-10" />
+                          )}
                           {mainImg ? (
                             <img
                               src={getOptimizedMediaUrl(mainImg, 'image')}
@@ -3846,18 +3860,33 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           >
                             <Heart className="w-4 h-4 fill-[#DB2777]" />
                           </button>
-                          {discountPercent > 0 && (
-                            <span className="absolute top-2 left-2 rounded-md bg-[#15803D] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num">
-                              {discountPercent}% OFF
-                            </span>
+                          {(discountPercent > 0 || item.isGold) && (
+                            <div className="absolute top-2 left-2 flex flex-col items-start gap-1">
+                              {item.isGold && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#FEF3C7] shadow-xs">
+                                  <Crown className="w-2.5 h-2.5 text-[#FDE68A] shrink-0" />
+                                  <span>GOLD</span>
+                                </span>
+                              )}
+                              {discountPercent > 0 && (
+                                <span className="rounded-md bg-[#15803D] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num">
+                                  {discountPercent}% OFF
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
                         <div className="p-2.5 sm:p-3 space-y-1">
-                          <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                          <div
+                            className={`text-[10px] font-semibold flex items-center justify-between gap-1.5 ${
+                              item.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                            }`}
+                          >
                             <span className="truncate">{item.category}</span>
                             {item.isGold && (
-                              <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
-                                Gold
+                              <span className="inline-flex items-center gap-0.5 rounded border border-[#F59E0B]/60 bg-gradient-to-r from-[#78350F] to-[#B45309] px-1.5 py-0.5 text-[9px] font-bold text-[#FEF3C7] shrink-0">
+                                <Crown className="w-2.5 h-2.5 text-[#FDE68A]" />
+                                <span>Gold</span>
                               </span>
                             )}
                           </div>
@@ -3867,8 +3896,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         </div>
                       </div>
                       <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-1 space-y-2">
-                        <div className="font-mono-num flex items-baseline gap-1.5 flex-wrap">
-                          <span className="text-sm sm:text-base font-bold text-[#1F122B]">
+                        <div
+                          onClick={() => openProductDetail(item)}
+                          className="cursor-pointer font-mono-num flex items-baseline gap-1.5 flex-wrap"
+                        >
+                          <span
+                            className={`text-sm sm:text-base font-bold ${
+                              item.isGold ? 'text-[#78350F]' : 'text-[#1F122B]'
+                            }`}
+                          >
                             {formatCurrency(item.price, sym)}
                           </span>
                           {isBangladesh && (
@@ -4114,7 +4150,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     return (
                       <div
                         key={item.id}
-                        className="group min-w-0 w-full max-w-full rounded-2xl border border-[#EFE2F5] bg-white overflow-hidden flex flex-col justify-between hover:border-[#9333EA] hover:shadow-md transition-all text-left"
+                        className={`group min-w-0 w-full max-w-full rounded-2xl border overflow-hidden flex flex-col justify-between transition-all text-left ${
+                          item.isGold
+                            ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/40 shadow-[0_6px_18px_-6px_rgba(180,83,9,0.28)] hover:border-[#B45309] hover:shadow-[0_10px_22px_-6px_rgba(180,83,9,0.38)]'
+                            : 'border-[#EFE2F5] bg-white hover:border-[#9333EA] hover:shadow-md'
+                        }`}
                       >
                         <div
                           role="button"
@@ -4128,7 +4168,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           }}
                           className="cursor-pointer min-w-0 w-full"
                         >
-                          <div className="aspect-square w-full max-w-full bg-gradient-to-br from-[#FDF2F8] to-[#F5F3FF] relative overflow-hidden border-b border-[#F4ECF8] flex items-center justify-center">
+                          <div
+                            className={`aspect-square w-full max-w-full relative overflow-hidden border-b flex items-center justify-center ${
+                              item.isGold
+                                ? 'bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7]/60 to-[#FDE68A]/35 border-[#F59E0B]/30'
+                                : 'bg-gradient-to-br from-[#FDF2F8] to-[#F5F3FF] border-[#F4ECF8]'
+                            }`}
+                          >
+                            {item.isGold && (
+                              <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[#92400E] via-[#FDE68A] to-[#92400E] z-10" />
+                            )}
                             {mainImg ? (
                               <img
                                 src={getOptimizedMediaUrl(mainImg, 'image')}
@@ -4138,6 +4187,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               />
                             ) : (
                               <ShoppingBag className="w-8 h-8 text-[#C084FC]" />
+                            )}
+                            {item.isGold && (
+                              <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-md border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#FEF3C7] shadow-xs">
+                                <Crown className="w-2.5 h-2.5 text-[#FDE68A] shrink-0" />
+                                <span>GOLD</span>
+                              </span>
                             )}
                             <button
                               type="button"
@@ -4165,11 +4220,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             )}
                           </div>
                           <div className="p-2.5 sm:p-3 space-y-1">
-                            <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                            <div
+                              className={`text-[10px] font-semibold flex items-center justify-between gap-1.5 ${
+                                item.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                              }`}
+                            >
                               <span className="truncate">{item.category}</span>
                               {item.isGold && (
-                                <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
-                                  Gold
+                                <span className="inline-flex items-center gap-0.5 rounded border border-[#F59E0B]/60 bg-gradient-to-r from-[#78350F] to-[#B45309] px-1.5 py-0.5 text-[9px] font-bold text-[#FEF3C7] shrink-0">
+                                  <Crown className="w-2.5 h-2.5 text-[#FDE68A]" />
+                                  <span>Gold</span>
                                 </span>
                               )}
                             </div>
@@ -4183,9 +4243,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             )}
                           </div>
                         </div>
-                        <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-1 space-y-2">
+                        <div
+                          onClick={() => openProductDetail(item)}
+                          className="cursor-pointer px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-1"
+                        >
                           <div className="font-mono-num flex items-baseline gap-1.5 flex-wrap">
-                            <span className="text-sm sm:text-base font-bold text-[#1F122B]">
+                            <span
+                              className={`text-sm sm:text-base font-bold ${
+                                item.isGold ? 'text-[#78350F]' : 'text-[#1F122B]'
+                              }`}
+                            >
                               {formatCurrency(item.price, sym)}
                             </span>
                             {isBangladesh && (
@@ -4199,24 +4266,6 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                   {formatCurrency(item.originalPrice, sym)}
                                 </span>
                               )}
-                          </div>
-                          <div className="grid grid-cols-[auto_1fr] gap-1.5">
-                            <button
-                              type="button"
-                              disabled={addingToCart}
-                              onClick={() => handleAddToCartAction(item, 1)}
-                              title="Add to Cart"
-                              className="inline-flex items-center justify-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-[11px] font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
-                            >
-                              <ShoppingCart className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openProductDetail(item)}
-                              className="rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-1.5 px-2 text-center text-[11px] font-semibold text-white hover:opacity-95 cursor-pointer"
-                            >
-                              View &amp; Order
-                            </button>
                           </div>
                         </div>
                       </div>
@@ -4869,14 +4918,27 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                   return (
                                     <div
                                       key={`fallback-${item.id}`}
-                                      className="rounded-xl sm:rounded-2xl border border-[#EFE2F5] bg-white overflow-hidden flex flex-col justify-between hover:border-[#9333EA] transition-all text-left"
+                                      className={`rounded-xl sm:rounded-2xl border overflow-hidden flex flex-col justify-between transition-all text-left ${
+                                        item.isGold
+                                          ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/40 shadow-[0_6px_18px_-6px_rgba(180,83,9,0.28)] hover:border-[#B45309]'
+                                          : 'border-[#EFE2F5] bg-white hover:border-[#9333EA]'
+                                      }`}
                                     >
                                       <button
                                         type="button"
                                         onClick={() => openProductDetail(item)}
                                         className="cursor-pointer w-full text-left"
                                       >
-                                        <div className="aspect-square w-full bg-[#FDF9FC] border-b border-[#F4ECF8] overflow-hidden flex items-center justify-center">
+                                        <div
+                                          className={`aspect-square w-full border-b relative overflow-hidden flex items-center justify-center ${
+                                            item.isGold
+                                              ? 'bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7]/60 to-[#FDE68A]/35 border-[#F59E0B]/30'
+                                              : 'bg-[#FDF9FC] border-[#F4ECF8]'
+                                          }`}
+                                        >
+                                          {item.isGold && (
+                                            <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[#92400E] via-[#FDE68A] to-[#92400E]" />
+                                          )}
                                           {mainImg ? (
                                             <img
                                               src={getOptimizedMediaUrl(mainImg, 'image')}
@@ -4887,20 +4949,35 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                           ) : (
                                             <ShoppingBag className="w-8 h-8 text-[#C084FC]" />
                                           )}
+                                          {item.isGold && (
+                                            <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#FEF3C7] shadow-xs">
+                                              <Crown className="w-2.5 h-2.5 text-[#FDE68A] shrink-0" />
+                                              <span>GOLD</span>
+                                            </span>
+                                          )}
                                         </div>
                                         <div className="p-2 sm:p-2.5 space-y-1">
-                                          <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                          <div
+                                            className={`text-[10px] font-semibold flex items-center justify-between gap-1.5 ${
+                                              item.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                                            }`}
+                                          >
                                             <span className="truncate">{item.category}</span>
                                             {item.isGold && (
-                                              <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
-                                                Gold
+                                              <span className="inline-flex items-center gap-0.5 rounded border border-[#F59E0B]/60 bg-gradient-to-r from-[#78350F] to-[#B45309] px-1.5 py-0.5 text-[9px] font-bold text-[#FEF3C7] shrink-0">
+                                                <Crown className="w-2.5 h-2.5 text-[#FDE68A]" />
+                                                <span>Gold</span>
                                               </span>
                                             )}
                                           </div>
                                           <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
                                             {item.name}
                                           </div>
-                                          <div className="font-mono-num text-xs sm:text-sm font-bold text-[#1F122B]">
+                                          <div
+                                            className={`font-mono-num text-xs sm:text-sm font-bold ${
+                                              item.isGold ? 'text-[#78350F]' : 'text-[#1F122B]'
+                                            }`}
+                                          >
                                             {isBangladesh
                                               ? formatBdt(convertInrToBdt(item.price, bdtRate))
                                               : formatCurrency(item.price, sym)}
@@ -4950,9 +5027,19 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                         key={`rv-${rv.id}`}
                                         type="button"
                                         onClick={() => openProductDetail(rv)}
-                                        className="w-28 sm:w-32 shrink-0 rounded-xl border border-[#EFE2F5] bg-[#FDFBFE] hover:border-[#9333EA] overflow-hidden text-left cursor-pointer transition-colors"
+                                        className={`w-28 sm:w-32 shrink-0 rounded-xl border overflow-hidden text-left cursor-pointer transition-colors ${
+                                          rv.isGold
+                                            ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/30 hover:border-[#B45309]'
+                                            : 'border-[#EFE2F5] bg-[#FDFBFE] hover:border-[#9333EA]'
+                                        }`}
                                       >
-                                        <div className="aspect-square w-full bg-[#FAF5FF] overflow-hidden flex items-center justify-center border-b border-[#F4ECF8]">
+                                        <div
+                                          className={`aspect-square w-full relative overflow-hidden flex items-center justify-center border-b ${
+                                            rv.isGold
+                                              ? 'bg-[#FFFBEB] border-[#F59E0B]/30'
+                                              : 'bg-[#FAF5FF] border-[#F4ECF8]'
+                                          }`}
+                                        >
                                           {rvImg ? (
                                             <img
                                               src={getOptimizedMediaUrl(rvImg, 'image')}
@@ -4963,12 +5050,22 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                           ) : (
                                             <ShoppingBag className="w-5 h-5 text-[#C084FC]" />
                                           )}
+                                          {rv.isGold && (
+                                            <span className="absolute top-1 left-1 inline-flex items-center gap-0.5 rounded border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] to-[#B45309] px-1 py-0.5 text-[8px] font-bold text-[#FEF3C7]">
+                                              <Crown className="w-2 h-2 text-[#FDE68A]" />
+                                              <span>GOLD</span>
+                                            </span>
+                                          )}
                                         </div>
                                         <div className="p-1.5 space-y-0.5">
                                           <div className="text-[11px] font-bold text-[#1F122B] truncate">
                                             {rv.name}
                                           </div>
-                                          <div className="text-[10px] font-mono-num font-bold text-[#7E22CE]">
+                                          <div
+                                            className={`text-[10px] font-mono-num font-bold ${
+                                              rv.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                                            }`}
+                                          >
                                             {isBangladesh
                                               ? formatBdt(convertInrToBdt(rv.price, bdtRate))
                                               : formatCurrency(rv.price, sym)}
@@ -4999,10 +5096,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             return (
                               <div
                                 key={renderKey}
-                                className={`group min-w-0 w-full max-w-full rounded-xl sm:rounded-2xl border bg-white overflow-hidden flex flex-col justify-between hover:border-[#9333EA] hover:shadow-md transition-all text-left ${
-                                  item.highlighted
-                                    ? 'border-[#DB2777]/60 ring-1 ring-[#DB2777]/20'
-                                    : 'border-[#EFE2F5]'
+                                className={`group min-w-0 w-full max-w-full rounded-xl sm:rounded-2xl border overflow-hidden flex flex-col justify-between transition-all text-left ${
+                                  item.isGold
+                                    ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/45 shadow-[0_6px_18px_-6px_rgba(180,83,9,0.28)] hover:border-[#B45309] hover:shadow-[0_10px_22px_-6px_rgba(180,83,9,0.4)]'
+                                    : item.highlighted
+                                      ? 'bg-white border-[#DB2777]/60 ring-1 ring-[#DB2777]/20 hover:border-[#9333EA] hover:shadow-md'
+                                      : 'bg-white border-[#EFE2F5] hover:border-[#9333EA] hover:shadow-md'
                                 }`}
                               >
                                 <div
@@ -5017,7 +5116,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                   }}
                                   className="cursor-pointer min-w-0 w-full"
                                 >
-                                  <div className="aspect-square w-full max-w-full bg-gradient-to-br from-[#FDF2F8] to-[#F5F3FF] relative overflow-hidden border-b border-[#F4ECF8] flex items-center justify-center">
+                                  <div
+                                    className={`aspect-square w-full max-w-full relative overflow-hidden border-b flex items-center justify-center ${
+                                      item.isGold
+                                        ? 'bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7]/60 to-[#FDE68A]/35 border-[#F59E0B]/30'
+                                        : 'bg-gradient-to-br from-[#FDF2F8] to-[#F5F3FF] border-[#F4ECF8]'
+                                    }`}
+                                  >
+                                    {item.isGold && (
+                                      <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[#92400E] via-[#FDE68A] to-[#92400E] z-10" />
+                                    )}
                                     {mainImg ? (
                                       <img
                                         src={getOptimizedMediaUrl(mainImg, 'image')}
@@ -5030,6 +5138,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                       <ShoppingBag className="w-8 h-8 text-[#C084FC]" />
                                     )}
                                     <div className="absolute top-1.5 left-1.5 flex flex-col items-start gap-1">
+                                      {item.isGold && (
+                                        <span className="inline-flex items-center gap-1 rounded-md border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#FEF3C7] shadow-xs">
+                                          <Crown className="w-2.5 h-2.5 text-[#FDE68A] shrink-0" />
+                                          <span>GOLD</span>
+                                        </span>
+                                      )}
                                       {item.highlighted && (
                                         <span className="rounded-md bg-[#DB2777] px-1.5 py-0.5 text-[10px] font-bold text-white">
                                           Featured
@@ -5082,11 +5196,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                   </div>
 
                                   <div className="p-2 sm:p-3 space-y-1">
-                                    <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                    <div
+                                      className={`text-[10px] font-semibold flex items-center justify-between gap-1.5 ${
+                                        item.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                                      }`}
+                                    >
                                       <span className="truncate">{item.category}</span>
                                       {item.isGold && (
-                                        <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
-                                          Gold
+                                        <span className="inline-flex items-center gap-0.5 rounded border border-[#F59E0B]/60 bg-gradient-to-r from-[#78350F] to-[#B45309] px-1.5 py-0.5 text-[9px] font-bold text-[#FEF3C7] shrink-0">
+                                          <Crown className="w-2.5 h-2.5 text-[#FDE68A]" />
+                                          <span>Gold</span>
                                         </span>
                                       )}
                                     </div>
@@ -5120,9 +5239,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                   </div>
                                 </div>
 
-                                  <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-1 space-y-2">
+                                  <div
+                                    onClick={() => openProductDetail(item)}
+                                    className="cursor-pointer px-2 sm:px-3 pb-2.5 sm:pb-3 pt-1 space-y-1.5"
+                                  >
                                     <div className="font-mono-num flex items-baseline gap-1.5 flex-wrap">
-                                      <span className="text-sm sm:text-base font-bold text-[#1F122B]">
+                                      <span
+                                        className={`text-sm sm:text-base font-bold ${
+                                          item.isGold ? 'text-[#78350F]' : 'text-[#1F122B]'
+                                        }`}
+                                      >
                                         {formatCurrency(item.price, sym)}
                                       </span>
                                       {isBangladesh && (
@@ -5147,27 +5273,6 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                         <span>Free Delivery Eligible</span>
                                       </div>
                                     )}
-
-                                    <div className="grid grid-cols-[auto_1fr] gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={addingToCart}
-                                        onClick={() =>
-                                          handleAddToCartAction(item, 1)
-                                        }
-                                        title="Add to Cart"
-                                        className="inline-flex items-center justify-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-[11px] font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
-                                      >
-                                        <ShoppingCart className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => openProductDetail(item)}
-                                        className="rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-1.5 px-2 text-center text-[11px] font-semibold text-white hover:opacity-95 cursor-pointer"
-                                      >
-                                        View &amp; Order
-                                      </button>
-                                    </div>
                                   </div>
                                 </div>
                               );
@@ -5200,14 +5305,27 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                     return (
                                       <div
                                         key={`sparse-fb-${item.id}`}
-                                        className="rounded-xl sm:rounded-2xl border border-[#EFE2F5] bg-white overflow-hidden flex flex-col justify-between hover:border-[#9333EA] transition-all text-left"
+                                        className={`rounded-xl sm:rounded-2xl border overflow-hidden flex flex-col justify-between transition-all text-left ${
+                                          item.isGold
+                                            ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/40 shadow-[0_6px_18px_-6px_rgba(180,83,9,0.28)] hover:border-[#B45309]'
+                                            : 'border-[#EFE2F5] bg-white hover:border-[#9333EA]'
+                                        }`}
                                       >
                                         <button
                                           type="button"
                                           onClick={() => openProductDetail(item)}
                                           className="cursor-pointer w-full text-left"
                                         >
-                                          <div className="aspect-square w-full bg-[#FDF9FC] border-b border-[#F4ECF8] overflow-hidden flex items-center justify-center">
+                                          <div
+                                            className={`aspect-square w-full border-b relative overflow-hidden flex items-center justify-center ${
+                                              item.isGold
+                                                ? 'bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7]/60 to-[#FDE68A]/35 border-[#F59E0B]/30'
+                                                : 'bg-[#FDF9FC] border-[#F4ECF8]'
+                                            }`}
+                                          >
+                                            {item.isGold && (
+                                              <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[#92400E] via-[#FDE68A] to-[#92400E]" />
+                                            )}
                                             {mainImg ? (
                                               <img
                                                 src={getOptimizedMediaUrl(mainImg, 'image')}
@@ -5218,20 +5336,35 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                             ) : (
                                               <ShoppingBag className="w-8 h-8 text-[#C084FC]" />
                                             )}
+                                            {item.isGold && (
+                                              <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#FEF3C7] shadow-xs">
+                                                <Crown className="w-2.5 h-2.5 text-[#FDE68A] shrink-0" />
+                                                <span>GOLD</span>
+                                              </span>
+                                            )}
                                           </div>
                                           <div className="p-2 sm:p-2.5 space-y-1">
-                                            <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                            <div
+                                              className={`text-[10px] font-semibold flex items-center justify-between gap-1.5 ${
+                                                item.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                                              }`}
+                                            >
                                               <span className="truncate">{item.category}</span>
                                               {item.isGold && (
-                                                <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
-                                                  Gold
+                                                <span className="inline-flex items-center gap-0.5 rounded border border-[#F59E0B]/60 bg-gradient-to-r from-[#78350F] to-[#B45309] px-1.5 py-0.5 text-[9px] font-bold text-[#FEF3C7] shrink-0">
+                                                  <Crown className="w-2.5 h-2.5 text-[#FDE68A]" />
+                                                  <span>Gold</span>
                                                 </span>
                                               )}
                                             </div>
                                             <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
                                               {item.name}
                                             </div>
-                                            <div className="font-mono-num text-xs sm:text-sm font-bold text-[#1F122B]">
+                                            <div
+                                              className={`font-mono-num text-xs sm:text-sm font-bold ${
+                                                item.isGold ? 'text-[#78350F]' : 'text-[#1F122B]'
+                                              }`}
+                                            >
                                               {isBangladesh
                                                 ? formatBdt(convertInrToBdt(item.price, bdtRate))
                                                 : formatCurrency(item.price, sym)}
@@ -5487,8 +5620,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 })()}
 
                 <div className="space-y-4">
-                  <div className="space-y-2 rounded-2xl border border-[#EFE2F5] bg-white p-4">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#7E22CE]">
+                  <div
+                    className={`space-y-2 rounded-2xl border p-4 ${
+                      selectedProduct.isGold
+                        ? 'border-[#D4AF37] bg-gradient-to-br from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/50 ring-1 ring-[#F59E0B]/35'
+                        : 'border-[#EFE2F5] bg-white'
+                    }`}
+                  >
+                    <div
+                      className={`flex flex-wrap items-center gap-2 text-xs font-semibold ${
+                        selectedProduct.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                      }`}
+                    >
                       <span>
                         {selectedProduct.category}
                         {selectedProduct.subCategory
@@ -5496,8 +5639,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           : ''}
                       </span>
                       {selectedProduct.isGold && (
-                        <span className="inline-flex items-center rounded-md border border-[#F59E0B]/45 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
-                          Gold Product
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E] px-2 py-0.5 text-[11px] font-bold text-[#FEF3C7] shadow-xs">
+                          <Crown className="w-3 h-3 text-[#FDE68A]" />
+                          <span>Gold Luxury Collection</span>
                         </span>
                       )}
                     </div>
@@ -6135,7 +6279,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             return (
                               <div
                                 key={rec.id}
-                                className="rounded-2xl border border-[#EFE2F5] bg-white overflow-hidden flex flex-col justify-between hover:border-[#9333EA] transition-all"
+                                className={`rounded-2xl border overflow-hidden flex flex-col justify-between transition-all ${
+                                  rec.isGold
+                                    ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/40 hover:border-[#B45309]'
+                                    : 'border-[#EFE2F5] bg-white hover:border-[#9333EA]'
+                                }`}
                               >
                                 <button
                                   type="button"
@@ -6151,7 +6299,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                   }}
                                   className="text-left w-full cursor-pointer"
                                 >
-                                  <div className="aspect-square w-full bg-[#FDF9FC] border-b border-[#F4ECF8] overflow-hidden flex items-center justify-center">
+                                  <div
+                                    className={`aspect-square w-full border-b relative overflow-hidden flex items-center justify-center ${
+                                      rec.isGold
+                                        ? 'bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7]/60 to-[#FDE68A]/35 border-[#F59E0B]/30'
+                                        : 'bg-[#FDF9FC] border-[#F4ECF8]'
+                                    }`}
+                                  >
+                                    {rec.isGold && (
+                                      <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[#92400E] via-[#FDE68A] to-[#92400E]" />
+                                    )}
                                     {recImg ? (
                                       <img
                                         src={getOptimizedMediaUrl(recImg, 'image')}
@@ -6162,20 +6319,35 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                     ) : (
                                       <ShoppingBag className="w-6 h-6 text-[#C084FC]" />
                                     )}
+                                    {rec.isGold && (
+                                      <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md border border-[#FCD34D]/80 bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#FEF3C7] shadow-xs">
+                                        <Crown className="w-2.5 h-2.5 text-[#FDE68A] shrink-0" />
+                                        <span>GOLD</span>
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="p-2.5 space-y-1">
-                                    <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                    <div
+                                      className={`text-[10px] font-semibold flex items-center justify-between gap-1.5 ${
+                                        rec.isGold ? 'text-[#92400E]' : 'text-[#7E22CE]'
+                                      }`}
+                                    >
                                       <span className="truncate">{rec.category}</span>
                                       {rec.isGold && (
-                                        <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
-                                          Gold
+                                        <span className="inline-flex items-center gap-0.5 rounded border border-[#F59E0B]/60 bg-gradient-to-r from-[#78350F] to-[#B45309] px-1.5 py-0.5 text-[9px] font-bold text-[#FEF3C7] shrink-0">
+                                          <Crown className="w-2.5 h-2.5 text-[#FDE68A]" />
+                                          <span>Gold</span>
                                         </span>
                                       )}
                                     </div>
                                     <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
                                       {rec.name}
                                     </div>
-                                    <div className="font-mono-num text-xs font-bold text-[#1F122B]">
+                                    <div
+                                      className={`font-mono-num text-xs font-bold ${
+                                        rec.isGold ? 'text-[#78350F]' : 'text-[#1F122B]'
+                                      }`}
+                                    >
                                       {recPriceLabel}
                                     </div>
                                   </div>
