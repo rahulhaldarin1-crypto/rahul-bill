@@ -1010,6 +1010,44 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const filteredShoppingItems = smartSearchEvaluation.items;
   const searchRescuedWithFuzzy = smartSearchEvaluation.fuzzyUsed;
 
+  const [feedLoopCycles, setFeedLoopCycles] = useState(1);
+  const feedLoopSentinelRef = useRef<HTMLDivElement | null>(null);
+  const lastFeedLoopAtRef = useRef(0);
+
+  useEffect(() => {
+    setFeedLoopCycles(1);
+    lastFeedLoopAtRef.current = 0;
+  }, [
+    filteredShoppingItems.length,
+    shoppingCategory,
+    searchQuery,
+    sortBy,
+    genderFilter,
+    priceRangeFilter,
+    minDiscountFilter,
+    minRatingFilter,
+    inStockOnlyFilter,
+    sectionTab,
+  ]);
+
+  const loopedShoppingItems = useMemo(() => {
+    if (filteredShoppingItems.length === 0) return [];
+    const out: Array<{
+      item: PublicShopProduct;
+      renderKey: string;
+    }> = [];
+    for (let cycle = 0; cycle < feedLoopCycles; cycle += 1) {
+      for (let idx = 0; idx < filteredShoppingItems.length; idx += 1) {
+        const item = filteredShoppingItems[idx];
+        out.push({
+          item,
+          renderKey: cycle === 0 ? item.id : `${item.id}__loop-${cycle}-${idx}`,
+        });
+      }
+    }
+    return out;
+  }, [filteredShoppingItems, feedLoopCycles]);
+
   const recentlyViewedItems = useMemo(() => {
     if (recentlyViewedIds.length === 0 || shoppingItems.length === 0) return [];
     const byCanonical = new Map<string, PublicShopProduct>();
@@ -1190,6 +1228,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
   interface CustomerHistorySnapshot {
     ggType: 'customer-state';
+    view?: 'home' | 'product';
+    path?: string;
+    productId?: string | null;
     portalView: CustomerPortalView;
     viewingSellerId: string | null;
     accountTab: CustomerDashboardTab;
@@ -1217,6 +1258,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const currentCustomerSnapshot: CustomerHistorySnapshot = useMemo(
     () => ({
       ggType: 'customer-state',
+      ...(selectedProduct?.id
+        ? { view: 'product' as const, productId: selectedProduct.id }
+        : portalView === 'shop' &&
+            !viewingSellerId &&
+            !authModalOpen &&
+            !activeSheet
+          ? { view: 'home' as const, path: '/' }
+          : {}),
       portalView,
       viewingSellerId,
       accountTab,
@@ -1238,6 +1287,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
   const shoppingItemsRef = useRef(shoppingItems);
   shoppingItemsRef.current = shoppingItems;
+  const selectedProductRef = useRef(selectedProduct);
+  selectedProductRef.current = selectedProduct;
   const prevCustomerSnapRef = useRef<CustomerHistorySnapshot>(currentCustomerSnapshot);
   const customerDepthRef = useRef(0);
   const skipCustomerPushRef = useRef(false);
@@ -1251,29 +1302,40 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       customerInitializedRef.current = true;
       prevCustomerSnapRef.current = currentCustomerSnapshot;
       try {
-        const existing = window.history.state as { ggType?: string } | null;
+        const existing = window.history.state as {
+          ggType?: string;
+          view?: string;
+          productId?: string | null;
+        } | null;
+        const entryUrlObj = new URL(window.location.href);
+        const entryQueryProdId = (entryUrlObj.searchParams.get('product') || '').trim();
+        const entryPathMatch = entryUrlObj.pathname.match(/^\/product\/([^/]+)/i);
+        const entryPathProdId = entryPathMatch
+          ? decodeURIComponent(entryPathMatch[1]).trim()
+          : '';
+        const entryProductKey = entryQueryProdId || entryPathProdId;
+
+        if (
+          existing?.ggType === 'customer-state' &&
+          existing?.view === 'product' &&
+          entryProductKey
+        ) {
+          customerDepthRef.current = 1;
+          directProductEntryRef.current =
+            currentCustomerSnapshot.selectedProductId === null;
+          return;
+        }
+
         if (
           existing?.ggType !== 'customer-state' &&
           existing?.ggType !== 'seller-sub' &&
           existing?.ggType !== 'products-sub'
         ) {
-          const entryUrlObj = new URL(window.location.href);
-          const hasEntryProductParam = Boolean(
-            (entryUrlObj.searchParams.get('product') || '').trim()
-          );
-          const isEntryProductPath = /^\/product\/[^/]+/i.test(
-            entryUrlObj.pathname
-          );
-          if (hasEntryProductParam || isEntryProductPath) {
-            const baseUrlObj = new URL(window.location.href);
-            baseUrlObj.searchParams.delete('product');
-            if (/^\/product\/[^/]+/i.test(baseUrlObj.pathname)) {
-              baseUrlObj.pathname = '/';
-            }
-            const baseHomeUrl =
-              baseUrlObj.pathname + baseUrlObj.search + baseUrlObj.hash || '/';
+          if (entryProductKey) {
             const baseHomeSnap: CustomerHistorySnapshot = {
               ggType: 'customer-state',
+              view: 'home',
+              path: '/',
               portalView: 'shop',
               viewingSellerId: null,
               accountTab: 'cart',
@@ -1282,10 +1344,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               authModalOpen: false,
               activeSheet: null,
             };
-            window.history.replaceState(baseHomeSnap, '', baseHomeUrl);
-            window.history.pushState(currentCustomerSnapshot, '', currUrl);
+            const initialProductSnap: CustomerHistorySnapshot = {
+              ...currentCustomerSnapshot,
+              view: 'product',
+              productId: entryProductKey,
+              selectedProductId:
+                currentCustomerSnapshot.selectedProductId || entryProductKey,
+            };
+            window.history.replaceState(baseHomeSnap, '', '/');
+            window.history.pushState(initialProductSnap, '', currUrl);
             customerDepthRef.current = 1;
-            directProductEntryRef.current = currentCustomerSnapshot.selectedProductId === null;
+            directProductEntryRef.current =
+              currentCustomerSnapshot.selectedProductId === null;
           } else {
             window.history.replaceState(currentCustomerSnapshot, '', currUrl);
           }
@@ -1380,12 +1450,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           ggType: 'customer-state',
         };
         const incomingSig = buildCustomerSig(customerState);
-        if (incomingSig === buildCustomerSig(prevCustomerSnapRef.current)) {
+        const returningToHomeFromProduct =
+          (customerState.view === 'home' || !customerState.selectedProductId) &&
+          (selectedProductRef.current !== null || directProductEntryRef.current);
+        if (
+          !returningToHomeFromProduct &&
+          incomingSig === buildCustomerSig(prevCustomerSnapRef.current)
+        ) {
           // Child overlay (SellerHubView or ProductsView) popped back onto this customer-state level
           return;
         }
         customerDepthRef.current = Math.max(0, customerDepthRef.current - 1);
-        if (directProductEntryRef.current && !customerState.selectedProductId) {
+        if (!customerState.selectedProductId) {
           directProductEntryRef.current = false;
           handledQueryProductRef.current = true;
         }
@@ -2366,8 +2442,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       upsertMeta('property', 'og:locale', 'en_IN');
       upsertMeta('property', 'og:title', selectedProduct.name);
       upsertMeta('property', 'og:description', productDescription);
-      upsertMeta('property', 'og:type', 'website');
+      upsertMeta('property', 'og:type', 'product');
       upsertMeta('property', 'og:url', shareUrl);
+      if (selectedProduct.price > 0) {
+        upsertMeta('property', 'product:price:amount', selectedProduct.price.toFixed(2));
+        upsertMeta('property', 'product:price:currency', 'INR');
+      } else {
+        removeMeta('property', 'product:price:amount');
+        removeMeta('property', 'product:price:currency');
+      }
       upsertMeta('property', 'og:image', primaryHttpImage);
       upsertMeta('property', 'og:image:secure_url', primaryHttpImage);
       if (primaryHttpImage.includes('w_1200,h_1200,c_pad')) {
@@ -2399,8 +2482,6 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       upsertMeta('name', 'twitter:description', productDescription);
       upsertMeta('name', 'twitter:image', primaryHttpImage);
       upsertMeta('name', 'twitter:image:alt', selectedProduct.name);
-      removeMeta('property', 'product:price:amount');
-      removeMeta('property', 'product:price:currency');
     } else {
       document.title = defaultTitle;
       upsertMeta('name', 'description', defaultDescription);
@@ -2423,6 +2504,64 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       removeMeta('property', 'product:price:currency');
     }
   }, [selectedProduct, sym]);
+
+  useEffect(() => {
+    const isShopFeedActive =
+      portalView === 'shop' &&
+      hasShoppingContent &&
+      (sectionTab === 'all' || sectionTab === 'shopping') &&
+      filteredShoppingItems.length > 0;
+    if (!isShopFeedActive) return;
+
+    const advanceLoopCycleIfNearEnd = (triggeredByScroll: boolean) => {
+      const sentinel = feedLoopSentinelRef.current;
+      if (!sentinel) return;
+      const rect = sentinel.getBoundingClientRect();
+      if (rect.top > window.innerHeight + 450) return;
+
+      const now = Date.now();
+      if (now - lastFeedLoopAtRef.current < 140) return;
+
+      const userHasScrolled = window.scrollY > 24;
+      const canExtendShortFeedOnce =
+        feedLoopCycles === 1 && filteredShoppingItems.length >= 4;
+      if (!triggeredByScroll && !userHasScrolled && !canExtendShortFeedOnce) {
+        return;
+      }
+
+      lastFeedLoopAtRef.current = now;
+      setFeedLoopCycles((prev) => prev + 1);
+    };
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              if (entries.some((entry) => entry.isIntersecting)) {
+                advanceLoopCycleIfNearEnd(false);
+              }
+            },
+            { rootMargin: '0px 0px 450px 0px' }
+          )
+        : null;
+
+    if (observer && feedLoopSentinelRef.current) {
+      observer.observe(feedLoopSentinelRef.current);
+    }
+
+    const handleScroll = () => advanceLoopCycleIfNearEnd(true);
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [
+    portalView,
+    hasShoppingContent,
+    sectionTab,
+    filteredShoppingItems.length,
+    feedLoopCycles,
+  ]);
 
   const closeProductModal = () => {
     setSelectedProduct(null);
@@ -4322,7 +4461,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             )}
 
                           <div className="w-full max-w-full grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-3">
-                            {filteredShoppingItems.map((item) => {
+                            {loopedShoppingItems.map(({ item, renderKey }) => {
                             const discountPercent =
                               item.originalPrice &&
                               item.originalPrice > item.price
@@ -4338,7 +4477,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
                             return (
                               <div
-                                key={item.id}
+                                key={renderKey}
                                 className={`group min-w-0 w-full max-w-full rounded-xl sm:rounded-2xl border bg-white overflow-hidden flex flex-col justify-between hover:border-[#9333EA] hover:shadow-md transition-all text-left ${
                                   item.highlighted
                                     ? 'border-[#DB2777]/60 ring-1 ring-[#DB2777]/20'
@@ -4362,6 +4501,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                       <img
                                         src={getOptimizedMediaUrl(mainImg, 'image')}
                                         alt={item.name}
+                                        loading="lazy"
                                         referrerPolicy="no-referrer"
                                         className="w-full h-full max-w-full object-cover block group-hover:scale-105 transition-transform duration-300"
                                       />
@@ -4512,6 +4652,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               );
                             })}
                           </div>
+                          <div
+                            ref={feedLoopSentinelRef}
+                            className="h-1 w-full pointer-events-none"
+                            aria-hidden="true"
+                          />
 
                           {hasActiveCatalogFilter &&
                             filteredShoppingItems.length > 0 &&

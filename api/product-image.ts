@@ -103,21 +103,26 @@ function formatSocialCloudinaryUrl(url: string): string {
   if (idx === -1) return url;
 
   const prefix = url.slice(0, idx + marker.length);
-  const rest = url.slice(idx + marker.length);
+  let rest = url.slice(idx + marker.length);
+  if (/^s--[A-Za-z0-9_-]+--\//.test(rest)) {
+    return url;
+  }
   const socialTransform = 'f_jpg,q_auto:good,w_1200,h_1200,c_pad,b_white';
 
-  const firstSlash = rest.indexOf('/');
-  if (firstSlash === -1) {
-    return `${prefix}${socialTransform}/${rest}`;
-  }
-
-  const firstSeg = rest.slice(0, firstSlash);
-  const afterFirst = rest.slice(firstSlash + 1);
-  if (
-    !/^v\d+$/.test(firstSeg) &&
-    /(^|,)(?:f_|q_|w_|h_|c_|b_|dpr_|ar_)[a-z0-9_.:-]+/i.test(firstSeg)
-  ) {
-    return `${prefix}${socialTransform}/${afterFirst}`;
+  while (true) {
+    const firstSlash = rest.indexOf('/');
+    if (firstSlash === -1) {
+      return `${prefix}${socialTransform}/${rest}`;
+    }
+    const firstSeg = rest.slice(0, firstSlash);
+    if (
+      !/^v\d+$/.test(firstSeg) &&
+      /(^|,)(?:f_|q_|w_|h_|c_|b_|dpr_|ar_|e_|g_|t_)[a-z0-9_.:-]+/i.test(firstSeg)
+    ) {
+      rest = rest.slice(firstSlash + 1);
+      continue;
+    }
+    break;
   }
 
   return `${prefix}${socialTransform}/${rest}`;
@@ -202,7 +207,7 @@ async function findProductRecord(
   const cleanKey = String(rawKey || '').trim();
   if (!cleanKey) return null;
 
-  const strippedCatId = cleanKey.startsWith('cat-')
+  const strippedCatId = /^cat-/i.test(cleanKey)
     ? cleanKey.slice(4).trim()
     : cleanKey;
 
@@ -211,6 +216,12 @@ async function findProductRecord(
       await fetchFirestoreJson(`products/${encodeURIComponent(strippedCatId)}`)
     );
     if (direct) return direct;
+  }
+  if (strippedCatId !== cleanKey && /^[a-zA-Z0-9_-]{1,128}$/.test(cleanKey)) {
+    const directRaw = decodeFirestoreDocument(
+      await fetchFirestoreJson(`products/${encodeURIComponent(cleanKey)}`)
+    );
+    if (directRaw) return directRaw;
   }
 
   const normalizedTarget = cleanKey.toLowerCase();

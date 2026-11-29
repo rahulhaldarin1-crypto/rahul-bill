@@ -211,6 +211,58 @@ export default function App() {
     selectedClientIdRef.current = selectedClientId;
   }, [route, selectedClientId]);
 
+  // Seed { view: 'home', path: '/' } before { view: 'product', productId } immediately on direct shared link entry
+  useEffect(() => {
+    if (adminOnlyMode) return;
+    try {
+      const existing = window.history.state as { ggType?: string } | null;
+      if (
+        existing?.ggType === 'customer-state' ||
+        existing?.ggType === 'seller-sub' ||
+        existing?.ggType === 'products-sub'
+      ) {
+        return;
+      }
+      const entryUrlObj = new URL(window.location.href);
+      const queryProdId = (entryUrlObj.searchParams.get('product') || '').trim();
+      const pathMatch = entryUrlObj.pathname.match(/^\/product\/([^/]+)/i);
+      const pathSlugOrId = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
+      const productId = queryProdId || pathSlugOrId;
+      if (!productId) return;
+
+      const currUrl =
+        window.location.pathname + window.location.search + window.location.hash;
+      const baseHomeSnap = {
+        ggType: 'customer-state',
+        view: 'home',
+        path: '/',
+        portalView: 'shop',
+        viewingSellerId: null,
+        accountTab: 'cart',
+        selectedProductId: null,
+        modalStep: 'detail',
+        authModalOpen: false,
+        activeSheet: null,
+      };
+      const productSnap = {
+        ggType: 'customer-state',
+        view: 'product',
+        productId,
+        portalView: 'shop',
+        viewingSellerId: null,
+        accountTab: 'cart',
+        selectedProductId: productId,
+        modalStep: 'detail',
+        authModalOpen: false,
+        activeSheet: null,
+      };
+      window.history.replaceState(baseHomeSnap, '', '/');
+      window.history.pushState(productSnap, '', currUrl);
+    } catch {
+      // ignore history errors
+    }
+  }, [adminOnlyMode]);
+
   // Mobile hardware / browser Back button navigation across Admin Panel routes
   useEffect(() => {
     if (!adminOnlyMode || !adminUnlocked) return;

@@ -172,22 +172,26 @@ function formatSocialOgImageUrl(url: string): string {
   if (idx === -1) return url;
 
   const prefix = url.slice(0, idx + marker.length);
-  const rest = url.slice(idx + marker.length);
+  let rest = url.slice(idx + marker.length);
+  if (/^s--[A-Za-z0-9_-]+--\//.test(rest)) {
+    return url;
+  }
   const socialTransform = 'f_jpg,q_auto:good,w_1200,h_1200,c_pad,b_white';
 
-  const firstSlash = rest.indexOf('/');
-  if (firstSlash === -1) {
-    return `${prefix}${socialTransform}/${rest}`;
-  }
-
-  const firstSeg = rest.slice(0, firstSlash);
-  const afterFirst = rest.slice(firstSlash + 1);
-  // If first segment is a transformation list (e.g. f_auto,q_auto or c_fill,w_800), replace format/size cleanly
-  if (
-    !/^v\d+$/.test(firstSeg) &&
-    /(^|,)(?:f_|q_|w_|h_|c_|b_|dpr_|ar_)[a-z0-9_.:-]+/i.test(firstSeg)
-  ) {
-    return `${prefix}${socialTransform}/${afterFirst}`;
+  while (true) {
+    const firstSlash = rest.indexOf('/');
+    if (firstSlash === -1) {
+      return `${prefix}${socialTransform}/${rest}`;
+    }
+    const firstSeg = rest.slice(0, firstSlash);
+    if (
+      !/^v\d+$/.test(firstSeg) &&
+      /(^|,)(?:f_|q_|w_|h_|c_|b_|dpr_|ar_|e_|g_|t_)[a-z0-9_.:-]+/i.test(firstSeg)
+    ) {
+      rest = rest.slice(firstSlash + 1);
+      continue;
+    }
+    break;
   }
 
   return `${prefix}${socialTransform}/${rest}`;
@@ -465,7 +469,7 @@ async function resolveProductByKey(
       return { product: null, fallbackLogoUrl: defaultLogo };
     }
 
-    const strippedCatId = cleanKey.startsWith('cat-')
+    const strippedCatId = /^cat-/i.test(cleanKey)
       ? cleanKey.slice(4).trim()
       : cleanKey;
 
@@ -473,10 +477,15 @@ async function resolveProductByKey(
     const directLookupPromise = /^[a-zA-Z0-9_-]{1,128}$/.test(strippedCatId)
       ? fetchFirestoreJson(`products/${encodeURIComponent(strippedCatId)}`)
       : Promise.resolve(null);
+    const rawDirectLookupPromise =
+      strippedCatId !== cleanKey && /^[a-zA-Z0-9_-]{1,128}$/.test(cleanKey)
+        ? fetchFirestoreJson(`products/${encodeURIComponent(cleanKey)}`)
+        : Promise.resolve(null);
     const settingsPromise = fetchFirestoreJson('settings/business');
 
-    const [directDocJson, settingsJson] = await Promise.all([
+    const [directDocJson, rawDirectDocJson, settingsJson] = await Promise.all([
       directLookupPromise,
+      rawDirectLookupPromise,
       settingsPromise,
     ]);
     const fallbackLogoUrl = await resolveStoreLogoFallback(
@@ -484,7 +493,9 @@ async function resolveProductByKey(
       settingsJson
     );
 
-    const decodedDirect = decodeFirestoreDocument(directDocJson);
+    const decodedDirect =
+      decodeFirestoreDocument(directDocJson) ||
+      decodeFirestoreDocument(rawDirectDocJson);
     if (decodedDirect) {
       const meta = toResolvedProductMeta(
         decodedDirect,
@@ -702,7 +713,7 @@ function injectMetaTags(
     meta && meta.images.length > 0 ? meta.images : [fallbackImgObj];
   const primaryImage = resolvedImageList[0];
   const extraImages = resolvedImageList.slice(1);
-  const ogType = 'website';
+  const ogType = meta ? 'product' : 'website';
 
   let structuredDataLine = '';
   if (meta) {
@@ -757,6 +768,15 @@ function injectMetaTags(
     `    <meta property="og:description" content="${escapeHtmlAttr(description)}" />`,
     `    <meta property="og:type" content="${ogType}" />`,
     `    <meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    ...(meta && meta.price !== undefined
+      ? [
+          `    <meta property="product:price:amount" content="${meta.price.toFixed(2)}" />`,
+          `    <meta property="product:price:currency" content="INR" />`,
+          `    <meta property="product:availability" content="in stock" />`,
+        ]
+      : meta
+        ? [`    <meta property="product:availability" content="in stock" />`]
+        : []),
     ...buildOgImageTags(primaryImage, true),
     ...extraImages.flatMap((img) => buildOgImageTags(img, false)),
     `    <meta name="twitter:card" content="summary_large_image" />`,
@@ -879,6 +899,10 @@ export default async function handler(
       'Cache-Control',
       'public, max-age=0, s-maxage=60, stale-while-revalidate=300'
     );
+    if (String(req?.method || 'GET').toUpperCase() === 'HEAD') {
+      res.status(200).end();
+      return;
+    }
     res.status(200).send(html);
   } catch (err) {
     console.error('[api/product-page] handler error, serving default fallback:', err);

@@ -1956,8 +1956,15 @@ async function startServer(): Promise<void> {
       `<meta property="og:site_name" content="Glamour Galleria" />`,
       `<meta property="og:title" content="${esc(matchedName)}" />`,
       `<meta property="og:description" content="${esc(finalDesc)}" />`,
-      `<meta property="og:type" content="website" />`,
+      `<meta property="og:type" content="product" />`,
       `<meta property="og:url" content="${esc(canonical)}" />`,
+      ...(Number.isFinite(matchedPrice) && matchedPrice > 0
+        ? [
+            `<meta property="product:price:amount" content="${matchedPrice.toFixed(2)}" />`,
+            `<meta property="product:price:currency" content="INR" />`,
+            `<meta property="product:availability" content="in stock" />`,
+          ]
+        : [`<meta property="product:availability" content="in stock" />`]),
       ...buildImgMeta(finalImg, true),
       ...finalImgList.slice(1).flatMap((u) => buildImgMeta(u, false)),
       `<meta name="twitter:card" content="summary_large_image" />`,
