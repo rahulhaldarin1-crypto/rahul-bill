@@ -33,7 +33,9 @@ import {
   formatCurrency,
   generateProductNumber,
   getOrderedSizeOptionsForCategory,
+  getSubCategoriesForCategory,
   isProductHighlightActive,
+  normalizeSubCategoryForCategory,
   PRODUCT_CATEGORIES,
 } from '../utils/calculations';
 import { parseProductVariantOptions } from '../utils/region';
@@ -204,6 +206,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [videoUrl, setVideoUrl] = useState('');
   const [mediaRecords, setMediaRecords] = useState<CloudinaryMediaRecord[]>([]);
   const [category, setCategory] = useState<string>(DEFAULT_PRODUCT_CATEGORY);
+  const [subCategory, setSubCategory] = useState<string>('');
+  const [subCategoryMenuOpen, setSubCategoryMenuOpen] = useState(false);
   const [purchasePrice, setPurchasePrice] = useState('');
   const [sellingPrice, setSellingPrice] = useState('');
   const [originalPrice, setOriginalPrice] = useState('');
@@ -368,6 +372,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setVideoUrl('');
     setMediaRecords([]);
     setCategory(DEFAULT_PRODUCT_CATEGORY);
+    setSubCategory('');
+    setSubCategoryMenuOpen(false);
     setPurchasePrice('');
     setSellingPrice('');
     setOriginalPrice('');
@@ -421,13 +427,19 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setMediaRecords(Array.isArray(prod.mediaRecords) ? prod.mediaRecords : []);
     const cat = (prod.category || '').trim();
     const isPresetCategory = ALLOWED_CATEGORIES_SET.has(cat);
+    const resolvedCat = isPresetCategory ? cat : DEFAULT_PRODUCT_CATEGORY;
     if (cat && !isPresetCategory) {
       setIsCustomCategory(true);
       setCategory(cat);
+      setSubCategory((prod.subCategory || '').trim());
     } else {
       setIsCustomCategory(false);
-      setCategory(isPresetCategory ? cat : DEFAULT_PRODUCT_CATEGORY);
+      setCategory(resolvedCat);
+      setSubCategory(
+        normalizeSubCategoryForCategory(resolvedCat, prod.subCategory) || ''
+      );
     }
+    setSubCategoryMenuOpen(false);
     categoryManuallySelectedRef.current = true;
     autoDetectRequestIdRef.current += 1;
     setDetectingCategory(false);
@@ -602,7 +614,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               }),
             });
             if (!detectRes.ok) return;
-            const data = (await detectRes.json()) as { category?: string };
+            const data = (await detectRes.json()) as {
+              category?: string;
+              subCategory?: string;
+            };
             const detectedCat = String(data?.category || '').trim();
             if (
               !detectedCat ||
@@ -612,8 +627,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             ) {
               return;
             }
+            const detectedSub =
+              normalizeSubCategoryForCategory(detectedCat, data?.subCategory) || '';
             setIsCustomCategory(false);
             setCategory(detectedCat);
+            setSubCategory(detectedSub);
+            setSubCategoryMenuOpen(false);
             const nextAllowed = getOrderedSizeOptionsForCategory(detectedCat);
             const allowedSet = new Set<string>(nextAllowed);
             const kept = parseProductVariantOptions(
@@ -624,7 +643,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               kept.length > 0 ? formatCanonicalSizeString(detectedCat, kept) : ''
             );
             setAutoDetectedCategoryHint(
-              `Auto-selected "${detectedCat}" from photo (you can change anytime)`
+              detectedSub
+                ? `Auto-selected "${detectedCat} → ${detectedSub}" from photo (you can change anytime)`
+                : `Auto-selected "${detectedCat}" from photo (you can change anytime)`
             );
           } catch {
             // Keep uploaded photos intact and leave category editable on network/API failure
@@ -829,6 +850,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           videoUrl: videoUrl.trim(),
           mediaRecords,
           category: finalCategory,
+          subCategory: !isCustomCategory
+            ? normalizeSubCategoryForCategory(finalCategory, subCategory)
+            : subCategory.trim() || undefined,
           purchasePrice: Math.max(0, buy),
           sellingPrice: Math.max(0, sell),
           originalPrice:
@@ -907,6 +931,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           p.name.toLowerCase().includes(q) ||
           String(p.productNumber || '').toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q) ||
+          String(p.subCategory || '').toLowerCase().includes(q) ||
           p.color.toLowerCase().includes(q) ||
           p.size.toLowerCase().includes(q)
         );
@@ -1221,7 +1246,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-[#4A3B59] mb-1">
-                Category <span className="text-[#DB2777]">*</span>
+                Category &amp; Sub-Category <span className="text-[#DB2777]">*</span>
               </label>
               <select
                 value={isCustomCategory ? CUSTOM_CATEGORY_VALUE : category}
@@ -1235,9 +1260,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   if (val === CUSTOM_CATEGORY_VALUE) {
                     setIsCustomCategory(true);
                     setCategory('');
+                    setSubCategory('');
+                    setSubCategoryMenuOpen(false);
                   } else {
                     setIsCustomCategory(false);
                     setCategory(val);
+                    setSubCategory('');
+                    setSubCategoryMenuOpen(getSubCategoriesForCategory(val).length > 0);
                   }
                   const nextAllowed = getOrderedSizeOptionsForCategory(nextCat);
                   const allowedSet = new Set<string>(nextAllowed);
@@ -1259,6 +1288,69 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   Custom Category (Type Manually)
                 </option>
               </select>
+
+              {!isCustomCategory && getSubCategoriesForCategory(category).length > 0 && (
+                <div className="mt-2 relative">
+                  <button
+                    type="button"
+                    onClick={() => setSubCategoryMenuOpen((prev) => !prev)}
+                    aria-expanded={subCategoryMenuOpen}
+                    className="w-full flex items-center justify-between gap-2 rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] cursor-pointer"
+                  >
+                    <span className="truncate">
+                      <span className="text-[#6D28D9]">{category}</span>
+                      {' · '}
+                      <span className="text-[#1F122B]">
+                        {subCategory || `All / Only ${category}`}
+                      </span>
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#7E22CE] shrink-0 transition-transform ${
+                        subCategoryMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {subCategoryMenuOpen && (
+                    <div className="mt-1.5 rounded-xl border border-[#D8B4FE] bg-white shadow-md p-1.5 max-h-56 overflow-y-auto space-y-1 z-20">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          categoryManuallySelectedRef.current = true;
+                          setSubCategory('');
+                          setSubCategoryMenuOpen(false);
+                        }}
+                        className={`w-full text-left rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                          !subCategory
+                            ? 'bg-[#7E22CE] text-white'
+                            : 'text-[#1F122B] hover:bg-[#FAF5FF]'
+                        }`}
+                      >
+                        All / Only {category}
+                      </button>
+                      {getSubCategoriesForCategory(category).map((sub) => (
+                        <button
+                          key={sub}
+                          type="button"
+                          onClick={() => {
+                            categoryManuallySelectedRef.current = true;
+                            setSubCategory(sub);
+                            setSubCategoryMenuOpen(false);
+                          }}
+                          className={`w-full text-left rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                            subCategory === sub
+                              ? 'bg-[#DB2777] text-white font-semibold'
+                              : 'text-[#4A3B59] hover:bg-[#FDF2F8] hover:text-[#1F122B]'
+                          }`}
+                        >
+                          {sub}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {detectingCategory && (
                 <div className="mt-1 text-[11px] font-medium text-[#7E22CE]">
                   Detecting matching category from uploaded photo...
@@ -1281,6 +1373,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     setAutoDetectedCategoryHint('');
                     const nextCat = e.target.value;
                     setCategory(nextCat);
+                    setSubCategory('');
                     const nextAllowed = getOrderedSizeOptionsForCategory(nextCat);
                     const allowedSet = new Set<string>(nextAllowed);
                     const kept = parseProductVariantOptions(size, category).filter((s) =>
@@ -2036,7 +2129,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           <div className="p-5 sm:p-6 space-y-5">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#7E22CE]">
-                <span>{activeDetailProduct.category}</span>
+                <span>
+                  {activeDetailProduct.category}
+                  {activeDetailProduct.subCategory
+                    ? ` · ${activeDetailProduct.subCategory}`
+                    : ''}
+                </span>
                 {activeDetailProduct.isGold && (
                   <span className="inline-flex items-center rounded-md border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
                     Gold
@@ -2432,6 +2530,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     <div className="text-[10px] sm:text-[11px] font-medium text-[#7E22CE] flex items-center gap-1.5 flex-wrap">
                       <span className="truncate">
                         {prod.category}
+                        {prod.subCategory ? ` · ${prod.subCategory}` : ''}
                         {prod.size ? ` · Size ${prod.size}` : ''}
                         {prod.color ? ` · ${prod.color}` : ''}
                       </span>

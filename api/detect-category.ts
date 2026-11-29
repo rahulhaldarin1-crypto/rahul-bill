@@ -28,29 +28,53 @@ const ALLOWED_PRODUCT_CATEGORIES = [
   'Bags & Wallets',
 ] as const;
 
+const SUBCATEGORY_MAP: Record<string, readonly string[]> = {
+  "Women's Clothing": ['Lehenga', 'Gown', 'Salwar Kameez', 'Jeans', 'Trousers', 'Skirt', 'Co-ord Sets', 'Dress'],
+  Saree: ['Silk Saree', 'Cotton Saree', 'Georgette Saree', 'Chiffon Saree', 'Banarasi Saree', 'Tant Saree', 'Organza Saree', 'Party Wear Saree'],
+  Kurti: ['Straight Kurti', 'Anarkali Kurti', 'Alia Cut Kurti', 'Naira Cut Kurti', 'Short Kurti', 'Kurti Pant Dupatta Set'],
+  Top: ['Crop Top', 'T-Shirt', 'Shirt', 'Tunic', 'Off-Shoulder Top', 'Party Top'],
+  'Bottom Wear': ['Leggings', 'Jeggings', 'Palazzo', 'Sharara', 'Pants', 'Denim Shorts'],
+  'Winter Collection': ['Hoodie', 'Sweater', 'Cardigan', 'Jacket', 'Shawl', 'Woolen Kurti', 'Muffler'],
+  'Nightwear & Loungewear': ['Night Suit', 'Cotton Nighty', 'Shorts Set', 'Kaftan', 'Slip Dress'],
+  'Activewear & Sportswear': ['Gym Leggings', 'Sports Bra', 'Track Pants', 'Gym T-Shirt', 'Yoga Mat'],
+  'Maternity & Nursing': ['Maternity Kurti', 'Feeding Dress', 'Nursing Bra', 'Stretch Mark Cream'],
+  'Bridal & Ethnic Wear': ['Bridal Lehenga', 'Banarasi Set', 'Bridal Jewellery', 'Chooda', 'Kaleere', 'Heavy Dupatta'],
+  "Women's Innerwear": ['Bra', 'Panty', 'Camisole', 'Shapewear', 'Thermal Innerwear'],
+  Shoes: ['Heels', 'Flat Sandals', 'Sneakers', 'Loafers', 'Boots', 'Ethnic Jutti', 'Kolhapuri'],
+  "Women's Jewellery": ['Necklace', 'Earrings (Jhumka, Stud)', 'Bangles', 'Bracelet', 'Ring', 'Anklet', 'Jewellery Set'],
+  Cosmetics: ['Foundation', 'Lipstick', 'Kajal', 'Eyeliner', 'Mascara', 'Blush', 'Compact Powder', 'Nail Polish'],
+  'Cosmetics & Beauty Products': ['Foundation', 'Lipstick', 'Kajal', 'Eyeliner', 'Mascara', 'Blush', 'Compact Powder', 'Nail Polish'],
+  Skincare: ['Face Wash', 'Moisturizer', 'Sunscreen', 'Face Serum', 'Sheet Mask', 'Lip Balm', 'Body Lotion', 'Scrub'],
+  'Hair Care & Styling': ['Shampoo', 'Conditioner', 'Hair Oil', 'Hair Serum', 'Hair Dryer', 'Straightener', 'Curler'],
+  'Personal Care & Hygiene': ['Sanitary Pad', 'Menstrual Cup', 'Panty Liner', 'Intimate Wash', 'Razor', 'Hair Removal Cream'],
+  'Perfumes & Fragrances': ['Perfume (EDP/EDT)', 'Body Mist', 'Deodorant', 'Roll-On', 'Attar'],
+  'Fashion Accessories': ['Sunglasses', 'Watch', 'Belt', 'Hair Clip', 'Scrunchie', 'Dupatta / Scarf'],
+  'Bags & Wallets': ['Handbag', 'Sling Bag', 'Tote Bag', 'Backpack', 'Clutch Bag', 'Wallet', 'Cosmetic Pouch', 'Card Holder'],
+};
+
 const CATEGORY_CLASSIFICATION_GUIDE = `
-Choose the SINGLE best matching category from the exact allowed list below based on the product photo (and optional filename):
-- "Saree": Silk saree, cotton saree, Banarasi saree, Georgette, Organza, Chiffon, ready-to-wear saree.
-- "Kurti": Straight kurti, Anarkali, A-line kurti, kurti palazzo set, kurti pant set, ethnic kurti set.
-- "Top": Crop top, T-shirt, shirt, tunic, peplum top, blouse, tank top.
-- "Bottom Wear": Leggings, jeggings, palazzo, sharara, pant, trousers, denim shorts, jeans, skirt.
-- "Women's Clothing": Lehenga, gown, salwar kameez, co-ord set, dress (when not specifically Saree, Kurti, Top, Bottom Wear, Winter, Nightwear, Activewear, Maternity, or Bridal).
-- "Bridal & Ethnic Wear": Bridal lehenga, heavy Banarasi wedding set, bridal jewellery set, chooda, kaleere, heavy bridal dupatta.
-- "Winter Collection": Sweater, cardigan, shrug, hoodie, sweatshirt, jacket, coat, shawl, chadar, woolen kurti.
-- "Nightwear & Loungewear": Night suit, cotton nighty, shorts set, kaftan, slip dress, sleepwear.
-- "Activewear & Sportswear": Gym leggings, sports bra, track pant, gym T-shirt, yoga mat.
-- "Maternity & Nursing": Maternity kurti, feeding dress, nursing bra, stretch mark cream.
-- "Women's Innerwear": Bra, panty, lingerie set, shapewear, camisole.
-- "Women's Jewellery": Necklace, choker, earrings, jhumka, bangles, bracelet, ring, anklet, payel, mangalsutra, nose pin, hair clip, gold/silver jewellery.
-- "Bags & Wallets": Handbag, sling bag, tote bag, backpack, clutch bag, wallet, cosmetic pouch, card holder.
-- "Shoes": Heels, sandals, flats, sneakers, sports shoes, juttis, mojari, boots, wedges.
-- "Fashion Accessories": Sunglasses, belt, scarf, stole, dupatta, wristwatch, hair band, scrunchie.
-- "Cosmetics": Lipstick, lip gloss, kajal, eyeliner, mascara, eyeshadow, foundation, concealer, compact powder, blush, highlighter, nail polish.
-- "Cosmetics & Beauty Products": Makeup kits or beauty sets combining multiple cosmetics/makeup items.
-- "Skincare": Facewash, moisturizer, sunscreen, face serum, sheet mask, lip balm, body lotion, scrub.
-- "Hair Care & Styling": Shampoo, conditioner, hair oil, hair serum, hair dryer, straightener, curler.
-- "Perfumes & Fragrances": Perfume bottle, body mist, roll-on, deodorant, attar.
-- "Personal Care & Hygiene": Sanitary pad, menstrual cup, panty liner, intimate wash, razor, hair removal cream.
+Choose the SINGLE best matching category from the exact allowed list below based on the product photo (and optional filename), and also pick the closest English subCategory if applicable:
+- "Saree": Silk Saree, Cotton Saree, Georgette Saree, Chiffon Saree, Banarasi Saree, Tant Saree, Organza Saree, Party Wear Saree.
+- "Kurti": Straight Kurti, Anarkali Kurti, Alia Cut Kurti, Naira Cut Kurti, Short Kurti, Kurti Pant Dupatta Set.
+- "Top": Crop Top, T-Shirt, Shirt, Tunic, Off-Shoulder Top, Party Top.
+- "Bottom Wear": Leggings, Jeggings, Palazzo, Sharara, Pants, Denim Shorts.
+- "Women's Clothing": Lehenga, Gown, Salwar Kameez, Jeans, Trousers, Skirt, Co-ord Sets, Dress.
+- "Bridal & Ethnic Wear": Bridal Lehenga, Banarasi Set, Bridal Jewellery, Chooda, Kaleere, Heavy Dupatta.
+- "Winter Collection": Hoodie, Sweater, Cardigan, Jacket, Shawl, Woolen Kurti, Muffler.
+- "Nightwear & Loungewear": Night Suit, Cotton Nighty, Shorts Set, Kaftan, Slip Dress.
+- "Activewear & Sportswear": Gym Leggings, Sports Bra, Track Pants, Gym T-Shirt, Yoga Mat.
+- "Maternity & Nursing": Maternity Kurti, Feeding Dress, Nursing Bra, Stretch Mark Cream.
+- "Women's Innerwear": Bra, Panty, Camisole, Shapewear, Thermal Innerwear.
+- "Women's Jewellery": Necklace, Earrings (Jhumka, Stud), Bangles, Bracelet, Ring, Anklet, Jewellery Set.
+- "Bags & Wallets": Handbag, Sling Bag, Tote Bag, Backpack, Clutch Bag, Wallet, Cosmetic Pouch, Card Holder.
+- "Shoes": Heels, Flat Sandals, Sneakers, Loafers, Boots, Ethnic Jutti, Kolhapuri.
+- "Fashion Accessories": Sunglasses, Watch, Belt, Hair Clip, Scrunchie, Dupatta / Scarf.
+- "Cosmetics": Foundation, Lipstick, Kajal, Eyeliner, Mascara, Blush, Compact Powder, Nail Polish.
+- "Cosmetics & Beauty Products": Foundation, Lipstick, Kajal, Eyeliner, Mascara, Blush, Compact Powder, Nail Polish.
+- "Skincare": Face Wash, Moisturizer, Sunscreen, Face Serum, Sheet Mask, Lip Balm, Body Lotion, Scrub.
+- "Hair Care & Styling": Shampoo, Conditioner, Hair Oil, Hair Serum, Hair Dryer, Straightener, Curler.
+- "Perfumes & Fragrances": Perfume (EDP/EDT), Body Mist, Deodorant, Roll-On, Attar.
+- "Personal Care & Hygiene": Sanitary Pad, Menstrual Cup, Panty Liner, Intimate Wash, Razor, Hair Removal Cream.
 `.trim();
 
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
@@ -197,6 +221,24 @@ function normalizeDetectedCategory(rawCategory?: string | null): string | null {
   return null;
 }
 
+function normalizeDetectedSubCategory(
+  category: string,
+  rawSubCategory?: string | null
+): string {
+  const cleaned = String(rawSubCategory || '').trim().toLowerCase();
+  if (!cleaned) return '';
+  const options = SUBCATEGORY_MAP[category] || [];
+  for (const sub of options) {
+    if (sub.toLowerCase() === cleaned) return sub;
+  }
+  for (const sub of options) {
+    if (cleaned.includes(sub.toLowerCase()) || sub.toLowerCase().includes(cleaned)) {
+      return sub;
+    }
+  }
+  return '';
+}
+
 function isRetryableGeminiError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
@@ -315,6 +357,10 @@ export async function handleDetectCategory(
                   type: Type.STRING,
                   description: 'Exact category name from the allowed category list.',
                 },
+                subCategory: {
+                  type: Type.STRING,
+                  description: 'Matching English sub-category name for that category, or empty string if unsure.',
+                },
                 confidence: {
                   type: Type.STRING,
                   description: 'Confidence level: high, medium, or low.',
@@ -343,10 +389,11 @@ export async function handleDetectCategory(
       return;
     }
 
-    let parsed: { category?: string; confidence?: string } = {};
+    let parsed: { category?: string; subCategory?: string; confidence?: string } = {};
     try {
       parsed = JSON.parse(responseText || '{}') as {
         category?: string;
+        subCategory?: string;
         confidence?: string;
       };
     } catch {
@@ -360,9 +407,14 @@ export async function handleDetectCategory(
       });
       return;
     }
+    const matchedSubCategory = normalizeDetectedSubCategory(
+      matchedCategory,
+      parsed.subCategory
+    );
 
     res.status(200).json({
       category: matchedCategory,
+      ...(matchedSubCategory ? { subCategory: matchedSubCategory } : {}),
       confidence: String(parsed.confidence || 'medium').toLowerCase(),
     });
   } catch (err) {

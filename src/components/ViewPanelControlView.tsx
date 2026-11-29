@@ -28,6 +28,8 @@ import {
   DEFAULT_PRODUCT_CATEGORY,
   DEFAULT_VIEW_PANEL_CONFIG,
   formatCurrency,
+  getSubCategoriesForCategory,
+  normalizeSubCategoryForCategory,
   PRODUCT_CATEGORIES,
 } from '../utils/calculations';
 import {
@@ -89,6 +91,7 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [itemName, setItemName] = useState('');
   const [itemCategory, setItemCategory] = useState<string>(DEFAULT_PRODUCT_CATEGORY);
+  const [itemSubCategory, setItemSubCategory] = useState<string>('');
   const [itemPrice, setItemPrice] = useState('');
   const [itemOriginalPrice, setItemOriginalPrice] = useState('');
   const [itemSize, setItemSize] = useState('');
@@ -343,6 +346,7 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
     setEditingItemId(null);
     setItemName('');
     setItemCategory(DEFAULT_PRODUCT_CATEGORY);
+    setItemSubCategory('');
     setItemPrice('');
     setItemOriginalPrice('');
     setItemSize('');
@@ -431,6 +435,10 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
       id: editingItemId || `shop-${Date.now()}`,
       name: itemName.trim(),
       category: itemCategory.trim() || DEFAULT_PRODUCT_CATEGORY,
+      subCategory: normalizeSubCategoryForCategory(
+        itemCategory.trim() || DEFAULT_PRODUCT_CATEGORY,
+        itemSubCategory
+      ),
       price,
       originalPrice: original && original > price ? original : undefined,
       size: itemSize.trim(),
@@ -465,10 +473,12 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
     setEditingItemId(item.id);
     setItemName(item.name);
     const cat = (item.category || '').trim();
-    setItemCategory(
-      (PRODUCT_CATEGORIES as readonly string[]).includes(cat)
-        ? cat
-        : DEFAULT_PRODUCT_CATEGORY
+    const resolvedCat = (PRODUCT_CATEGORIES as readonly string[]).includes(cat)
+      ? cat
+      : DEFAULT_PRODUCT_CATEGORY;
+    setItemCategory(resolvedCat);
+    setItemSubCategory(
+      normalizeSubCategoryForCategory(resolvedCat, item.subCategory) || ''
     );
     setItemPrice(formatNumericFieldValue(item.price));
     setItemOriginalPrice(formatNumericFieldValue(item.originalPrice));
@@ -1349,10 +1359,13 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-3">
-                  <label className={labelClass}>Category</label>
+                  <label className={labelClass}>Category &amp; Sub-Category</label>
                   <select
                     value={itemCategory}
-                    onChange={(e) => setItemCategory(e.target.value)}
+                    onChange={(e) => {
+                      setItemCategory(e.target.value);
+                      setItemSubCategory('');
+                    }}
                     className={inputClass}
                   >
                     {PRODUCT_CATEGORIES.map((c) => (
@@ -1361,6 +1374,21 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
                       </option>
                     ))}
                   </select>
+                  {getSubCategoriesForCategory(itemCategory).length > 0 && (
+                    <select
+                      value={itemSubCategory}
+                      onChange={(e) => setItemSubCategory(e.target.value)}
+                      aria-label="Sub-Category"
+                      className="mt-2 w-full rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-1.5 text-xs font-semibold text-[#4A3B59] focus:border-[#9333EA] focus:bg-white focus:outline-none"
+                    >
+                      <option value="">All / Only {itemCategory}</option>
+                      {getSubCategoriesForCategory(itemCategory).map((sub) => (
+                        <option key={sub} value={sub}>
+                          {sub}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div>
                   <label className={labelClass}>Size</label>

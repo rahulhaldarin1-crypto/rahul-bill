@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUpDown,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   LifeBuoy,
+  Loader2,
   MapPin,
   Menu,
   MessageCircle,
@@ -70,9 +72,11 @@ import {
   SUBSCRIPTION_PLAN_PRICE,
   buildUpiDeepLink,
   formatCurrency,
+  getSubCategoriesForCategory,
   getSubscriptionRemainingDays,
   hasActiveDeliverySubscription,
   isProductHighlightActive,
+  matchesProductSubCategory,
   normalizeAsianPhone,
   pickPrimaryCustomerSubscription,
   resolveEffectivePaymentDetails,
@@ -80,6 +84,7 @@ import {
   stripPlus91Prefix,
   validateEnglishName,
 } from '../utils/calculations';
+import { resolveApiUrl } from '../utils/appMode';
 import {
   getOptimizedMediaUrl,
   isVideoUrl,
@@ -182,6 +187,7 @@ interface PublicShopProduct {
   productNumber?: string;
   name: string;
   category: string;
+  subCategory?: string;
   price: number;
   originalPrice?: number;
   highlighted?: boolean;
@@ -263,6 +269,114 @@ function readStoredFavoriteIds(): string[] {
   } catch {
     return [];
   }
+}
+
+interface VisualSearchState {
+  previewUrl: string;
+  loading: boolean;
+  category: string;
+  subCategory: string;
+  colors: string[];
+  keywords: string[];
+  isGold: boolean;
+  summary: string;
+}
+
+function classifyPixelColorName(r: number, g: number, b: number): string {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+
+  if (l < 0.16) return 'black';
+  if (l > 0.88 && d < 0.12) return 'white';
+  if (d < 0.11) return 'grey';
+
+  let h = 0;
+  if (max === rn) {
+    h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+  } else if (max === gn) {
+    h = ((bn - rn) / d + 2) * 60;
+  } else {
+    h = ((rn - gn) / d + 4) * 60;
+  }
+
+  if (h < 15 || h >= 345) return l < 0.36 ? 'maroon' : 'red';
+  if (h >= 15 && h < 36) return l < 0.4 ? 'brown' : 'orange';
+  if (h >= 36 && h < 58) return l < 0.56 ? 'gold' : 'yellow';
+  if (h >= 58 && h < 162) return 'green';
+  if (h >= 162 && h < 252) return l < 0.35 ? 'navy' : 'blue';
+  if (h >= 252 && h < 296) return 'purple';
+  return 'pink';
+}
+
+async function prepareVisualSearchPayload(file: File): Promise<{
+  imageBase64: string;
+  mimeType: string;
+  dominantColors: string[];
+}> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read uploaded image.'));
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 640;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round((img.width || 320) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 320) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ imageBase64: dataUrl, mimeType: 'image/jpeg', dominantColors: [] });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        const colorCounts = new Map<string, number>();
+        try {
+          const sx = Math.floor(targetW * 0.15);
+          const sy = Math.floor(targetH * 0.15);
+          const sw = Math.max(1, Math.floor(targetW * 0.7));
+          const sh = Math.max(1, Math.floor(targetH * 0.7));
+          const pixels = ctx.getImageData(sx, sy, sw, sh).data;
+          for (let i = 0; i < pixels.length; i += 16) {
+            if (pixels[i + 3] < 128) continue;
+            const label = classifyPixelColorName(pixels[i], pixels[i + 1], pixels[i + 2]);
+            colorCounts.set(label, (colorCounts.get(label) || 0) + 1);
+          }
+        } catch {
+          // ignore pixel sampling errors
+        }
+
+        const dominantColors = Array.from(colorCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([c]) => c)
+          .slice(0, 3);
+
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
+        resolve({
+          imageBase64: compressedUrl,
+          mimeType: 'image/jpeg',
+          dominantColors,
+        });
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = () => reject(new Error('Unsupported image format.'));
+    img.src = dataUrl;
+  });
 }
 
 export const StartPortal: React.FC<StartPortalProps> = ({
@@ -373,6 +487,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         setSortSheetOpen(false);
         setGenderSheetOpen(false);
         setFiltersSheetOpen(false);
+        setSubCategoryMenuOpen(false);
         setShareImagesModal(null);
       }
     };
@@ -421,7 +536,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     'all'
   );
   const [shoppingCategory, setShoppingCategory] = useState<string>('ALL');
+  const [shoppingSubCategory, setShoppingSubCategory] = useState<string>('ALL');
+  const [subCategoryMenuOpen, setSubCategoryMenuOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [visualSearch, setVisualSearch] = useState<VisualSearchState | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const visualSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const visualSearchReqIdRef = useRef(0);
+  const visualPreviewUrlRef = useRef<string>('');
   const [sortBy, setSortBy] = useState<
     'featured' | 'price_asc' | 'price_desc' | 'discount_desc' | 'rating_desc'
   >('featured');
@@ -602,6 +724,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           productNumber: item.productNumber,
           name: String(item.name || 'Product'),
           category: item.category || PRODUCT_CATEGORIES[0],
+          subCategory: item.subCategory,
           price: Number(item.price) || 0,
           originalPrice: item.originalPrice,
           highlighted: Boolean(item.highlighted),
@@ -662,6 +785,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             productNumber: prod.productNumber,
             name: String(prod.name || 'Product'),
             category: prod.category || PRODUCT_CATEGORIES[0],
+            subCategory: prod.subCategory,
             price: Number(prod.sellingPrice) || 0,
             originalPrice: prod.originalPrice,
             highlighted: isProductHighlightActive(prod),
@@ -738,14 +862,37 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
   const hasActiveCatalogFilter = Boolean(
     searchQuery.trim() ||
+      visualSearch ||
       shoppingCategory !== 'ALL' ||
+      shoppingSubCategory !== 'ALL' ||
       genderFilter !== 'ALL' ||
       activeFiltersCount > 0
   );
 
+  const clearVisualSearch = () => {
+    visualSearchReqIdRef.current += 1;
+    if (visualPreviewUrlRef.current) {
+      URL.revokeObjectURL(visualPreviewUrlRef.current);
+      visualPreviewUrlRef.current = '';
+    }
+    setVisualSearch(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (visualPreviewUrlRef.current) {
+        URL.revokeObjectURL(visualPreviewUrlRef.current);
+        visualPreviewUrlRef.current = '';
+      }
+    };
+  }, []);
+
   const resetAllShoppingFilters = () => {
     setSearchQuery('');
+    clearVisualSearch();
     setShoppingCategory('ALL');
+    setShoppingSubCategory('ALL');
+    setSubCategoryMenuOpen(false);
     setSortBy('featured');
     setGenderFilter('ALL');
     setPriceRangeFilter('ALL');
@@ -831,6 +978,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         ? shoppingItems
         : shoppingItems.filter((item) => item.category === shoppingCategory);
 
+    if (shoppingCategory !== 'ALL' && shoppingSubCategory !== 'ALL') {
+      list = list.filter((item) =>
+        matchesProductSubCategory(item, shoppingSubCategory)
+      );
+    }
+
     const searchScores = new Map<string, number>();
     let fuzzyUsed = false;
 
@@ -845,6 +998,46 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         }
       }
       list = matchedItems;
+    }
+
+    const visualScores = new Map<string, number>();
+    if (visualSearch && !visualSearch.loading) {
+      const matchedVisualItems: PublicShopProduct[] = [];
+      const visColors = visualSearch.colors.map((c) => c.toLowerCase()).filter(Boolean);
+      const visKeywords = visualSearch.keywords.map((k) => k.toLowerCase()).filter(Boolean);
+      const visCat = visualSearch.category;
+      const visSub = visualSearch.subCategory;
+
+      for (const item of list) {
+        let vScore = 0;
+        if (visCat && item.category === visCat) {
+          vScore += 320;
+        }
+        if (visSub && matchesProductSubCategory(item, visSub)) {
+          vScore += 260;
+        }
+        if (visualSearch.isGold && item.isGold) {
+          vScore += 140;
+        }
+        const itemColorHaystack = `${item.color || ''} ${item.name} ${item.description || ''}`.toLowerCase();
+        for (const vc of visColors) {
+          if (vc && itemColorHaystack.includes(vc)) {
+            vScore += 120;
+          }
+        }
+        for (const kw of visKeywords) {
+          if (kw.length < 2) continue;
+          const kwMatch = scoreProductSearchMatch(item, kw);
+          if (kwMatch.matched) {
+            vScore += Math.min(180, Math.round(kwMatch.score * 0.45));
+          }
+        }
+        if (vScore > 0) {
+          matchedVisualItems.push(item);
+          visualScores.set(item.id, vScore);
+        }
+      }
+      list = matchedVisualItems;
     }
 
     if (genderFilter !== 'ALL') {
@@ -969,17 +1162,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       selectedCategory: shoppingCategory,
     };
 
-    if (q) {
+    if (q || (visualSearch && !visualSearch.loading)) {
       const rankedSearch = [...list].sort((a, b) => {
-        const matchScoreDiff =
-          (searchScores.get(b.id) || 0) - (searchScores.get(a.id) || 0);
+        const combinedB = (searchScores.get(b.id) || 0) + (visualScores.get(b.id) || 0);
+        const combinedA = (searchScores.get(a.id) || 0) + (visualScores.get(a.id) || 0);
+        const matchScoreDiff = combinedB - combinedA;
         if (Math.abs(matchScoreDiff) > 45) return matchScoreDiff;
         const smartB = computeCompositeSmartScore(b, rankingCtx);
         const smartA = computeCompositeSmartScore(a, rankingCtx);
         return (
-          (searchScores.get(b.id) || 0) * 10 +
+          combinedB * 10 +
           smartB * 0.35 -
-          ((searchScores.get(a.id) || 0) * 10 + smartA * 0.35)
+          (combinedA * 10 + smartA * 0.35)
         );
       });
       return { items: rankedSearch, fuzzyUsed };
@@ -992,7 +1186,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   }, [
     shoppingItems,
     shoppingCategory,
+    shoppingSubCategory,
     searchQuery,
+    visualSearch,
     genderFilter,
     priceRangeFilter,
     minDiscountFilter,
@@ -1020,7 +1216,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   }, [
     filteredShoppingItems.length,
     shoppingCategory,
+    shoppingSubCategory,
     searchQuery,
+    visualSearch,
     sortBy,
     genderFilter,
     priceRangeFilter,
@@ -2205,12 +2403,184 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     return () => clearTimeout(timer);
   }, [searchQuery, loggedInCustomer, shoppingItems, shoppingCategory]);
 
-  const handleSelectShoppingCategory = (category: string) => {
-    setShoppingCategory(category);
-    if (category !== 'ALL' && loggedInCustomer) {
+  const handleSelectShoppingCategory = (
+    category: string,
+    subCategory = 'ALL',
+    openDropdown?: boolean
+  ) => {
+    if (category === 'ALL') {
+      setShoppingCategory('ALL');
+      setShoppingSubCategory('ALL');
+      setSubCategoryMenuOpen(false);
+      return;
+    }
+    const subOptions = getSubCategoriesForCategory(category);
+    if (
+      shoppingCategory === category &&
+      subCategory === 'ALL' &&
+      openDropdown === undefined
+    ) {
+      setShoppingSubCategory('ALL');
+      if (subOptions.length > 0) {
+        setSubCategoryMenuOpen((prev) => !prev);
+      }
+    } else {
+      setShoppingCategory(category);
+      setShoppingSubCategory(subCategory);
+      setSubCategoryMenuOpen(
+        openDropdown !== undefined ? openDropdown && subOptions.length > 0 : subOptions.length > 0
+      );
+    }
+    if (loggedInCustomer) {
       void api.trackCustomerCategoryActivity(loggedInCustomer.id, {
         category,
         type: 'search',
+      });
+    }
+  };
+
+  const dismissSearchKeyboard = () => {
+    searchInputRef.current?.blur();
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function') {
+      active.blur();
+    }
+  };
+
+  const handleCustomerSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (sectionTab === 'discount') {
+      setSectionTab('all');
+    }
+    dismissSearchKeyboard();
+  };
+
+  const handleVisualSearchFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    dismissSearchKeyboard();
+    if (sectionTab === 'discount') {
+      setSectionTab('all');
+    }
+    setPortalView('shop');
+
+    const reqId = ++visualSearchReqIdRef.current;
+    if (visualPreviewUrlRef.current) {
+      URL.revokeObjectURL(visualPreviewUrlRef.current);
+      visualPreviewUrlRef.current = '';
+    }
+    const previewUrl = URL.createObjectURL(file);
+    visualPreviewUrlRef.current = previewUrl;
+
+    const cleanFileTokens = file.name
+      .replace(/\.[a-z0-9]+$/i, '')
+      .split(/[^a-zA-Z0-9]+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 3 && !/^(img|dsc|pxl|screenshot|photo|image|\d+)$/.test(t));
+
+    setVisualSearch({
+      previewUrl,
+      loading: true,
+      category: '',
+      subCategory: '',
+      colors: [],
+      keywords: cleanFileTokens,
+      isGold: false,
+      summary: 'Analyzing image...',
+    });
+
+    try {
+      const { imageBase64, mimeType, dominantColors } =
+        await prepareVisualSearchPayload(file);
+      if (visualSearchReqIdRef.current !== reqId) return;
+
+      setVisualSearch((prev) =>
+        prev
+          ? {
+              ...prev,
+              colors: dominantColors,
+              keywords: Array.from(new Set([...dominantColors, ...cleanFileTokens])),
+            }
+          : prev
+      );
+
+      let aiData: {
+        category?: string;
+        subCategory?: string;
+        colors?: string[];
+        keywords?: string[];
+        isGold?: boolean;
+        summary?: string;
+      } | null = null;
+
+      try {
+        const res = await fetch(resolveApiUrl('/api/visual-search'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64,
+            mimeType,
+            filename: file.name,
+          }),
+        });
+        if (res.ok) {
+          aiData = (await res.json()) as {
+            category?: string;
+            subCategory?: string;
+            colors?: string[];
+            keywords?: string[];
+            isGold?: boolean;
+            summary?: string;
+          };
+        }
+      } catch {
+        // graceful fallback to local color + filename matching
+      }
+
+      if (visualSearchReqIdRef.current !== reqId) return;
+
+      const mergedColors = Array.from(
+        new Set([
+          ...(Array.isArray(aiData?.colors) ? aiData.colors : []),
+          ...dominantColors,
+        ])
+      ).filter(Boolean);
+      const mergedKeywords = Array.from(
+        new Set([
+          ...(Array.isArray(aiData?.keywords) ? aiData.keywords : []),
+          ...mergedColors,
+          ...cleanFileTokens,
+        ])
+      ).filter(Boolean);
+
+      setVisualSearch({
+        previewUrl,
+        loading: false,
+        category: String(aiData?.category || '').trim(),
+        subCategory: String(aiData?.subCategory || '').trim(),
+        colors: mergedColors,
+        keywords: mergedKeywords,
+        isGold: Boolean(aiData?.isGold),
+        summary:
+          String(aiData?.summary || '').trim() ||
+          (mergedColors.length > 0
+            ? `Matching ${mergedColors.slice(0, 2).join(' & ')} styles`
+            : 'Visual matches'),
+      });
+    } catch {
+      if (visualSearchReqIdRef.current !== reqId) return;
+      setVisualSearch({
+        previewUrl,
+        loading: false,
+        category: '',
+        subCategory: '',
+        colors: [],
+        keywords: cleanFileTokens,
+        isGold: false,
+        summary: 'Visual search',
       });
     }
   };
@@ -3886,11 +4256,17 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             {/* TOP OF HOME: MEESHO-STYLE SEARCH BAR + SORT / CATEGORY / GENDER / FILTERS BAR */}
             {hasShoppingContent && (
               <div className="no-print w-full max-w-full bg-white/95 backdrop-blur-md border border-[#EFE2F5] rounded-2xl shadow-xs overflow-hidden">
-                <div className="px-3 pt-2.5 pb-2 sm:px-4 sm:pt-3 sm:pb-2.5">
-                  <div className="relative w-full">
+                <div className="px-3 pt-2.5 pb-2 sm:px-4 sm:pt-3 sm:pb-2.5 space-y-2">
+                  <form
+                    action="."
+                    onSubmit={handleCustomerSearchSubmit}
+                    className="relative w-full"
+                  >
                     <Search className="w-4 h-4 text-[#9333EA] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
+                      ref={searchInputRef}
                       type="search"
+                      enterKeyHint="search"
                       value={searchQuery}
                       onChange={(e) => {
                         setSearchQuery(e.target.value);
@@ -3898,21 +4274,96 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           setSectionTab('all');
                         }
                       }}
-                      placeholder="Search by Keyword or Product ID"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          if (sectionTab === 'discount') {
+                            setSectionTab('all');
+                          }
+                          dismissSearchKeyboard();
+                        }
+                      }}
+                      placeholder="Search by Keyword, Product ID or Photo"
                       aria-label="Search by Keyword or Product ID"
-                      className="w-full rounded-full border border-[#E6D9EE] bg-[#FDFBFE] pl-10 pr-9 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
+                      className="w-full rounded-full border border-[#E6D9EE] bg-[#FDFBFE] pl-10 pr-20 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
                     />
-                    {searchQuery && (
+                    <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          aria-label="Clear search"
+                          className="p-1 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setSearchQuery('')}
-                        aria-label="Clear search"
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
+                        onClick={() => visualSearchInputRef.current?.click()}
+                        aria-label="Search by uploading a product photo"
+                        title="Search by Photo"
+                        className={`inline-flex items-center justify-center w-8 h-8 rounded-full transition-colors cursor-pointer ${
+                          visualSearch
+                            ? 'bg-[#DB2777] text-white'
+                            : 'bg-[#FAF5FF] text-[#7E22CE] hover:bg-[#F3E8FF]'
+                        }`}
                       >
-                        <X className="w-4 h-4" />
+                        {visualSearch?.loading ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Camera className="w-4 h-4" />
+                        )}
                       </button>
-                    )}
-                  </div>
+                    </div>
+                    <input
+                      ref={visualSearchInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleVisualSearchFileChange}
+                      className="sr-only"
+                    />
+                  </form>
+
+                  {visualSearch && (
+                    <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#FBCFE8] bg-[#FDF2F8] px-2.5 py-1.5 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <img
+                          src={visualSearch.previewUrl}
+                          alt="Visual search preview"
+                          className="w-8 h-8 rounded-lg object-cover border border-[#F9A8D4] shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#9D174D] truncate">
+                            {visualSearch.loading
+                              ? 'Searching matching products...'
+                              : visualSearch.summary || 'Photo Search Active'}
+                          </div>
+                          {!visualSearch.loading &&
+                            (visualSearch.category ||
+                              visualSearch.subCategory ||
+                              visualSearch.colors.length > 0) && (
+                              <div className="text-[11px] text-[#6B5B7B] truncate">
+                                {[
+                                  visualSearch.category,
+                                  visualSearch.subCategory,
+                                  visualSearch.colors.slice(0, 2).join(', '),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={clearVisualSearch}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#F9A8D4] bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE185D] hover:bg-[#FCE7F3] shrink-0 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Clear</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Sort · Category · Gender · Filters Control Strip */}
@@ -4214,24 +4665,89 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               ? 'All (...)'
                               : `All (${shoppingItems.length})`}
                           </button>
-                          {PRODUCT_CATEGORIES.map((cat) => (
-                            <button
-                              key={cat}
-                              type="button"
-                              onClick={() => handleSelectShoppingCategory(cat)}
-                              className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                                shoppingCategory === cat
-                                  ? 'border-[#DB2777] bg-[#DB2777] text-white'
-                                  : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#DB2777]'
-                              }`}
-                            >
-                              {cat}
-                            </button>
-                          ))}
+                          {PRODUCT_CATEGORIES.map((cat) => {
+                            const hasSubs = getSubCategoriesForCategory(cat).length > 0;
+                            const isSelected = shoppingCategory === cat;
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => handleSelectShoppingCategory(cat)}
+                                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                  isSelected
+                                    ? 'border-[#DB2777] bg-[#DB2777] text-white'
+                                    : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#DB2777]'
+                                }`}
+                              >
+                                <span>{cat}</span>
+                                {hasSubs && isSelected && (
+                                  <ChevronDown
+                                    className={`w-3.5 h-3.5 transition-transform ${
+                                      subCategoryMenuOpen ? 'rotate-180' : ''
+                                    }`}
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
 
+                        {shoppingCategory !== 'ALL' &&
+                          subCategoryMenuOpen &&
+                          getSubCategoriesForCategory(shoppingCategory).length > 0 && (
+                            <div className="rounded-2xl border border-[#FBCFE8] bg-white/95 shadow-sm p-2.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2 px-1">
+                                <span className="text-[11px] font-bold text-[#9D174D]">
+                                  {shoppingCategory} Sub-Categories
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setSubCategoryMenuOpen(false)}
+                                  className="text-[11px] font-semibold text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
+                                >
+                                  Close
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShoppingSubCategory('ALL');
+                                    setSubCategoryMenuOpen(false);
+                                  }}
+                                  className={`rounded-xl px-2.5 py-1.5 text-xs font-bold border transition-colors cursor-pointer ${
+                                    shoppingSubCategory === 'ALL'
+                                      ? 'border-[#7E22CE] bg-[#7E22CE] text-white'
+                                      : 'border-[#EFE2F5] bg-[#FDFBFE] text-[#4A3B59] hover:border-[#9333EA]'
+                                  }`}
+                                >
+                                  All {shoppingCategory}
+                                </button>
+                                {getSubCategoriesForCategory(shoppingCategory).map((sub) => (
+                                  <button
+                                    key={sub}
+                                    type="button"
+                                    onClick={() => {
+                                      setShoppingSubCategory(sub);
+                                      setSubCategoryMenuOpen(false);
+                                    }}
+                                    className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                                      shoppingSubCategory === sub
+                                        ? 'border-[#DB2777] bg-[#DB2777] text-white'
+                                        : 'border-[#EFE2F5] bg-[#FDFBFE] text-[#4A3B59] hover:border-[#DB2777]'
+                                    }`}
+                                  >
+                                    {sub}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
                         {(searchQuery ||
+                          visualSearch ||
                           shoppingCategory !== 'ALL' ||
+                          shoppingSubCategory !== 'ALL' ||
                           genderFilter !== 'ALL' ||
                           sortBy !== 'featured' ||
                           activeFiltersCount > 0) && (
@@ -4239,6 +4755,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             <span className="text-[#5B4B6B] font-mono-num">
                               Showing <strong>{filteredShoppingItems.length}</strong>{' '}
                               {filteredShoppingItems.length === 1 ? 'product' : 'products'}
+                              {shoppingSubCategory !== 'ALL' ? (
+                                <span className="ml-1.5 font-sans text-[#DB2777] font-semibold">
+                                  · {shoppingSubCategory}
+                                </span>
+                              ) : null}
                               {searchRescuedWithFuzzy && searchQuery.trim() ? (
                                 <span className="ml-1.5 font-sans text-[#7E22CE] font-semibold">
                                   · Smart typo match active
@@ -4968,7 +5489,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 <div className="space-y-4">
                   <div className="space-y-2 rounded-2xl border border-[#EFE2F5] bg-white p-4">
                     <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#7E22CE]">
-                      <span>{selectedProduct.category}</span>
+                      <span>
+                        {selectedProduct.category}
+                        {selectedProduct.subCategory
+                          ? ` · ${selectedProduct.subCategory}`
+                          : ''}
+                      </span>
                       {selectedProduct.isGold && (
                         <span className="inline-flex items-center rounded-md border border-[#F59E0B]/45 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
                           Gold Product
@@ -6973,26 +7499,66 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
               {PRODUCT_CATEGORIES.map((cat) => {
                 const count = shoppingItems.filter((i) => i.category === cat).length;
+                const isSelected = shoppingCategory === cat;
+                const subs = getSubCategoriesForCategory(cat);
                 return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => {
-                      setCategoriesSheetOpen(false);
-                      handleSelectShoppingCategory(cat);
-                      scrollToCategoriesSection();
-                    }}
-                    className={`min-h-[48px] rounded-2xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                      shoppingCategory === cat
-                        ? 'border-[#DB2777] bg-[#FDF2F8] text-[#DB2777]'
-                        : 'border-[#EFE2F5] bg-[#FDFBFE] text-[#1F122B] hover:border-[#DB2777]'
-                    }`}
-                  >
-                    <span className="text-xs font-bold truncate">{cat}</span>
-                    <span className="text-[11px] font-mono-num text-[#6B5B7B]">
-                      {count}
-                    </span>
-                  </button>
+                  <React.Fragment key={cat}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoriesSheetOpen(false);
+                        handleSelectShoppingCategory(cat, 'ALL', true);
+                        scrollToCategoriesSection();
+                      }}
+                      className={`min-h-[48px] rounded-2xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        isSelected
+                          ? 'border-[#DB2777] bg-[#FDF2F8] text-[#DB2777]'
+                          : 'border-[#EFE2F5] bg-[#FDFBFE] text-[#1F122B] hover:border-[#DB2777]'
+                      }`}
+                    >
+                      <span className="text-xs font-bold truncate">{cat}</span>
+                      <span className="text-[11px] font-mono-num text-[#6B5B7B]">
+                        {count}
+                      </span>
+                    </button>
+                    {isSelected && subs.length > 0 && (
+                      <div className="col-span-2 rounded-2xl border border-[#FBCFE8] bg-[#FDF9FC] p-2.5 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCategoriesSheetOpen(false);
+                            handleSelectShoppingCategory(cat, 'ALL', false);
+                            scrollToCategoriesSection();
+                          }}
+                          className={`rounded-xl px-2.5 py-1 text-[11px] font-bold border cursor-pointer ${
+                            shoppingSubCategory === 'ALL'
+                              ? 'border-[#7E22CE] bg-[#7E22CE] text-white'
+                              : 'border-[#EFE2F5] bg-white text-[#4A3B59]'
+                          }`}
+                        >
+                          All {cat}
+                        </button>
+                        {subs.map((sub) => (
+                          <button
+                            key={sub}
+                            type="button"
+                            onClick={() => {
+                              setCategoriesSheetOpen(false);
+                              handleSelectShoppingCategory(cat, sub, false);
+                              scrollToCategoriesSection();
+                            }}
+                            className={`rounded-xl px-2.5 py-1 text-[11px] font-semibold border cursor-pointer ${
+                              shoppingSubCategory === sub
+                                ? 'border-[#DB2777] bg-[#DB2777] text-white'
+                                : 'border-[#EFE2F5] bg-white text-[#4A3B59]'
+                            }`}
+                          >
+                            {sub}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </React.Fragment>
                 );
               })}
             </div>

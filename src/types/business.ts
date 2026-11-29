@@ -89,6 +89,7 @@ export interface ViewPanelShoppingItem {
   productNumber?: string;
   name: string;
   category: string;
+  subCategory?: string;
   price: number;
   originalPrice?: number;
   size?: string;
@@ -328,6 +329,7 @@ export interface Product {
   videoUrl?: string;
   mediaRecords?: CloudinaryMediaRecord[];
   category: string;
+  subCategory?: string;
   purchasePrice: number;
   sellingPrice: number;
   originalPrice?: number;

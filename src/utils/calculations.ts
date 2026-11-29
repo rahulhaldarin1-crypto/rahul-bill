@@ -105,19 +105,19 @@ export const PRODUCT_CATEGORIES = [
 
 export const PRODUCT_CATEGORY_ITEM_KEYWORDS: Record<string, readonly string[]> = {
   "Women's Clothing": [
-    'lehenga', 'gown', 'salwar kameez', 'jeans', 'trouser', 'skirt', 'co-ord set', 'coord set', 'dress',
+    'lehenga', 'gown', 'salwar kameez', 'jeans', 'trouser', 'trousers', 'skirt', 'co-ord set', 'co-ord sets', 'coord set', 'dress',
     'লেহেঙ্গা', 'গাউন', 'সালোয়ার কামিজ', 'জিন্স', 'ট্রাউজার', 'স্কার্ট', 'কো-অর্ড সেট', 'ড্রেস',
   ],
   Saree: [
-    'saree', 'silk saree', 'cotton saree', 'banarasi', 'georgette', 'organza', 'chiffon', 'ready to wear saree', 'ready-to-wear',
-    'শাড়ি', 'সিল্ক', 'কটন', 'বেনারসি', 'জর্জেট', 'অর্গানজা', 'শিফন', 'রেডি-টু-ওয়্যার শাড়ি',
+    'saree', 'silk saree', 'cotton saree', 'banarasi', 'banarasi saree', 'georgette', 'georgette saree', 'organza', 'organza saree', 'chiffon', 'chiffon saree', 'tant', 'tant saree', 'party wear saree', 'ready to wear saree', 'ready-to-wear',
+    'শাড়ি', 'সিল্ক', 'কটন', 'বেনারসি', 'জর্জেট', 'অর্গানজা', 'শিফন', 'তাঁত', 'রেডি-টু-ওয়্যার শাড়ি',
   ],
   Top: [
-    'top', 'tops', 'crop top', 't-shirt', 'tshirt', 'shirt', 'tunic', 'peplum', 'blouse', 'tank top',
+    'top', 'tops', 'crop top', 't-shirt', 'tshirt', 'shirt', 'tunic', 'off-shoulder top', 'off shoulder top', 'party top', 'peplum', 'blouse', 'tank top',
     'টপ', 'ক্রপ টপ', 'টি-শার্ট', 'শার্ট', 'টিউনিক', 'পেপলাম টপ', 'ব্লাউজ', 'ট্যাঙ্ক টপ',
   ],
   Kurti: [
-    'kurti', 'kurta', 'straight kurti', 'anarkali', 'a-line kurti', 'kurti palazzo', 'kurti pant', 'ethnic set',
+    'kurti', 'kurta', 'straight kurti', 'anarkali', 'anarkali kurti', 'alia cut', 'alia cut kurti', 'naira cut', 'naira cut kurti', 'short kurti', 'kurti pant dupatta set', 'a-line kurti', 'kurti palazzo', 'kurti pant', 'ethnic set',
     'কুর্তি', 'স্ট্রেট কুর্তি', 'আনারকলি', 'এ-লাইন কুর্তি', 'কুর্তি পালাজো', 'কুর্তি প্যান্ট সেট', 'এথনিক সেট',
   ],
   'Bottom Wear': [
@@ -125,15 +125,15 @@ export const PRODUCT_CATEGORY_ITEM_KEYWORDS: Record<string, readonly string[]> =
     'লেগিংস', 'জেগিংস', 'পালাজো', 'শারারা', 'প্যান্ট', 'ডেনিম শর্টস',
   ],
   'Winter Collection': [
-    'sweater', 'cardigan', 'shrug', 'hoodie', 'sweatshirt', 'jacket', 'coat', 'shawl', 'woolen', 'winter',
-    'সোয়েটার', 'কার্ডিগান', 'শ্রাগ', 'হুডি', 'সোয়েটশার্ট', 'জ্যাকেট', 'কোট', 'শাল', 'চাদর', 'উলেন কুর্তি',
+    'sweater', 'cardigan', 'shrug', 'hoodie', 'sweatshirt', 'jacket', 'coat', 'shawl', 'woolen', 'woolen kurti', 'muffler', 'winter',
+    'সোয়েটার', 'কার্ডিগান', 'শ্রাগ', 'হুডি', 'সোয়েটশার্ট', 'জ্যাকেট', 'কোট', 'শাল', 'চাদর', 'উলেন কুর্তি', 'মাফলার',
   ],
   'Nightwear & Loungewear': [
     'night suit', 'cotton nighty', 'nighty', 'shorts set', 'kaftan', 'slip dress', 'nightwear', 'loungewear', 'pajama',
     'নাইট স্যুট', 'কটন নাইটি', 'নাইটি', 'শর্টস সেট', 'কাফতান', 'স্লিপ ড্রেস',
   ],
   'Activewear & Sportswear': [
-    'gym leggings', 'sports bra', 'track pant', 'gym t-shirt', 'yoga mat', 'activewear', 'sportswear',
+    'gym leggings', 'sports bra', 'track pant', 'track pants', 'gym t-shirt', 'yoga mat', 'activewear', 'sportswear',
     'জিম লেগিংস', 'স্পোর্টস ব্রা', 'ট্র্যাক প্যান্ট', 'জিম টি-শার্ট', 'ইয়োগা ম্যাট',
   ],
   'Maternity & Nursing': [
@@ -161,7 +161,7 @@ export const PRODUCT_CATEGORY_ITEM_KEYWORDS: Record<string, readonly string[]> =
     'শ্যাম্পু', 'কন্ডিশনার', 'হেয়ার অয়েল', 'হেয়ার সিরাম', 'হেয়ার ড্রায়ার', 'স্ট্রেইটনার', 'কার্লার',
   ],
   'Perfumes & Fragrances': [
-    'perfume', 'body mist', 'roll-on', 'roll on', 'deodorant', 'attar', 'fragrance', 'scent',
+    'perfume', 'edp', 'edt', 'body mist', 'roll-on', 'roll on', 'deodorant', 'attar', 'fragrance', 'scent',
     'পারফিউম', 'বডি মিস্ট', 'রোল-অন', 'ডিওডোরেন্ট', 'আতর',
   ],
   'Personal Care & Hygiene': [
@@ -169,26 +169,302 @@ export const PRODUCT_CATEGORY_ITEM_KEYWORDS: Record<string, readonly string[]> =
     'স্যানিটারি প্যাড', 'মেন্সট্রুয়াল কাপ', 'প্যান্টি লাইনার', 'ইন্টিমেট ওয়াশ', 'রেজার', 'হেয়ার রিমুভাল ক্রিম',
   ],
   "Women's Innerwear": [
-    'bra', 'panty', 'panties', 'lingerie set', 'shapewear', 'camisole', 'innerwear',
-    'ব্রা', 'প্যান্টি', 'লিনজেরি সেট', 'শেপওয়্যার', 'ক্যামিসোল',
+    'bra', 'panty', 'panties', 'lingerie set', 'shapewear', 'camisole', 'thermal innerwear', 'innerwear',
+    'ব্রা', 'প্যান্টি', 'লিনজেরি সেট', 'শেপওয়্যার', 'ক্যামিসোল', 'থার্মাল ইনারওয়্যার',
   ],
   "Women's Jewellery": [
-    'necklace', 'choker', 'earrings', 'jhumka', 'bangles', 'bracelet', 'ring', 'anklet', 'payel', 'mangalsutra', 'nose pin', 'hair clip', 'jewellery', 'jewelry', 'gold',
-    'নেকলেস', 'চোকার', 'কানের দুল', 'ঝুমকা', 'বালা', 'চুড়ি', 'ব্রেসলেট', 'আংটি', 'পায়েল', 'মঙ্গলসূত্র', 'নাকফুল', 'হেয়ার ক্লিপ',
+    'necklace', 'choker', 'earrings', 'jhumka', 'stud', 'bangles', 'bracelet', 'ring', 'anklet', 'payel', 'jewellery set', 'mangalsutra', 'nose pin', 'hair clip', 'jewellery', 'jewelry', 'gold',
+    'নেকলেস', 'চোকার', 'কানের দুল', 'ঝুমকা', 'বালা', 'চুড়ি', 'ব্রেসলেট', 'আংটি', 'পায়েল', 'মঙ্গলসূত্র', 'নাকফুল', 'হেয়ার ক্লিপ', 'জুয়েলারি সেট',
   ],
   'Bags & Wallets': [
     'handbag', 'sling bag', 'tote bag', 'backpack', 'clutch bag', 'clutch', 'wallet', 'cosmetic pouch', 'card holder', 'purse',
     'হ্যান্ডব্যাগ', 'স্লিং ব্যাগ', 'টোট ব্যাগ', 'ব্যাকপ্যাক', 'ক্লাচ ব্যাগ', 'ওয়ালেট', 'কসমেটিক পাউচ', 'কার্ড হোল্ডার',
   ],
   Shoes: [
-    'heels', 'sandal', 'sandals', 'flats', 'sneakers', 'sports shoes', 'juttis', 'mojari', 'boots', 'wedge', 'shoes', 'footwear',
-    'হিলস', 'স্যান্ডেল', 'ফ্ল্যাট জুতো', 'স্নিকার্স', 'স্পোর্টস সু', 'জুতি', 'মোজারি', 'বুটস', 'ওয়েজ', 'জুতো',
+    'heels', 'sandal', 'sandals', 'flat sandals', 'flats', 'sneakers', 'loafers', 'boots', 'ethnic jutti', 'jutti', 'juttis', 'kolhapuri', 'mojari', 'sports shoes', 'wedge', 'shoes', 'footwear',
+    'হিলস', 'স্যান্ডেল', 'ফ্ল্যাট জুতো', 'স্নিকার্স', 'লোফার', 'স্পোর্টস সু', 'জুতি', 'কোলাপুরি', 'মোজারি', 'বুটস', 'ওয়েজ', 'জুতো',
   ],
   'Fashion Accessories': [
-    'sunglasses', 'belt', 'scarf', 'stole', 'dupatta', 'watch', 'hair band', 'scrunchie', 'accessories',
-    'সানগ্লাস', 'বেল্ট', 'স্কার্ফ', 'স্টোল', 'দোপাট্টা', 'ওড়না', 'ঘড়ি', 'হেয়ার ব্যান্ড', 'স্ক্রাঞ্চি',
+    'sunglasses', 'belt', 'scarf', 'stole', 'dupatta', 'watch', 'hair clip', 'hair band', 'scrunchie', 'accessories',
+    'সানগ্লাস', 'বেল্ট', 'স্কার্ফ', 'স্টোল', 'দোপাট্টা', 'ওড়না', 'ঘড়ি', 'হেয়ার ক্লিপ', 'হেয়ার ব্যান্ড', 'স্ক্রাঞ্চি',
   ],
 };
+
+export const PRODUCT_SUBCATEGORIES: Record<string, readonly string[]> = {
+  "Women's Clothing": [
+    'Lehenga',
+    'Gown',
+    'Salwar Kameez',
+    'Jeans',
+    'Trousers',
+    'Skirt',
+    'Co-ord Sets',
+    'Dress',
+  ],
+  Saree: [
+    'Silk Saree',
+    'Cotton Saree',
+    'Georgette Saree',
+    'Chiffon Saree',
+    'Banarasi Saree',
+    'Tant Saree',
+    'Organza Saree',
+    'Party Wear Saree',
+  ],
+  Kurti: [
+    'Straight Kurti',
+    'Anarkali Kurti',
+    'Alia Cut Kurti',
+    'Naira Cut Kurti',
+    'Short Kurti',
+    'Kurti Pant Dupatta Set',
+  ],
+  Top: [
+    'Crop Top',
+    'T-Shirt',
+    'Shirt',
+    'Tunic',
+    'Off-Shoulder Top',
+    'Party Top',
+  ],
+  'Bottom Wear': [
+    'Leggings',
+    'Jeggings',
+    'Palazzo',
+    'Sharara',
+    'Pants',
+    'Denim Shorts',
+  ],
+  'Winter Collection': [
+    'Hoodie',
+    'Sweater',
+    'Cardigan',
+    'Jacket',
+    'Shawl',
+    'Woolen Kurti',
+    'Muffler',
+  ],
+  'Nightwear & Loungewear': [
+    'Night Suit',
+    'Cotton Nighty',
+    'Shorts Set',
+    'Kaftan',
+    'Slip Dress',
+  ],
+  'Activewear & Sportswear': [
+    'Gym Leggings',
+    'Sports Bra',
+    'Track Pants',
+    'Gym T-Shirt',
+    'Yoga Mat',
+  ],
+  'Maternity & Nursing': [
+    'Maternity Kurti',
+    'Feeding Dress',
+    'Nursing Bra',
+    'Stretch Mark Cream',
+  ],
+  'Bridal & Ethnic Wear': [
+    'Bridal Lehenga',
+    'Banarasi Set',
+    'Bridal Jewellery',
+    'Chooda',
+    'Kaleere',
+    'Heavy Dupatta',
+  ],
+  "Women's Innerwear": [
+    'Bra',
+    'Panty',
+    'Camisole',
+    'Shapewear',
+    'Thermal Innerwear',
+  ],
+  Shoes: [
+    'Heels',
+    'Flat Sandals',
+    'Sneakers',
+    'Loafers',
+    'Boots',
+    'Ethnic Jutti',
+    'Kolhapuri',
+  ],
+  "Women's Jewellery": [
+    'Necklace',
+    'Earrings (Jhumka, Stud)',
+    'Bangles',
+    'Bracelet',
+    'Ring',
+    'Anklet',
+    'Jewellery Set',
+  ],
+  Cosmetics: [
+    'Foundation',
+    'Lipstick',
+    'Kajal',
+    'Eyeliner',
+    'Mascara',
+    'Blush',
+    'Compact Powder',
+    'Nail Polish',
+  ],
+  'Cosmetics & Beauty Products': [
+    'Foundation',
+    'Lipstick',
+    'Kajal',
+    'Eyeliner',
+    'Mascara',
+    'Blush',
+    'Compact Powder',
+    'Nail Polish',
+  ],
+  Skincare: [
+    'Face Wash',
+    'Moisturizer',
+    'Sunscreen',
+    'Face Serum',
+    'Sheet Mask',
+    'Lip Balm',
+    'Body Lotion',
+    'Scrub',
+  ],
+  'Hair Care & Styling': [
+    'Shampoo',
+    'Conditioner',
+    'Hair Oil',
+    'Hair Serum',
+    'Hair Dryer',
+    'Straightener',
+    'Curler',
+  ],
+  'Personal Care & Hygiene': [
+    'Sanitary Pad',
+    'Menstrual Cup',
+    'Panty Liner',
+    'Intimate Wash',
+    'Razor',
+    'Hair Removal Cream',
+  ],
+  'Perfumes & Fragrances': [
+    'Perfume (EDP/EDT)',
+    'Body Mist',
+    'Deodorant',
+    'Roll-On',
+    'Attar',
+  ],
+  'Fashion Accessories': [
+    'Sunglasses',
+    'Watch',
+    'Belt',
+    'Hair Clip',
+    'Scrunchie',
+    'Dupatta / Scarf',
+  ],
+  'Bags & Wallets': [
+    'Handbag',
+    'Sling Bag',
+    'Tote Bag',
+    'Backpack',
+    'Clutch Bag',
+    'Wallet',
+    'Cosmetic Pouch',
+    'Card Holder',
+  ],
+};
+
+export function getSubCategoriesForCategory(
+  category?: string
+): readonly string[] {
+  const key = String(category || '').trim();
+  if (!key) return [];
+  if (PRODUCT_SUBCATEGORIES[key]) return PRODUCT_SUBCATEGORIES[key];
+  const lower = key.toLowerCase();
+  const matchedEntry = Object.entries(PRODUCT_SUBCATEGORIES).find(
+    ([cat]) => cat.toLowerCase() === lower
+  );
+  return matchedEntry ? matchedEntry[1] : [];
+}
+
+export function normalizeSubCategoryForCategory(
+  category?: string,
+  rawSubCategory?: string | null
+): string | undefined {
+  const cleaned = String(rawSubCategory || '').trim();
+  if (!cleaned) return undefined;
+  const allowed = getSubCategoriesForCategory(category);
+  if (allowed.length === 0) return cleaned;
+  const lower = cleaned.toLowerCase();
+  const exact = allowed.find((sub) => sub.toLowerCase() === lower);
+  if (exact) return exact;
+  const partial = allowed.find(
+    (sub) =>
+      sub.toLowerCase().includes(lower) || lower.includes(sub.toLowerCase())
+  );
+  return partial;
+}
+
+const SUBCATEGORY_MATCH_ALIASES: Record<string, readonly string[]> = {
+  'co-ord sets': ['co-ord', 'coord', 'co ord'],
+  'off-shoulder top': ['off-shoulder', 'off shoulder', 'offshoulder'],
+  't-shirt': ['t-shirt', 'tshirt', 't shirt'],
+  'gym t-shirt': ['gym t-shirt', 'gym tshirt', 'gym tee'],
+  'roll-on': ['roll-on', 'roll on', 'rollon'],
+  'earrings (jhumka, stud)': ['earring', 'earrings', 'jhumka', 'jhumkas', 'stud', 'studs'],
+  'perfume (edp/edt)': ['perfume', 'edp', 'edt', 'eau de parfum', 'eau de toilette'],
+  'dupatta / scarf': ['dupatta', 'scarf', 'stole'],
+  'ethnic jutti': ['jutti', 'juttis', 'mojari'],
+  'flat sandals': ['flat sandal', 'flat sandals', 'flats'],
+  'face wash': ['face wash', 'facewash'],
+  'jeans': ['jeans', 'denim'],
+  'trousers': ['trouser', 'trousers'],
+  'leggings': ['legging', 'leggings'],
+  'jeggings': ['jegging', 'jeggings'],
+  'pants': ['pant', 'pants'],
+  'track pants': ['track pant', 'track pants', 'trackpant'],
+  'bangles': ['bangle', 'bangles'],
+  'sneakers': ['sneaker', 'sneakers'],
+  'loafers': ['loafer', 'loafers'],
+  'boots': ['boot', 'boots'],
+  'heels': ['heel', 'heels'],
+  'sunglasses': ['sunglass', 'sunglasses'],
+  'anklet': ['anklet', 'anklets', 'payel'],
+};
+
+export function matchesProductSubCategory(
+  item: {
+    category?: string;
+    subCategory?: string;
+    name?: string;
+    description?: string;
+  },
+  targetSubCategory?: string
+): boolean {
+  const target = String(targetSubCategory || '').trim();
+  if (!target || target.toUpperCase() === 'ALL') return true;
+
+  const targetLower = target.toLowerCase();
+  const itemSub = String(item.subCategory || '').trim().toLowerCase();
+  if (itemSub) {
+    if (itemSub === targetLower) return true;
+    if (itemSub.includes(targetLower) || targetLower.includes(itemSub)) {
+      return true;
+    }
+    return false;
+  }
+
+  // Fallback for legacy catalog items saved before subCategory existed
+  const haystack = `${item.name || ''} ${item.description || ''}`
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ');
+  const aliases = SUBCATEGORY_MATCH_ALIASES[targetLower] || [];
+  if (aliases.some((alias) => haystack.includes(alias.replace(/[_-]+/g, ' ')))) {
+    return true;
+  }
+  const cleanPhrase = targetLower.replace(/\([^)]*\)/g, '').replace(/[/-]+/g, ' ').trim();
+  if (cleanPhrase && haystack.includes(cleanPhrase)) {
+    return true;
+  }
+  return false;
+}
 
 export const DEFAULT_PRODUCT_CATEGORY = PRODUCT_CATEGORIES[0];
 

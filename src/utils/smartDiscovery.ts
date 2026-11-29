@@ -34,6 +34,7 @@ export interface SmartDiscoverableItem {
   productNumber?: string;
   name: string;
   category: string;
+  subCategory?: string;
   price: number;
   originalPrice?: number;
   highlighted?: boolean;
@@ -557,6 +558,7 @@ export function scoreProductSearchMatch(
 
   const nameNorm = normalizeSearchText(item.name);
   const catNorm = normalizeSearchText(item.category);
+  const subCatNorm = normalizeSearchText(item.subCategory);
   const colorNorm = normalizeSearchText(item.color);
   const sizeNorm = normalizeSearchText(item.size);
   const descNorm = normalizeSearchText(item.description);
@@ -575,6 +577,8 @@ export function scoreProductSearchMatch(
   if (nameNorm === queryNorm) totalScore += 600;
   else if (nameNorm.startsWith(queryNorm)) totalScore += 420;
   else if (nameNorm.includes(queryNorm)) totalScore += 320;
+  else if (subCatNorm && subCatNorm === queryNorm) totalScore += 280;
+  else if (subCatNorm && subCatNorm.includes(queryNorm)) totalScore += 250;
   else if (catNorm.includes(queryNorm)) totalScore += 240;
   else if (goldNorm && goldNorm.includes(queryNorm)) totalScore += 220;
   else if (colorNorm.includes(queryNorm) || sizeNorm.includes(queryNorm)) totalScore += 180;
@@ -583,7 +587,7 @@ export function scoreProductSearchMatch(
 
   const queryTokens = queryNorm.split(/\s+/).filter(Boolean);
   const nameTokens = nameNorm.split(/\s+/).filter(Boolean);
-  const otherTokens = `${catNorm} ${colorNorm} ${sizeNorm} ${descNorm} ${sellerNorm} ${goldNorm} ${catKeywordsNorm}`
+  const otherTokens = `${catNorm} ${subCatNorm} ${colorNorm} ${sizeNorm} ${descNorm} ${sellerNorm} ${goldNorm} ${catKeywordsNorm}`
     .split(/\s+/)
     .filter(Boolean);
   const allTargetTokens = Array.from(new Set([...nameTokens, ...otherTokens]));

@@ -49,6 +49,8 @@ import {
   formatCanonicalSizeString,
   formatCurrency,
   getOrderedSizeOptionsForCategory,
+  getSubCategoriesForCategory,
+  normalizeSubCategoryForCategory,
   validateAdultDateOfBirth,
 } from '../utils/calculations';
 import { parseProductVariantOptions } from '../utils/region';
@@ -218,6 +220,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
   const [editCategory, setEditCategory] = useState<string>(
     DEFAULT_PRODUCT_CATEGORY
   );
+  const [editSubCategory, setEditSubCategory] = useState<string>('');
   const [editPurchasePrice, setEditPurchasePrice] = useState('');
   const [editSellingPrice, setEditSellingPrice] = useState('');
   const [editOriginalPrice, setEditOriginalPrice] = useState('');
@@ -449,8 +452,11 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
   const openEditProductModal = (prod: Product) => {
     setEditingProduct(prod);
     setEditName(prod.name);
-    const cat = (prod.category || '').trim();
-    setEditCategory(cat || DEFAULT_PRODUCT_CATEGORY);
+    const cat = (prod.category || '').trim() || DEFAULT_PRODUCT_CATEGORY;
+    setEditCategory(cat);
+    setEditSubCategory(
+      normalizeSubCategoryForCategory(cat, prod.subCategory) || ''
+    );
     setEditPurchasePrice(formatNumericFieldValue(prod.purchasePrice));
     setEditSellingPrice(formatNumericFieldValue(prod.sellingPrice));
     setEditOriginalPrice(formatNumericFieldValue(prod.originalPrice));
@@ -500,6 +506,10 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
           ...(editingProduct.videoUrl ? { videoUrl: editingProduct.videoUrl } : {}),
           ...(editingProduct.mediaRecords ? { mediaRecords: editingProduct.mediaRecords } : {}),
           category: editCategory.trim() || DEFAULT_PRODUCT_CATEGORY,
+          subCategory: normalizeSubCategoryForCategory(
+            editCategory.trim() || DEFAULT_PRODUCT_CATEGORY,
+            editSubCategory
+          ),
           purchasePrice: Number(editPurchasePrice) || 0,
           sellingPrice: selling,
           originalPrice: Number(editOriginalPrice) || 0,
@@ -2076,6 +2086,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
                       editCategory
                     ).filter((s) => allowed.has(s.toUpperCase()));
                     setEditCategory(nextCat);
+                    setEditSubCategory('');
                     setEditSize(
                       kept.length > 0
                         ? formatCanonicalSizeString(nextCat, kept)
@@ -2093,6 +2104,21 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
                     </option>
                   ))}
                 </select>
+                {getSubCategoriesForCategory(editCategory).length > 0 && (
+                  <select
+                    value={editSubCategory}
+                    onChange={(e) => setEditSubCategory(e.target.value)}
+                    aria-label="Sub-Category"
+                    className="mt-2 w-full rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-1.5 text-xs font-semibold text-[#4A3B59] focus:border-[#9333EA] focus:bg-white focus:outline-none"
+                  >
+                    <option value="">All / Only {editCategory}</option>
+                    {getSubCategoriesForCategory(editCategory).map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#4A3B59] mb-1">

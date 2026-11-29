@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import { handleFetchProduct } from './api/fetch-product.ts';
 import { handleSheetsSync } from './api/sheets-sync.ts';
 import { handleDetectCategory } from './api/detect-category.ts';
+import { handleVisualSearch } from './api/visual-search.ts';
 
 dotenv.config();
 
@@ -363,6 +364,19 @@ async function startServer(): Promise<void> {
   // Product image category detection route (mirrors /api/detect-category Vercel function)
   app.post('/api/detect-category', (req: Request, res: Response) => {
     void handleDetectCategory(
+      {
+        method: req.method,
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        query: req.query as Record<string, string | string[] | undefined>,
+        body: req.body,
+      },
+      res
+    );
+  });
+
+  // Customer storefront visual image search route (mirrors /api/visual-search Vercel function)
+  app.post('/api/visual-search', (req: Request, res: Response) => {
+    void handleVisualSearch(
       {
         method: req.method,
         headers: req.headers as Record<string, string | string[] | undefined>,
