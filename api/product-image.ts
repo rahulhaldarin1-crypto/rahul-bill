@@ -353,6 +353,7 @@ export default async function handler(
       if (buf.byteLength > 0) {
         res.setHeader('Content-Type', mime);
         res.setHeader('Content-Length', String(buf.byteLength));
+        res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader(
           'Cache-Control',
           'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800'

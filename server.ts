@@ -1938,10 +1938,11 @@ async function startServer(): Promise<void> {
       `<title>${esc(`${matchedName} | Glamour Galleria`)}</title>`,
       `<meta name="description" content="${esc(finalDesc)}" />`,
       `<link rel="canonical" href="${esc(canonical)}" />`,
+      `<meta property="og:locale" content="en_IN" />`,
       `<meta property="og:site_name" content="Glamour Galleria" />`,
       `<meta property="og:title" content="${esc(matchedName)}" />`,
       `<meta property="og:description" content="${esc(finalDesc)}" />`,
-      `<meta property="og:type" content="product" />`,
+      `<meta property="og:type" content="website" />`,
       `<meta property="og:url" content="${esc(canonical)}" />`,
       ...buildImgMeta(finalImg, true),
       ...finalImgList.slice(1).flatMap((u) => buildImgMeta(u, false)),
@@ -1951,12 +1952,6 @@ async function startServer(): Promise<void> {
       `<meta name="twitter:description" content="${esc(finalDesc)}" />`,
       `<meta name="twitter:image" content="${esc(finalImg)}" />`,
       `<meta name="twitter:image:alt" content="${esc(matchedName)}" />`,
-      ...(Number.isFinite(matchedPrice) && matchedPrice > 0
-        ? [
-            `<meta property="product:price:amount" content="${esc(matchedPrice.toFixed(2))}" />`,
-            `<meta property="product:price:currency" content="INR" />`,
-          ]
-        : []),
     ].join('\n    ');
     return stripped.replace('<head>', `<head>\n    ${metaTags}`);
   };

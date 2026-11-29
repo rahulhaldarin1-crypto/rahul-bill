@@ -1224,6 +1224,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const customerDepthRef = useRef(0);
   const skipCustomerPushRef = useRef(false);
   const customerInitializedRef = useRef(false);
+  const directProductEntryRef = useRef(false);
 
   // Stamp initial customer-state & synchronize sub-views/modals/sheets with browser history
   useEffect(() => {
@@ -1238,7 +1239,38 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           existing?.ggType !== 'seller-sub' &&
           existing?.ggType !== 'products-sub'
         ) {
-          window.history.replaceState(currentCustomerSnapshot, '', currUrl);
+          const entryUrlObj = new URL(window.location.href);
+          const hasEntryProductParam = Boolean(
+            (entryUrlObj.searchParams.get('product') || '').trim()
+          );
+          const isEntryProductPath = /^\/product\/[^/]+/i.test(
+            entryUrlObj.pathname
+          );
+          if (hasEntryProductParam || isEntryProductPath) {
+            const baseUrlObj = new URL(window.location.href);
+            baseUrlObj.searchParams.delete('product');
+            if (/^\/product\/[^/]+/i.test(baseUrlObj.pathname)) {
+              baseUrlObj.pathname = '/';
+            }
+            const baseHomeUrl =
+              baseUrlObj.pathname + baseUrlObj.search + baseUrlObj.hash || '/';
+            const baseHomeSnap: CustomerHistorySnapshot = {
+              ggType: 'customer-state',
+              portalView: 'shop',
+              viewingSellerId: null,
+              accountTab: 'cart',
+              selectedProductId: null,
+              modalStep: 'detail',
+              authModalOpen: false,
+              activeSheet: null,
+            };
+            window.history.replaceState(baseHomeSnap, '', baseHomeUrl);
+            window.history.pushState(currentCustomerSnapshot, '', currUrl);
+            customerDepthRef.current = 1;
+            directProductEntryRef.current = currentCustomerSnapshot.selectedProductId === null;
+          } else {
+            window.history.replaceState(currentCustomerSnapshot, '', currUrl);
+          }
         }
       } catch {
         // ignore history errors
@@ -1273,6 +1305,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       (prev.portalView !== currentCustomerSnapshot.portalView ||
         prev.modalStep !== currentCustomerSnapshot.modalStep ||
         prev.selectedProductId !== currentCustomerSnapshot.selectedProductId);
+    const replacingDirectProductLoad =
+      directProductEntryRef.current &&
+      prev.selectedProductId === null &&
+      currentCustomerSnapshot.selectedProductId !== null;
+    if (replacingDirectProductLoad) {
+      directProductEntryRef.current = false;
+    }
 
     const targetUrlObj = new URL(window.location.href);
     if (/^\/product\//i.test(targetUrlObj.pathname)) {
@@ -1290,7 +1329,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       targetUrlObj.pathname + targetUrlObj.search + targetUrlObj.hash;
 
     try {
-      if (replacingSheet || replacingOrderSuccess || replacingAuthTransition) {
+      if (
+        replacingSheet ||
+        replacingOrderSuccess ||
+        replacingAuthTransition ||
+        replacingDirectProductLoad
+      ) {
         window.history.replaceState(currentCustomerSnapshot, '', targetUrl);
       } else {
         window.history.pushState(currentCustomerSnapshot, '', targetUrl);
@@ -1323,6 +1367,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           return;
         }
         customerDepthRef.current = Math.max(0, customerDepthRef.current - 1);
+        if (directProductEntryRef.current && !customerState.selectedProductId) {
+          directProductEntryRef.current = false;
+          handledQueryProductRef.current = true;
+        }
         skipCustomerPushRef.current = true;
         prevCustomerSnapRef.current = customerState;
 
@@ -2297,9 +2345,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
       document.title = `${selectedProduct.name} | Glamour Galleria`;
       upsertMeta('name', 'description', productDescription);
+      upsertMeta('property', 'og:locale', 'en_IN');
       upsertMeta('property', 'og:title', selectedProduct.name);
       upsertMeta('property', 'og:description', productDescription);
-      upsertMeta('property', 'og:type', 'product');
+      upsertMeta('property', 'og:type', 'website');
       upsertMeta('property', 'og:url', shareUrl);
       upsertMeta('property', 'og:image', primaryHttpImage);
       upsertMeta('property', 'og:image:secure_url', primaryHttpImage);
@@ -2332,14 +2381,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       upsertMeta('name', 'twitter:description', productDescription);
       upsertMeta('name', 'twitter:image', primaryHttpImage);
       upsertMeta('name', 'twitter:image:alt', selectedProduct.name);
-      if (selectedProduct.price > 0) {
-        upsertMeta(
-          'property',
-          'product:price:amount',
-          selectedProduct.price.toFixed(2)
-        );
-        upsertMeta('property', 'product:price:currency', 'INR');
-      }
+      removeMeta('property', 'product:price:amount');
+      removeMeta('property', 'product:price:currency');
     } else {
       document.title = defaultTitle;
       upsertMeta('name', 'description', defaultDescription);

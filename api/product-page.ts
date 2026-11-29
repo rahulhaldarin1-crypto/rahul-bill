@@ -702,15 +702,7 @@ function injectMetaTags(
     meta && meta.images.length > 0 ? meta.images : [fallbackImgObj];
   const primaryImage = resolvedImageList[0];
   const extraImages = resolvedImageList.slice(1);
-  const ogType = meta ? 'product' : 'website';
-
-  const priceMetaLines =
-    meta && meta.price !== undefined
-      ? [
-          `    <meta property="product:price:amount" content="${escapeHtmlAttr(meta.price.toFixed(2))}" />`,
-          `    <meta property="product:price:currency" content="INR" />`,
-        ].join('\n')
-      : '';
+  const ogType = 'website';
 
   let structuredDataLine = '';
   if (meta) {
@@ -759,6 +751,7 @@ function injectMetaTags(
     `    <title>${escapeHtmlAttr(pageTitle)}</title>`,
     `    <meta name="description" content="${escapeHtmlAttr(description)}" />`,
     `    <link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `    <meta property="og:locale" content="en_IN" />`,
     `    <meta property="og:site_name" content="Glamour Galleria" />`,
     `    <meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />`,
     `    <meta property="og:description" content="${escapeHtmlAttr(description)}" />`,
@@ -774,7 +767,6 @@ function injectMetaTags(
     `    <meta name="twitter:image:alt" content="${escapeHtmlAttr(ogTitle)}" />`,
   ];
 
-  if (priceMetaLines) tags.push(priceMetaLines);
   if (structuredDataLine) tags.push(structuredDataLine);
 
   const fullBlock = tags.join('\n');
