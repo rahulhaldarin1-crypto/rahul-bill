@@ -41,6 +41,7 @@ import { SmartOffersMailView } from './components/SmartOffersMailView';
 import { StartPortal } from './components/StartPortal';
 import { SubscriptionsAdminView } from './components/SubscriptionsAdminView';
 import { ViewPanelControlView } from './components/ViewPanelControlView';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   AdminPaymentSettings,
   AppRoute,
@@ -1450,6 +1451,7 @@ export default function App() {
 
           {/* Zone 3: Seller Hub Manage, Help Chat & New Bill */}
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto shrink-0">
+            <PWAInstallButton variant="header-chip" />
             <button
               type="button"
               onClick={() => navigateTo('seller-hub-manage')}
@@ -1527,6 +1529,7 @@ export default function App() {
 
       {/* ACTIVE VIEW */}
       <main className="relative z-10 flex-1 w-full max-w-full pb-20">
+        <OfflineIndicator />
         {route === 'dashboard' && (
           <DashboardView
             workspace={workspace}

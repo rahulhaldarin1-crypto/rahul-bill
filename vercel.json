@@ -32,14 +32,17 @@
     {
       "src": "^/sw\\.js$",
       "headers": {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Service-Worker-Allowed": "/",
         "Cache-Control": "no-cache, no-store, must-revalidate"
       },
       "continue": true
     },
     {
-      "src": "^/manifest\\.json$",
+      "src": "^/(?:manifest|manifest-admin)\\.json$",
       "headers": {
-        "Content-Type": "application/manifest+json; charset=utf-8"
+        "Content-Type": "application/manifest+json; charset=utf-8",
+        "Cache-Control": "no-cache, must-revalidate"
       },
       "continue": true
     },
@@ -59,7 +62,7 @@
       "dest": "/api/product-page"
     },
     {
-      "src": "^/((?!api/|downloads/|manifest\\.json|sw\\.js|pwa-.*\\.png|apple-touch-icon\\.png|icon\\.svg|index\\.html|assets/).+)$",
+      "src": "^/((?!api/|downloads/|manifest\\.json|manifest-admin\\.json|sw\\.js|pwa-.*\\.png|apple-touch-icon\\.png|icon\\.svg|index\\.html|assets/).+)$",
       "has": [
         {
           "type": "query",
@@ -73,7 +76,7 @@
       "handle": "filesystem"
     },
     {
-      "src": "^/((?!api/|downloads/|manifest\\.json|sw\\.js|pwa-.*\\.png|apple-touch-icon\\.png|icon\\.svg|index\\.html|assets/|.*\\.(?:css|js|mjs|map|png|jpg|jpeg|webp|gif|svg|ico|woff|woff2|json|txt|apk)$).*)$",
+      "src": "^/((?!api/|downloads/|manifest\\.json|manifest-admin\\.json|sw\\.js|pwa-.*\\.png|apple-touch-icon\\.png|icon\\.svg|index\\.html|assets/|.*\\.(?:css|js|mjs|map|png|jpg|jpeg|webp|gif|svg|ico|woff|woff2|json|txt|apk)$).*)$",
       "dest": "/index.html"
     }
   ]

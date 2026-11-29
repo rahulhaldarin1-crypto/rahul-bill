@@ -5,6 +5,7 @@ import { BusinessSettings } from '../types/business';
 import { isAuthorizedAdminEmail } from '../utils/calculations';
 import { AppBackground } from './AppBackground';
 import { BrandLogo } from './BrandLogo';
+import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 
 interface AdminLockViewProps {
   settings: BusinessSettings;
@@ -130,8 +131,11 @@ export const AdminLockView: React.FC<AdminLockViewProps> = ({
           <p className="text-[11px] text-center text-[#6B5B7B] leading-relaxed">
             Restricted strictly to verified Admin Google accounts. Unauthorized accounts are signed out automatically.
           </p>
+
+          <PWAInstallButton variant="menu-card" />
         </div>
       </div>
+      <OfflineIndicator />
     </div>
   );
 };

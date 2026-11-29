@@ -2044,6 +2044,19 @@ async function startServer(): Promise<void> {
         .toLowerCase();
       let html = fs.readFileSync(DIST_INDEX, 'utf8');
       html = await injectServerProductMetaIfNeeded(html, req);
+      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+      if (runtimeAppMode === 'admin' || reqHost.startsWith('admin.')) {
+        html = html
+          .replace('href="/manifest.json"', 'href="/manifest-admin.json"')
+          .replace(
+            '<meta name="apple-mobile-web-app-title" content="Glamour" />',
+            '<meta name="apple-mobile-web-app-title" content="GG Admin" />'
+          )
+          .replace(
+            '<title>Glamour Galleria - Online Shopping</title>',
+            '<title>GG Admin Panel - Glamour Galleria</title>'
+          );
+      }
       if (runtimeAppMode === 'admin' || runtimeAppMode === 'customer') {
         html = html.replace(
           '</head>',

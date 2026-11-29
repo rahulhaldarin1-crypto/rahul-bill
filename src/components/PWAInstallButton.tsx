@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { isAdminOnlyAppMode } from '../utils/appMode';
 
 interface PWAInstallButtonProps {
   variant?: 'menu-card' | 'header-chip';
@@ -13,6 +14,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const adminMode = isAdminOnlyAppMode();
+  const appTitle = adminMode ? 'GG Admin App' : 'Glamour Galleria App';
+  const appShortTitle = adminMode ? 'GG Admin' : 'Glamour Galleria';
+  const installSubtext = adminMode
+    ? 'Add to home screen for fast full-screen Admin access'
+    : 'Add to home screen for fast full-screen shopping';
 
   if (isInstalled) {
     return null;
@@ -28,8 +35,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             if (ok) onActionComplete?.();
           });
         }}
-        title="Install Glamour Galleria App"
-        className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-1.5 text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#F3E8FF] transition-colors cursor-pointer"
+        title={`Install ${appTitle}`}
+        className={`${
+          adminMode ? 'inline-flex' : 'hidden sm:inline-flex'
+        } items-center gap-1.5 rounded-full border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-1.5 text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#F3E8FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
       >
         <Download className="w-3.5 h-3.5" />
         <span>Install App</span>
@@ -54,10 +63,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           </div>
           <div>
             <div className="text-sm font-bold text-[#1F122B]">
-              Install Glamour Galleria App
+              Install {appTitle}
             </div>
             <div className="text-[11px] text-[#6B5B7B]">
-              Add to home screen for fast full-screen shopping
+              {installSubtext}
             </div>
           </div>
         </div>
@@ -121,7 +130,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   Scroll down and tap <strong>Add to Home Screen</strong>.
                 </li>
                 <li>
-                  Tap <strong>Add</strong> to install Glamour Galleria.
+                  Tap <strong>Add</strong> to install {appShortTitle}.
                 </li>
               </ol>
               <button

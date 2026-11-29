@@ -4,11 +4,13 @@
  * are never served stale or corrupted with an HTML fallback.
  */
 
-const CACHE_NAME = 'glamour-galleria-shell-v2';
+const CACHE_NAME = 'glamour-galleria-shell-v3';
 const SHELL_URLS = [
   '/manifest.json',
+  '/manifest-admin.json',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
   '/icon.svg',
 ];
@@ -17,7 +19,18 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_URLS).catch(() => undefined))
+      .then(async (cache) => {
+        await cache.addAll(SHELL_URLS).catch(() => undefined);
+        try {
+          const rootResp = await fetch('/', { cache: 'no-cache' });
+          const ct = (rootResp.headers.get('content-type') || '').toLowerCase();
+          if (rootResp.ok && rootResp.type === 'basic' && ct.includes('text/html')) {
+            await cache.put('/', rootResp);
+          }
+        } catch {
+          // Ignore network failure during install
+        }
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -99,7 +112,8 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match('/');
+          const cached =
+            (await caches.match('/')) || (await caches.match('/index.html'));
           return cached || Response.error();
         })
     );
@@ -108,7 +122,7 @@ self.addEventListener('fetch', (event) => {
 
   // Same-origin manifest & PWA icons
   const url = new URL(request.url);
-  if (url.pathname === '/manifest.json') {
+  if (url.pathname === '/manifest.json' || url.pathname === '/manifest-admin.json') {
     event.respondWith(
       fetch(request)
         .then((response) => {

@@ -23,6 +23,24 @@ export default defineConfig(({mode}) => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'admin-pwa-manifest-html',
+        transformIndexHtml(html: string): string {
+          if (rawAppMode !== 'admin') {
+            return html;
+          }
+          return html
+            .replace('href="/manifest.json"', 'href="/manifest-admin.json"')
+            .replace(
+              '<meta name="apple-mobile-web-app-title" content="Glamour" />',
+              '<meta name="apple-mobile-web-app-title" content="GG Admin" />'
+            )
+            .replace(
+              '<title>Glamour Galleria - Online Shopping</title>',
+              '<title>GG Admin Panel - Glamour Galleria</title>'
+            );
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
