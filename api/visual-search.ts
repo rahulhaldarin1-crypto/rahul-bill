@@ -311,11 +311,11 @@ export async function handleVisualSearch(
       .join('\n');
 
     const promptText = [
-      'Analyze this customer-uploaded shopping photo to help match similar fashion, beauty, jewellery, footwear, or bag products in an online women-focused boutique.',
+      'Analyze this customer-uploaded shopping photo to help match similar fashion, beauty, jewellery, footwear, or bag products in an online women-focused boutique (even when products are ~50-60% visually similar rather than identical).',
       filename ? `Filename hint: ${filename}` : '',
       `Main Categories: ${ALLOWED_PRODUCT_CATEGORIES.join(' | ')}`,
       `Sub-Categories per Main Category:\n${subCatGuide}`,
-      'Return matching category, best matching subCategory from the list above (if clear), primary visible colors (lowercase English), 6-12 descriptive search keywords (fabric, style, pattern, item type, occasion), whether it appears to be gold/gold-plated jewellery or gold-toned ethnic wear (isGold boolean), and a concise 3-6 word summary.',
+      'Return matching category, best matching subCategory from the list above (if clear), primary and close shade colors (lowercase English, e.g. ["pink", "rose", "magenta"]), visual pattern (e.g. "solid", "floral", "embroidered", "printed", "striped", "zari", "sequin", "plain"), overall style (e.g. "ethnic", "western", "bridal", "casual", "party", "traditional"), brightness ("light", "medium", or "dark"), 6-12 descriptive search keywords (fabric, cut/shape, sleeve/fit, pattern, item type, occasion), whether it appears to be gold/gold-plated jewellery or gold-toned ethnic wear (isGold boolean), and a concise 3-6 word summary.',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -355,12 +355,24 @@ export async function handleVisualSearch(
                 colors: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
-                  description: 'Primary colors visible in the product (lowercase).',
+                  description: 'Primary and closely related colors visible in the product (lowercase).',
+                },
+                pattern: {
+                  type: Type.STRING,
+                  description: 'Visual surface pattern such as solid, floral, embroidered, printed, zari, striped, sequin.',
+                },
+                style: {
+                  type: Type.STRING,
+                  description: 'Fashion style such as ethnic, western, bridal, casual, party, traditional.',
+                },
+                brightness: {
+                  type: Type.STRING,
+                  description: 'Overall brightness tone: light, medium, or dark.',
                 },
                 keywords: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
-                  description: 'Descriptive fashion/beauty/material/style keywords.',
+                  description: 'Descriptive fashion/beauty/material/shape/style keywords.',
                 },
                 isGold: {
                   type: Type.BOOLEAN,
@@ -398,6 +410,9 @@ export async function handleVisualSearch(
       category?: string;
       subCategory?: string;
       colors?: unknown;
+      pattern?: unknown;
+      style?: unknown;
+      brightness?: unknown;
       keywords?: unknown;
       isGold?: unknown;
       summary?: string;
@@ -411,6 +426,9 @@ export async function handleVisualSearch(
           .filter(Boolean)
           .slice(0, 6)
       : [];
+    const pattern = String(parsed.pattern || '').trim().toLowerCase().slice(0, 40);
+    const style = String(parsed.style || '').trim().toLowerCase().slice(0, 40);
+    const brightness = String(parsed.brightness || '').trim().toLowerCase().slice(0, 20);
     const keywords = Array.isArray(parsed.keywords)
       ? parsed.keywords
           .map((k) => String(k || '').trim().toLowerCase())
@@ -424,6 +442,9 @@ export async function handleVisualSearch(
       category,
       subCategory,
       colors,
+      pattern,
+      style,
+      brightness,
       keywords,
       isGold,
       summary,

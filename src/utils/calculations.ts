@@ -1273,6 +1273,7 @@ export function mergeBusinessSettings(
       advertisement: {
         ...DEFAULT_VIEW_PANEL_CONFIG.advertisement,
         ...(rawVp?.advertisement || {}),
+        enabled: rawVp?.advertisement?.enabled !== false,
         subscriptionAdMode: Boolean(rawVp?.advertisement?.subscriptionAdMode),
         autoCycleSubscriptionAd:
           !rawVp?.advertisement?.subscriptionAdMode &&
@@ -1281,6 +1282,7 @@ export function mergeBusinessSettings(
       discount: {
         ...DEFAULT_VIEW_PANEL_CONFIG.discount,
         ...(rawVp?.discount || {}),
+        enabled: rawVp?.discount?.enabled !== false,
         offers: Array.isArray(rawVp?.discount?.offers)
           ? rawVp.discount.offers
           : DEFAULT_VIEW_PANEL_CONFIG.discount.offers,

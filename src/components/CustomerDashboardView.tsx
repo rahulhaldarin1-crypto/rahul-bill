@@ -1222,32 +1222,32 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
       </section>
 
       {/* ₹99 FREE DELIVERY SUBSCRIPTION CARD (ATM CARD DESIGN — CUSTOMER ACCOUNT) */}
-      <section className="relative w-full max-w-full overflow-hidden rounded-3xl border border-white/20 bg-gradient-to-br from-[#1E0B3B] via-[#5B21B6] to-[#BE185D] p-5 sm:p-6 space-y-5 text-white shadow-xl">
+      <section className="relative w-full max-w-full overflow-hidden rounded-2xl border border-white/20 bg-gradient-to-br from-[#1E0B3B] via-[#5B21B6] to-[#BE185D] p-3.5 sm:p-4 space-y-2.5 text-white shadow-lg">
         {/* Subtle metallic ATM card sheen */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-20 -right-16 w-60 h-60 rounded-full bg-white/10 blur-2xl"
+          className="pointer-events-none absolute -top-16 -right-12 w-44 h-44 rounded-full bg-white/10 blur-2xl"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -bottom-24 -left-16 w-60 h-60 rounded-full bg-[#F472B6]/20 blur-2xl"
+          className="pointer-events-none absolute -bottom-16 -left-12 w-44 h-44 rounded-full bg-[#F472B6]/20 blur-2xl"
         />
 
         {/* ATM Card Top Row: GG PASS + EMV Chip & Contactless Icon + Pass Status Badges */}
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-3.5">
-          <div className="flex items-center gap-3">
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-2">
+          <div className="flex items-center gap-2">
             {/* Metallic EMV Chip */}
             <div
               aria-hidden="true"
-              className="w-10 h-7 rounded-md border border-[#FDE68A]/70 bg-gradient-to-br from-[#FEF08A] via-[#F59E0B] to-[#B45309] shadow-inner relative overflow-hidden shrink-0"
+              className="w-8 h-5.5 rounded border border-[#FDE68A]/70 bg-gradient-to-br from-[#FEF08A] via-[#F59E0B] to-[#B45309] shadow-inner relative overflow-hidden shrink-0"
             >
               <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-px bg-[#78350F]/45" />
               <div className="absolute inset-y-0 left-1/3 w-px bg-[#78350F]/45" />
               <div className="absolute inset-y-0 right-1/3 w-px bg-[#78350F]/45" />
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="font-mono-num text-base sm:text-lg font-extrabold tracking-[0.22em] uppercase text-white drop-shadow-xs">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono-num text-sm sm:text-base font-extrabold tracking-[0.18em] uppercase text-white drop-shadow-xs">
                 GG PASS
               </span>
               {/* Contactless NFC waves */}
@@ -1258,7 +1258,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                 stroke="currentColor"
                 strokeWidth="2"
                 strokeLinecap="round"
-                className="w-4 h-4 text-white/80 shrink-0"
+                className="w-3.5 h-3.5 text-white/80 shrink-0"
               >
                 <path d="M8.5 16.5a5 5 0 0 1 0-9" />
                 <path d="M12 19a8.5 8.5 0 0 1 0-14" />
@@ -1267,30 +1267,30 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/15 backdrop-blur-xs px-2.5 py-1 text-[11px] font-bold text-white">
-              <Sparkles className="w-3.5 h-3.5 text-[#FDE68A]" />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-md border border-white/25 bg-white/15 backdrop-blur-xs px-2 py-0.5 text-[10px] font-bold text-white">
+              <Sparkles className="w-3 h-3 text-[#FDE68A]" />
               <span>₹{SUBSCRIPTION_PLAN_PRICE} Free Delivery Pass</span>
             </span>
             {subscriptionStatus === 'active' && (
-              <span className="inline-flex items-center gap-1 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-1 text-[11px] font-bold text-[#15803D]">
-                <CheckCircle2 className="w-3.5 h-3.5" />
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
+                <CheckCircle2 className="w-3 h-3" />
                 <span>Active Pass</span>
               </span>
             )}
             {subscriptionStatus === 'pending' && (
-              <span className="inline-flex items-center gap-1 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-bold text-[#B45309]">
-                <Clock className="w-3.5 h-3.5" />
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-[10px] font-bold text-[#B45309]">
+                <Clock className="w-3 h-3" />
                 <span>Verification Pending</span>
               </span>
             )}
             {subscriptionStatus === 'expired' && (
-              <span className="rounded-lg border border-white/30 bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white">
+              <span className="rounded-md border border-white/30 bg-white/15 px-2 py-0.5 text-[10px] font-bold text-white">
                 Expired
               </span>
             )}
             {subscriptionStatus === 'rejected' && (
-              <span className="rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-2.5 py-1 text-[11px] font-bold text-[#BE123C]">
+              <span className="rounded-md border border-[#FECDD3] bg-[#FFF1F2] px-2 py-0.5 text-[10px] font-bold text-[#BE123C]">
                 Rejected — Re-apply
               </span>
             )}
@@ -1298,14 +1298,14 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
         </div>
 
         {/* ATM Card Middle Body: Existing Text + Countdown / Proof / CTA */}
-        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="space-y-0.5 min-w-0">
             {subscriptionStatus === 'active' ? (
-              <div className="space-y-1">
-                <h2 className="font-display-serif text-lg sm:text-xl font-bold text-white">
+              <div className="space-y-0.5">
+                <h2 className="font-display-serif text-sm sm:text-base font-bold text-white leading-snug">
                   Free Delivery Pass Active!
                 </h2>
-                <p className="text-xs text-white/90">
+                <p className="text-[11px] text-white/90 leading-snug">
                   Enjoy ₹0 delivery fee on all eligible orders.
                   {subscriptionExpiresAtMs && (
                     <span className="ml-1 font-mono-num text-[#FDE68A] font-semibold">
@@ -1315,21 +1315,21 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                 </p>
               </div>
             ) : subscriptionStatus === 'pending' ? (
-              <div className="space-y-1">
-                <h2 className="font-display-serif text-lg sm:text-xl font-bold text-white">
+              <div className="space-y-0.5">
+                <h2 className="font-display-serif text-sm sm:text-base font-bold text-white leading-snug">
                   Payment Verification Pending
                 </h2>
-                <p className="text-xs text-white/90">
+                <p className="text-[11px] text-white/90 leading-snug">
                   Your ₹{SUBSCRIPTION_PLAN_PRICE} payment screenshot has been submitted for Admin verification. Once approved, your {SUBSCRIPTION_DURATION_DAYS}-day free delivery will begin.
                 </p>
               </div>
             ) : (
-              <div className="space-y-1">
-                <h2 className="font-display-serif text-lg sm:text-xl font-bold text-white">
+              <div className="space-y-0.5">
+                <h2 className="font-display-serif text-sm sm:text-base font-bold text-white leading-snug">
                   {formatCurrency(SUBSCRIPTION_PLAN_PRICE, sym)} /{' '}
                   {SUBSCRIPTION_DURATION_DAYS} Days Free Delivery Pass
                 </h2>
-                <p className="text-xs text-white/90">
+                <p className="text-[11px] text-white/90 leading-snug">
                   Enjoy unlimited free delivery for 28 days at just ₹{SUBSCRIPTION_PLAN_PRICE}!
                 </p>
               </div>
@@ -1337,18 +1337,18 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
           </div>
 
           {subscriptionStatus === 'active' ? (
-            <div className="rounded-2xl border border-white/25 bg-white/15 backdrop-blur-md px-4 py-3 text-center shrink-0">
-              <div className="font-mono-num text-2xl font-bold text-[#FDE68A]">
+            <div className="rounded-xl border border-white/25 bg-white/15 backdrop-blur-md px-3 py-1.5 text-center shrink-0">
+              <div className="font-mono-num text-lg sm:text-xl font-bold text-[#FDE68A] leading-tight">
                 {subscriptionRemainingDays}{' '}
                 {subscriptionRemainingDays === 1 ? 'Day' : 'Days'} Left
               </div>
-              <div className="text-[11px] font-semibold text-white/90">
+              <div className="text-[10px] font-semibold text-white/90">
                 {subscriptionRemainingDays}{' '}
                 {subscriptionRemainingDays === 1 ? 'day' : 'days'} remaining
               </div>
             </div>
           ) : subscriptionStatus === 'pending' ? (
-            <div className="flex items-center gap-3 rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 shrink-0">
+            <div className="flex items-center gap-2.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1.5 shrink-0">
               {primarySubscription?.paymentDetails?.paymentScreenshotUrl && (
                 <img
                   src={getOptimizedMediaUrl(
@@ -1357,14 +1357,14 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                   )}
                   alt="Uploaded subscription proof"
                   referrerPolicy="no-referrer"
-                  className="w-12 h-12 max-w-full rounded-xl object-cover border border-[#FDE68A] shrink-0"
+                  className="w-9 h-9 max-w-full rounded-lg object-cover border border-[#FDE68A] shrink-0"
                 />
               )}
-              <div className="text-xs space-y-0.5">
+              <div className="text-[11px] space-y-0.5">
                 <div className="font-bold text-[#B45309]">
                   Screenshot Uploaded
                 </div>
-                <div className="text-[11px] text-[#92400E]">
+                <div className="text-[10px] text-[#92400E]">
                   Awaiting Admin Approval
                 </div>
               </div>
@@ -1373,9 +1373,9 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             <button
               type="button"
               onClick={() => setSubModalOpen(true)}
-              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-white px-5 py-3 text-xs sm:text-sm font-bold text-[#5B21B6] shadow-md hover:bg-[#FAF5FF] cursor-pointer shrink-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-[#5B21B6] shadow-md hover:bg-[#FAF5FF] cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <Sparkles className="w-4 h-4 text-[#DB2777] shrink-0" />
+              <Sparkles className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
               <span>
                 ₹{SUBSCRIPTION_PLAN_PRICE} / {SUBSCRIPTION_DURATION_DAYS} Days Free Delivery Pass
               </span>
@@ -1384,12 +1384,12 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
         </div>
 
         {/* ATM Card Bottom Strip: Cardholder & Validity */}
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/15 text-[11px] font-mono-num uppercase tracking-wider text-white/80">
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/15 text-[10px] font-mono-num uppercase tracking-wider text-white/80">
           <div className="truncate">
-            <span className="text-white/60 mr-1.5">Cardholder</span>
+            <span className="text-white/60 mr-1">Cardholder</span>
             <span className="font-bold text-white">{client.name}</span>
           </div>
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <span>
               <span className="text-white/60 mr-1">Plan</span>
               <strong className="text-white">₹{SUBSCRIPTION_PLAN_PRICE}</strong>
@@ -1404,12 +1404,12 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
         </div>
 
         {subscriptionStatus !== 'active' && subscriptionStatus !== 'pending' && (
-          <div className="relative z-10 rounded-2xl border border-white/25 bg-white/95 p-3.5 space-y-1.5 text-[11px] text-[#5B4B6B]">
-            <div className="font-bold text-[#1F122B] flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#7E22CE]" />
+          <div className="relative z-10 rounded-xl border border-white/25 bg-white/95 p-2.5 space-y-1 text-[10px] leading-snug text-[#5B4B6B]">
+            <div className="font-bold text-[#1F122B] flex items-center gap-1">
+              <ShieldCheck className="w-3 h-3 text-[#7E22CE]" />
               <span>Terms &amp; Rules</span>
             </div>
-            <ul className="list-disc pl-4 space-y-1">
+            <ul className="list-disc pl-3.5 space-y-0.5">
               <li>
                 Validity: <strong>28 days</strong> from Admin activation/approval.
               </li>

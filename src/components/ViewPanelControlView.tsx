@@ -539,16 +539,48 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
           </div>
         </div>
 
-        {onOpenViewPanel && (
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={onOpenViewPanel}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-4 py-2 text-xs font-semibold text-[#7E22CE] hover:border-[#9333EA] whitespace-nowrap shrink-0 cursor-pointer"
+            role="switch"
+            aria-checked={Boolean(draft.advertisement.enabled)}
+            aria-label="Toggle ADD Panel"
+            disabled={busy}
+            onClick={handleToggleAdEnabled}
+            className={`inline-flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+              draft.advertisement.enabled
+                ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+                : 'border-[#E6D9EE] bg-white text-[#6B5B7B]'
+            }`}
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span>Preview View Panel</span>
+            <span>ADD Panel</span>
+            <span
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                draft.advertisement.enabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                  draft.advertisement.enabled ? 'translate-x-4.5' : 'translate-x-1'
+                }`}
+              />
+            </span>
+            <span className="min-w-[26px] text-left">
+              {draft.advertisement.enabled ? 'ON' : 'OFF'}
+            </span>
           </button>
-        )}
+
+          {onOpenViewPanel && (
+            <button
+              type="button"
+              onClick={onOpenViewPanel}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-4 py-2 text-xs font-semibold text-[#7E22CE] hover:border-[#9333EA] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Preview View Panel</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -631,17 +663,28 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
             </div>
             <button
               type="button"
+              role="switch"
+              aria-checked={Boolean(draft.advertisement.enabled)}
               disabled={busy}
               onClick={handleToggleAdEnabled}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
                 draft.advertisement.enabled
                   ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
                   : 'border-[#E6D9EE] bg-[#FDFBFE] text-[#6B5B7B]'
               }`}
             >
-              <span>
-                {draft.advertisement.enabled ? 'Visible on View Panel' : 'Hidden on View Panel'}
+              <span
+                className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors ${
+                  draft.advertisement.enabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                    draft.advertisement.enabled ? 'translate-x-4' : 'translate-x-1'
+                  }`}
+                />
               </span>
+              <span>{draft.advertisement.enabled ? 'ON' : 'OFF'}</span>
             </button>
           </div>
 
@@ -866,6 +909,8 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={Boolean(draft.discount.enabled)}
                 disabled={busy}
                 onClick={() =>
                   persistConfig(
@@ -881,13 +926,24 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
                       : 'Discount section hidden from View Panel.'
                   )
                 }
-                className={`rounded-xl px-4 py-2 text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
                   draft.discount.enabled
                     ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
                     : 'border-[#E6D9EE] bg-[#FDFBFE] text-[#6B5B7B]'
                 }`}
               >
-                {draft.discount.enabled ? 'Visible on View Panel' : 'Hidden on View Panel'}
+                <span
+                  className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors ${
+                    draft.discount.enabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                      draft.discount.enabled ? 'translate-x-4' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+                <span>{draft.discount.enabled ? 'ON' : 'OFF'}</span>
               </button>
             </div>
 
@@ -1117,6 +1173,8 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={Boolean(draft.shopping.enabled)}
                 disabled={busy}
                 onClick={() =>
                   persistConfig(
@@ -1132,13 +1190,24 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
                       : 'Shopping section hidden from View Panel.'
                   )
                 }
-                className={`rounded-xl px-4 py-2 text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
                   draft.shopping.enabled
                     ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
                     : 'border-[#E6D9EE] bg-[#FDFBFE] text-[#6B5B7B]'
                 }`}
               >
-                {draft.shopping.enabled ? 'Visible on View Panel' : 'Hidden on View Panel'}
+                <span
+                  className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors ${
+                    draft.shopping.enabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                      draft.shopping.enabled ? 'translate-x-4' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+                <span>{draft.shopping.enabled ? 'ON' : 'OFF'}</span>
               </button>
             </div>
 

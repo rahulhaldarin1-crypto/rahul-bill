@@ -111,6 +111,14 @@ import {
   SmartInteractionType,
 } from '../utils/smartDiscovery';
 import {
+  VISUAL_SIMILARITY_FALLBACK_THRESHOLD,
+  VisualSignature,
+  classifyHueColorBin,
+  computeVisualSimilarityMatch,
+  extractVisualSignatureFromCanvas,
+  loadCatalogVisualSignatures,
+} from '../utils/visualSimilarity';
+import {
   BANGLADESH_CHARGE_NOTICE,
   buildBangladeshWhatsAppOrderUrl,
   convertInrToBdt,
@@ -279,45 +287,19 @@ interface VisualSearchState {
   subCategory: string;
   colors: string[];
   keywords: string[];
+  pattern?: string;
+  style?: string;
+  brightness?: string;
   isGold: boolean;
   summary: string;
-}
-
-function classifyPixelColorName(r: number, g: number, b: number): string {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const d = max - min;
-  const l = (max + min) / 2;
-
-  if (l < 0.16) return 'black';
-  if (l > 0.88 && d < 0.12) return 'white';
-  if (d < 0.11) return 'grey';
-
-  let h = 0;
-  if (max === rn) {
-    h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
-  } else if (max === gn) {
-    h = ((bn - rn) / d + 2) * 60;
-  } else {
-    h = ((rn - gn) / d + 4) * 60;
-  }
-
-  if (h < 15 || h >= 345) return l < 0.36 ? 'maroon' : 'red';
-  if (h >= 15 && h < 36) return l < 0.4 ? 'brown' : 'orange';
-  if (h >= 36 && h < 58) return l < 0.56 ? 'gold' : 'yellow';
-  if (h >= 58 && h < 162) return 'green';
-  if (h >= 162 && h < 252) return l < 0.35 ? 'navy' : 'blue';
-  if (h >= 252 && h < 296) return 'purple';
-  return 'pink';
+  signature?: VisualSignature | null;
 }
 
 async function prepareVisualSearchPayload(file: File): Promise<{
   imageBase64: string;
   mimeType: string;
   dominantColors: string[];
+  signature: VisualSignature | null;
 }> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -339,10 +321,33 @@ async function prepareVisualSearchPayload(file: File): Promise<{
         canvas.height = targetH;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve({ imageBase64: dataUrl, mimeType: 'image/jpeg', dominantColors: [] });
+          resolve({
+            imageBase64: dataUrl,
+            mimeType: 'image/jpeg',
+            dominantColors: [],
+            signature: null,
+          });
           return;
         }
         ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        // Compute compact perceptual signature at 48px scale for fast image-to-image comparison
+        let signature: VisualSignature | null = null;
+        try {
+          const sigScale = Math.min(1, 48 / Math.max(targetW, targetH));
+          const sigW = Math.max(8, Math.round(targetW * sigScale));
+          const sigH = Math.max(8, Math.round(targetH * sigScale));
+          const sigCanvas = document.createElement('canvas');
+          sigCanvas.width = sigW;
+          sigCanvas.height = sigH;
+          const sigCtx = sigCanvas.getContext('2d');
+          if (sigCtx) {
+            sigCtx.drawImage(canvas, 0, 0, sigW, sigH);
+            signature = extractVisualSignatureFromCanvas(sigCtx, sigW, sigH);
+          }
+        } catch {
+          signature = null;
+        }
 
         const colorCounts = new Map<string, number>();
         try {
@@ -353,23 +358,27 @@ async function prepareVisualSearchPayload(file: File): Promise<{
           const pixels = ctx.getImageData(sx, sy, sw, sh).data;
           for (let i = 0; i < pixels.length; i += 16) {
             if (pixels[i + 3] < 128) continue;
-            const label = classifyPixelColorName(pixels[i], pixels[i + 1], pixels[i + 2]);
+            const label = classifyHueColorBin(pixels[i], pixels[i + 1], pixels[i + 2]);
             colorCounts.set(label, (colorCounts.get(label) || 0) + 1);
           }
         } catch {
           // ignore pixel sampling errors
         }
 
-        const dominantColors = Array.from(colorCounts.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map(([c]) => c)
-          .slice(0, 3);
+        const dominantColors =
+          signature?.dominantColors && signature.dominantColors.length > 0
+            ? signature.dominantColors.slice(0, 3)
+            : Array.from(colorCounts.entries())
+                .sort((a, b) => b[1] - a[1])
+                .map(([c]) => c)
+                .slice(0, 3);
 
         const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
         resolve({
           imageBase64: compressedUrl,
           mimeType: 'image/jpeg',
           dominantColors,
+          signature,
         });
       } catch (err) {
         reject(err);
@@ -541,6 +550,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const [subCategoryMenuOpen, setSubCategoryMenuOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [visualSearch, setVisualSearch] = useState<VisualSearchState | null>(null);
+  const [catalogVisualSignatures, setCatalogVisualSignatures] = useState<
+    Map<string, VisualSignature>
+  >(() => new Map());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const visualSearchInputRef = useRef<HTMLInputElement | null>(null);
   const visualSearchReqIdRef = useRef(0);
@@ -628,6 +640,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       advertisement: {
         ...DEFAULT_VIEW_PANEL_CONFIG.advertisement,
         ...(vp?.advertisement || {}),
+        enabled: vp?.advertisement?.enabled !== false,
       },
       discount: {
         ...DEFAULT_VIEW_PANEL_CONFIG.discount,
@@ -1003,42 +1016,53 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
     const visualScores = new Map<string, number>();
     if (visualSearch && !visualSearch.loading) {
-      const matchedVisualItems: PublicShopProduct[] = [];
-      const visColors = visualSearch.colors.map((c) => c.toLowerCase()).filter(Boolean);
-      const visKeywords = visualSearch.keywords.map((k) => k.toLowerCase()).filter(Boolean);
-      const visCat = visualSearch.category;
-      const visSub = visualSearch.subCategory;
+      const queryProfile = {
+        category: visualSearch.category,
+        subCategory: visualSearch.subCategory,
+        colors: visualSearch.colors,
+        keywords: visualSearch.keywords,
+        pattern: visualSearch.pattern,
+        style: visualSearch.style,
+        brightness: visualSearch.brightness,
+        isGold: visualSearch.isGold,
+        signature: visualSearch.signature,
+      };
+
+      const primaryMatches: PublicShopProduct[] = [];
+      const fallbackCandidates: Array<{
+        item: PublicShopProduct;
+        similarityPct: number;
+        rankScore: number;
+      }> = [];
 
       for (const item of list) {
-        let vScore = 0;
-        if (visCat && item.category === visCat) {
-          vScore += 320;
-        }
-        if (visSub && matchesProductSubCategory(item, visSub)) {
-          vScore += 260;
-        }
-        if (visualSearch.isGold && item.isGold) {
-          vScore += 140;
-        }
-        const itemColorHaystack = `${item.color || ''} ${item.name} ${item.description || ''}`.toLowerCase();
-        for (const vc of visColors) {
-          if (vc && itemColorHaystack.includes(vc)) {
-            vScore += 120;
-          }
-        }
-        for (const kw of visKeywords) {
-          if (kw.length < 2) continue;
-          const kwMatch = scoreProductSearchMatch(item, kw);
-          if (kwMatch.matched) {
-            vScore += Math.min(180, Math.round(kwMatch.score * 0.45));
-          }
-        }
-        if (vScore > 0) {
-          matchedVisualItems.push(item);
-          visualScores.set(item.id, vScore);
+        const res = computeVisualSimilarityMatch(
+          queryProfile,
+          item,
+          catalogVisualSignatures.get(item.id)
+        );
+        if (res.matched) {
+          primaryMatches.push(item);
+          visualScores.set(item.id, res.rankScore);
+        } else if (res.similarityPct >= VISUAL_SIMILARITY_FALLBACK_THRESHOLD) {
+          fallbackCandidates.push({
+            item,
+            similarityPct: res.similarityPct,
+            rankScore: res.rankScore,
+          });
         }
       }
-      list = matchedVisualItems;
+
+      if (primaryMatches.length < 3 && fallbackCandidates.length > 0) {
+        fallbackCandidates.sort((a, b) => b.similarityPct - a.similarityPct);
+        const needed = Math.max(0, 6 - primaryMatches.length);
+        for (const extra of fallbackCandidates.slice(0, needed)) {
+          primaryMatches.push(extra.item);
+          visualScores.set(extra.item.id, extra.rankScore);
+        }
+      }
+
+      list = primaryMatches;
     }
 
     if (genderFilter !== 'ALL') {
@@ -1190,6 +1214,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     shoppingSubCategory,
     searchQuery,
     visualSearch,
+    catalogVisualSignatures,
     genderFilter,
     priceRangeFilter,
     minDiscountFilter,
@@ -2494,9 +2519,17 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     });
 
     try {
-      const { imageBase64, mimeType, dominantColors } =
+      const cancellation = { cancelled: false };
+      const catalogSigPromise = loadCatalogVisualSignatures(
+        shoppingItems,
+        cancellation
+      );
+      const { imageBase64, mimeType, dominantColors, signature } =
         await prepareVisualSearchPayload(file);
-      if (visualSearchReqIdRef.current !== reqId) return;
+      if (visualSearchReqIdRef.current !== reqId) {
+        cancellation.cancelled = true;
+        return;
+      }
 
       setVisualSearch((prev) =>
         prev
@@ -2504,6 +2537,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               ...prev,
               colors: dominantColors,
               keywords: Array.from(new Set([...dominantColors, ...cleanFileTokens])),
+              signature,
             }
           : prev
       );
@@ -2512,6 +2546,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         category?: string;
         subCategory?: string;
         colors?: string[];
+        pattern?: string;
+        style?: string;
+        brightness?: string;
         keywords?: string[];
         isGold?: boolean;
         summary?: string;
@@ -2532,16 +2569,26 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             category?: string;
             subCategory?: string;
             colors?: string[];
+            pattern?: string;
+            style?: string;
+            brightness?: string;
             keywords?: string[];
             isGold?: boolean;
             summary?: string;
           };
         }
       } catch {
-        // graceful fallback to local color + filename matching
+        // graceful fallback to local color + image signature matching
       }
 
-      if (visualSearchReqIdRef.current !== reqId) return;
+      const loadedSignatures = await catalogSigPromise;
+      if (visualSearchReqIdRef.current !== reqId) {
+        cancellation.cancelled = true;
+        return;
+      }
+      if (loadedSignatures.size > 0) {
+        setCatalogVisualSignatures(loadedSignatures);
+      }
 
       const mergedColors = Array.from(
         new Set([
@@ -2563,12 +2610,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         category: String(aiData?.category || '').trim(),
         subCategory: String(aiData?.subCategory || '').trim(),
         colors: mergedColors,
+        pattern: String(aiData?.pattern || '').trim().toLowerCase(),
+        style: String(aiData?.style || '').trim().toLowerCase(),
+        brightness: String(aiData?.brightness || '').trim().toLowerCase(),
         keywords: mergedKeywords,
         isGold: Boolean(aiData?.isGold),
+        signature,
         summary:
           String(aiData?.summary || '').trim() ||
           (mergedColors.length > 0
-            ? `Matching ${mergedColors.slice(0, 2).join(' & ')} styles`
+            ? `Similar ${mergedColors.slice(0, 2).join(' & ')} styles`
             : 'Visual matches'),
       });
     } catch {
@@ -2581,6 +2632,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         colors: [],
         keywords: cleanFileTokens,
         isGold: false,
+        signature: null,
         summary: 'Visual search',
       });
     }
