@@ -41,6 +41,7 @@ import {
   getOptimizedMediaUrl,
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
+import { resolveApiUrl } from '../utils/appMode';
 import { formatNumericFieldValue, sanitizeNumericInput } from '../utils/numberInput';
 import {
   getEffectiveBoostPercentage,
@@ -212,8 +213,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [size, setSize] = useState('');
   const [sizeDropdownOpen, setSizeDropdownOpen] = useState(false);
   const [color, setColor] = useState('');
+  const [isGold, setIsGold] = useState(false);
   const [description, setDescription] = useState('');
   const [isCustomCategory, setIsCustomCategory] = useState(false);
+  const [detectingCategory, setDetectingCategory] = useState(false);
+  const [autoDetectedCategoryHint, setAutoDetectedCategoryHint] = useState('');
+  const categoryManuallySelectedRef = useRef(false);
+  const autoDetectRequestIdRef = useRef(0);
+  const latestCategoryRef = useRef(category);
+  latestCategoryRef.current = category;
+  const latestSizeRef = useRef(size);
+  latestSizeRef.current = size;
   const [importUrl, setImportUrl] = useState('');
   const [importNotice, setImportNotice] = useState<{
     kind: 'success' | 'warning';
@@ -367,8 +377,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setSize('');
     setSizeDropdownOpen(false);
     setColor('');
+    setIsGold(false);
     setDescription('');
     setIsCustomCategory(false);
+    categoryManuallySelectedRef.current = false;
+    autoDetectRequestIdRef.current += 1;
+    setDetectingCategory(false);
+    setAutoDetectedCategoryHint('');
     resetImportLinkState();
     setCropModalIndex(null);
     setPaymentSectionOpen(false);
@@ -413,6 +428,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       setIsCustomCategory(false);
       setCategory(isPresetCategory ? cat : DEFAULT_PRODUCT_CATEGORY);
     }
+    categoryManuallySelectedRef.current = true;
+    autoDetectRequestIdRef.current += 1;
+    setDetectingCategory(false);
+    setAutoDetectedCategoryHint('');
     setPurchasePrice(formatNumericFieldValue(prod.purchasePrice));
     setSellingPrice(formatNumericFieldValue(prod.sellingPrice));
     setOriginalPrice(formatNumericFieldValue(prod.originalPrice));
@@ -422,6 +441,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setSize(prod.size || '');
     setSizeDropdownOpen(false);
     setColor(prod.color || '');
+    setIsGold(Boolean(prod.isGold));
     setDescription(prod.description || '');
     setImportUrl(prod.sourceUrl || '');
     setImportNotice(null);
@@ -564,6 +584,56 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         setError(
           `Only ${remainingSlots} photo${remainingSlots === 1 ? '' : 's'} uploaded (max ${MAX_PRODUCT_IMAGES} photos per product).`
         );
+      }
+
+      if (uploadedUrls.length > 0) {
+        categoryManuallySelectedRef.current = false;
+        const reqId = ++autoDetectRequestIdRef.current;
+        setDetectingCategory(true);
+        setAutoDetectedCategoryHint('');
+        void (async () => {
+          try {
+            const detectRes = await fetch(resolveApiUrl('/api/detect-category'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageUrl: uploadedUrls[0],
+                filename: filesToProcess[0]?.name || '',
+              }),
+            });
+            if (!detectRes.ok) return;
+            const data = (await detectRes.json()) as { category?: string };
+            const detectedCat = String(data?.category || '').trim();
+            if (
+              !detectedCat ||
+              !ALLOWED_CATEGORIES_SET.has(detectedCat) ||
+              autoDetectRequestIdRef.current !== reqId ||
+              categoryManuallySelectedRef.current
+            ) {
+              return;
+            }
+            setIsCustomCategory(false);
+            setCategory(detectedCat);
+            const nextAllowed = getOrderedSizeOptionsForCategory(detectedCat);
+            const allowedSet = new Set<string>(nextAllowed);
+            const kept = parseProductVariantOptions(
+              latestSizeRef.current,
+              latestCategoryRef.current
+            ).filter((s) => allowedSet.has(s.toUpperCase()));
+            setSize(
+              kept.length > 0 ? formatCanonicalSizeString(detectedCat, kept) : ''
+            );
+            setAutoDetectedCategoryHint(
+              `Auto-selected "${detectedCat}" from photo (you can change anytime)`
+            );
+          } catch {
+            // Keep uploaded photos intact and leave category editable on network/API failure
+          } finally {
+            if (autoDetectRequestIdRef.current === reqId) {
+              setDetectingCategory(false);
+            }
+          }
+        })();
       }
     } catch (err) {
       setError(
@@ -776,6 +846,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               : size.trim();
           })(),
           color: color.trim(),
+          isGold,
           description: description.trim(),
           ...(finalSourceUrl ? { sourceUrl: finalSourceUrl } : {}),
           ...(finalSourceUrl && finalSourcePlatform
@@ -1155,6 +1226,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               <select
                 value={isCustomCategory ? CUSTOM_CATEGORY_VALUE : category}
                 onChange={(e) => {
+                  categoryManuallySelectedRef.current = true;
+                  autoDetectRequestIdRef.current += 1;
+                  setDetectingCategory(false);
+                  setAutoDetectedCategoryHint('');
                   const val = e.target.value;
                   const nextCat = val === CUSTOM_CATEGORY_VALUE ? '' : val;
                   if (val === CUSTOM_CATEGORY_VALUE) {
@@ -1184,12 +1259,26 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   Custom Category (Type Manually)
                 </option>
               </select>
+              {detectingCategory && (
+                <div className="mt-1 text-[11px] font-medium text-[#7E22CE]">
+                  Detecting matching category from uploaded photo...
+                </div>
+              )}
+              {!detectingCategory && autoDetectedCategoryHint && (
+                <div className="mt-1 text-[11px] font-medium text-[#15803D]">
+                  {autoDetectedCategoryHint}
+                </div>
+              )}
               {isCustomCategory && (
                 <input
                   type="text"
                   required
                   value={category}
                   onChange={(e) => {
+                    categoryManuallySelectedRef.current = true;
+                    autoDetectRequestIdRef.current += 1;
+                    setDetectingCategory(false);
+                    setAutoDetectedCategoryHint('');
                     const nextCat = e.target.value;
                     setCategory(nextCat);
                     const nextAllowed = getOrderedSizeOptionsForCategory(nextCat);
@@ -1452,6 +1541,37 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 placeholder="5"
                 className={`${inputClass} font-mono-num`}
               />
+            </div>
+
+            <div className="flex items-end pb-1">
+              <button
+                type="button"
+                aria-pressed={isGold}
+                onClick={() => setIsGold((prev) => !prev)}
+                className={`w-full inline-flex items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  isGold
+                    ? 'border-[#D97706] bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] text-[#92400E] shadow-xs'
+                    : 'border-[#E6D9EE] bg-[#FDF9FE] text-[#1F122B] hover:border-[#D97706]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full ${
+                      isGold ? 'bg-[#D97706]' : 'bg-[#D6C9E0]'
+                    }`}
+                  />
+                  <span>Gold Product</span>
+                </span>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                    isGold
+                      ? 'bg-[#B45309] text-white'
+                      : 'bg-white border border-[#E6D9EE] text-[#6B5B7B]'
+                  }`}
+                >
+                  {isGold ? 'Gold' : 'Select Gold'}
+                </span>
+              </button>
             </div>
 
             {!sellerContext && (
@@ -1917,6 +2037,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#7E22CE]">
                 <span>{activeDetailProduct.category}</span>
+                {activeDetailProduct.isGold && (
+                  <span className="inline-flex items-center rounded-md border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                    Gold
+                  </span>
+                )}
                 {activeDetailProduct.size && (
                   <span>· Size {activeDetailProduct.size}</span>
                 )}
@@ -2304,10 +2429,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
 
                   <div className="p-2.5 sm:p-4 space-y-1.5 sm:space-y-2">
-                    <div className="text-[10px] sm:text-[11px] font-medium text-[#7E22CE] line-clamp-1">
-                      {prod.category}
-                      {prod.size ? ` · Size ${prod.size}` : ''}
-                      {prod.color ? ` · ${prod.color}` : ''}
+                    <div className="text-[10px] sm:text-[11px] font-medium text-[#7E22CE] flex items-center gap-1.5 flex-wrap">
+                      <span className="truncate">
+                        {prod.category}
+                        {prod.size ? ` · Size ${prod.size}` : ''}
+                        {prod.color ? ` · ${prod.color}` : ''}
+                      </span>
+                      {prod.isGold && (
+                        <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-[#FEF3C7] px-1.5 py-0.5 text-[9px] sm:text-[10px] font-bold text-[#92400E] shrink-0">
+                          Gold
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-xs sm:text-base font-bold text-[#1F122B] leading-snug line-clamp-2 min-h-[2rem] sm:min-h-0">
                       {prod.name}

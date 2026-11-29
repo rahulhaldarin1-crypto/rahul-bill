@@ -92,7 +92,103 @@ export const PRODUCT_CATEGORIES = [
   'Perfumes & Fragrances',
   "Women's Innerwear",
   'Fashion Accessories',
+  'Bottom Wear',
+  'Nightwear & Loungewear',
+  'Activewear & Sportswear',
+  'Maternity & Nursing',
+  'Bridal & Ethnic Wear',
+  'Skincare',
+  'Hair Care & Styling',
+  'Personal Care & Hygiene',
+  'Bags & Wallets',
 ] as const;
+
+export const PRODUCT_CATEGORY_ITEM_KEYWORDS: Record<string, readonly string[]> = {
+  "Women's Clothing": [
+    'lehenga', 'gown', 'salwar kameez', 'jeans', 'trouser', 'skirt', 'co-ord set', 'coord set', 'dress',
+    'লেহেঙ্গা', 'গাউন', 'সালোয়ার কামিজ', 'জিন্স', 'ট্রাউজার', 'স্কার্ট', 'কো-অর্ড সেট', 'ড্রেস',
+  ],
+  Saree: [
+    'saree', 'silk saree', 'cotton saree', 'banarasi', 'georgette', 'organza', 'chiffon', 'ready to wear saree', 'ready-to-wear',
+    'শাড়ি', 'সিল্ক', 'কটন', 'বেনারসি', 'জর্জেট', 'অর্গানজা', 'শিফন', 'রেডি-টু-ওয়্যার শাড়ি',
+  ],
+  Top: [
+    'top', 'tops', 'crop top', 't-shirt', 'tshirt', 'shirt', 'tunic', 'peplum', 'blouse', 'tank top',
+    'টপ', 'ক্রপ টপ', 'টি-শার্ট', 'শার্ট', 'টিউনিক', 'পেপলাম টপ', 'ব্লাউজ', 'ট্যাঙ্ক টপ',
+  ],
+  Kurti: [
+    'kurti', 'kurta', 'straight kurti', 'anarkali', 'a-line kurti', 'kurti palazzo', 'kurti pant', 'ethnic set',
+    'কুর্তি', 'স্ট্রেট কুর্তি', 'আনারকলি', 'এ-লাইন কুর্তি', 'কুর্তি পালাজো', 'কুর্তি প্যান্ট সেট', 'এথনিক সেট',
+  ],
+  'Bottom Wear': [
+    'leggings', 'jeggings', 'palazzo', 'sharara', 'pant', 'pants', 'denim shorts', 'bottom wear',
+    'লেগিংস', 'জেগিংস', 'পালাজো', 'শারারা', 'প্যান্ট', 'ডেনিম শর্টস',
+  ],
+  'Winter Collection': [
+    'sweater', 'cardigan', 'shrug', 'hoodie', 'sweatshirt', 'jacket', 'coat', 'shawl', 'woolen', 'winter',
+    'সোয়েটার', 'কার্ডিগান', 'শ্রাগ', 'হুডি', 'সোয়েটশার্ট', 'জ্যাকেট', 'কোট', 'শাল', 'চাদর', 'উলেন কুর্তি',
+  ],
+  'Nightwear & Loungewear': [
+    'night suit', 'cotton nighty', 'nighty', 'shorts set', 'kaftan', 'slip dress', 'nightwear', 'loungewear', 'pajama',
+    'নাইট স্যুট', 'কটন নাইটি', 'নাইটি', 'শর্টস সেট', 'কাফতান', 'স্লিপ ড্রেস',
+  ],
+  'Activewear & Sportswear': [
+    'gym leggings', 'sports bra', 'track pant', 'gym t-shirt', 'yoga mat', 'activewear', 'sportswear',
+    'জিম লেগিংস', 'স্পোর্টস ব্রা', 'ট্র্যাক প্যান্ট', 'জিম টি-শার্ট', 'ইয়োগা ম্যাট',
+  ],
+  'Maternity & Nursing': [
+    'maternity kurti', 'feeding dress', 'nursing bra', 'stretch mark cream', 'maternity', 'nursing',
+    'ম্যাটারনিটি কুর্তি', 'ফিডিং ড্রেস', 'নার্সিং ব্রা', 'স্ট্রেচ মার্ক ক্রিম',
+  ],
+  'Bridal & Ethnic Wear': [
+    'bridal lehenga', 'banarasi set', 'bridal jewellery', 'chooda', 'kaleere', 'heavy dupatta', 'bridal', 'wedding',
+    'ব্রাইডাল লেহেঙ্গা', 'বেনারসি সেট', 'ব্রাইডাল জুয়েলারি', 'চুড়া', 'কালীরে', 'হেভি দোপাট্টা',
+  ],
+  Cosmetics: [
+    'lipstick', 'lip gloss', 'kajal', 'eyeliner', 'mascara', 'eyeshadow', 'foundation', 'concealer', 'compact powder', 'blush', 'highlighter', 'makeup', 'nail polish',
+    'লিপস্টিক', 'লিপ গ্লস', 'কাজল', 'আইলাইনার', 'মাস্কারা', 'আইশ্যাডো', 'ফাউন্ডেশন', 'কনসিলার', 'কম্প্যাক্ট পাউডার', 'ব্লাশ', 'হাইলাইটার', 'মেকআপ', 'নেল পলিশ',
+  ],
+  'Cosmetics & Beauty Products': [
+    'lipstick', 'lip gloss', 'kajal', 'eyeliner', 'mascara', 'eyeshadow', 'foundation', 'concealer', 'compact powder', 'blush', 'highlighter', 'makeup', 'nail polish', 'beauty',
+    'লিপস্টিক', 'লিপ গ্লস', 'কাজল', 'আইলাইনার', 'মাস্কারা', 'আইশ্যাডো', 'ফাউন্ডেশন', 'কনসিলার', 'কম্প্যাক্ট পাউডার', 'ব্লাশ', 'হাইলাইটার', 'মেকআপ', 'নেল পলিশ',
+  ],
+  Skincare: [
+    'facewash', 'face wash', 'moisturizer', 'sunscreen', 'face serum', 'sheet mask', 'lip balm', 'body lotion', 'scrub', 'skincare',
+    'ফেসওয়াশ', 'ময়েশ্চারাইজার', 'সানস্ক্রিন', 'ফেস সিরাম', 'শিট মাস্ক', 'লিপ বাম', 'বডি লোশন', 'স্ক্রাব',
+  ],
+  'Hair Care & Styling': [
+    'shampoo', 'conditioner', 'hair oil', 'hair serum', 'hair dryer', 'straightener', 'curler', 'hair care',
+    'শ্যাম্পু', 'কন্ডিশনার', 'হেয়ার অয়েল', 'হেয়ার সিরাম', 'হেয়ার ড্রায়ার', 'স্ট্রেইটনার', 'কার্লার',
+  ],
+  'Perfumes & Fragrances': [
+    'perfume', 'body mist', 'roll-on', 'roll on', 'deodorant', 'attar', 'fragrance', 'scent',
+    'পারফিউম', 'বডি মিস্ট', 'রোল-অন', 'ডিওডোরেন্ট', 'আতর',
+  ],
+  'Personal Care & Hygiene': [
+    'sanitary pad', 'menstrual cup', 'panty liner', 'intimate wash', 'razor', 'hair removal cream', 'hygiene',
+    'স্যানিটারি প্যাড', 'মেন্সট্রুয়াল কাপ', 'প্যান্টি লাইনার', 'ইন্টিমেট ওয়াশ', 'রেজার', 'হেয়ার রিমুভাল ক্রিম',
+  ],
+  "Women's Innerwear": [
+    'bra', 'panty', 'panties', 'lingerie set', 'shapewear', 'camisole', 'innerwear',
+    'ব্রা', 'প্যান্টি', 'লিনজেরি সেট', 'শেপওয়্যার', 'ক্যামিসোল',
+  ],
+  "Women's Jewellery": [
+    'necklace', 'choker', 'earrings', 'jhumka', 'bangles', 'bracelet', 'ring', 'anklet', 'payel', 'mangalsutra', 'nose pin', 'hair clip', 'jewellery', 'jewelry', 'gold',
+    'নেকলেস', 'চোকার', 'কানের দুল', 'ঝুমকা', 'বালা', 'চুড়ি', 'ব্রেসলেট', 'আংটি', 'পায়েল', 'মঙ্গলসূত্র', 'নাকফুল', 'হেয়ার ক্লিপ',
+  ],
+  'Bags & Wallets': [
+    'handbag', 'sling bag', 'tote bag', 'backpack', 'clutch bag', 'clutch', 'wallet', 'cosmetic pouch', 'card holder', 'purse',
+    'হ্যান্ডব্যাগ', 'স্লিং ব্যাগ', 'টোট ব্যাগ', 'ব্যাকপ্যাক', 'ক্লাচ ব্যাগ', 'ওয়ালেট', 'কসমেটিক পাউচ', 'কার্ড হোল্ডার',
+  ],
+  Shoes: [
+    'heels', 'sandal', 'sandals', 'flats', 'sneakers', 'sports shoes', 'juttis', 'mojari', 'boots', 'wedge', 'shoes', 'footwear',
+    'হিলস', 'স্যান্ডেল', 'ফ্ল্যাট জুতো', 'স্নিকার্স', 'স্পোর্টস সু', 'জুতি', 'মোজারি', 'বুটস', 'ওয়েজ', 'জুতো',
+  ],
+  'Fashion Accessories': [
+    'sunglasses', 'belt', 'scarf', 'stole', 'dupatta', 'watch', 'hair band', 'scrunchie', 'accessories',
+    'সানগ্লাস', 'বেল্ট', 'স্কার্ফ', 'স্টোল', 'দোপাট্টা', 'ওড়না', 'ঘড়ি', 'হেয়ার ব্যান্ড', 'স্ক্রাঞ্চি',
+  ],
+};
 
 export const DEFAULT_PRODUCT_CATEGORY = PRODUCT_CATEGORIES[0];
 

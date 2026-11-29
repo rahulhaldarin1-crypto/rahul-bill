@@ -99,6 +99,7 @@ export interface ViewPanelShoppingItem {
   mediaRecords?: CloudinaryMediaRecord[];
   description?: string;
   highlighted?: boolean;
+  isGold?: boolean;
   sellerId?: string;
   sellerName?: string;
   highlightPlacement?: HighlightPlacementRule;
@@ -348,6 +349,7 @@ export interface Product {
   lowStockAlert: number;
   size: string;
   color: string;
+  isGold?: boolean;
   description?: string;
   sourceUrl?: string;
   sourcePlatform?: ProductSourcePlatform;

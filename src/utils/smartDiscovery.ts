@@ -6,6 +6,7 @@ import {
   HighlightPlacementRule,
   Product,
 } from '../types/business';
+import { PRODUCT_CATEGORY_ITEM_KEYWORDS } from './calculations';
 
 export type SmartInteractionType = 'view' | 'wishlist' | 'cart' | 'order';
 
@@ -43,6 +44,7 @@ export interface SmartDiscoverableItem {
   boostExpiresAt?: string;
   size?: string;
   color?: string;
+  isGold?: boolean;
   stockQty?: number;
   description?: string;
   sellerId?: string;
@@ -428,13 +430,23 @@ export function recordRecentlyViewedProduct(productId: string): string[] {
 // --- Typo-Tolerant Search Helpers ---
 
 const SYNONYM_GROUPS: string[][] = [
-  ['perfume', 'perfumes', 'fragrance', 'fragrances', 'scent', 'attar', 'deo', 'mist', 'cologne', 'eau'],
-  ['jewellery', 'jewelry', 'jewelery', 'necklace', 'earring', 'earrings', 'bangle', 'bangles', 'bracelet', 'ring', 'pendant', 'jhumka', 'choker'],
-  ['cosmetics', 'cosmetic', 'makeup', 'lipstick', 'lipstik', 'lipbalm', 'kajal', 'eyeliner', 'foundation', 'serum', 'cream', 'compact', 'blush', 'beauty', 'skincare'],
-  ['clothing', 'dress', 'dresses', 'kurti', 'kurta', 'saree', 'sari', 'lehenga', 'top', 'tops', 'ethnic', 'gown', 'suit', 'salwar', 'dupattas', 'dupatta'],
-  ['winter', 'sweater', 'shawl', 'cardigan', 'hoodie', 'jacket', 'woolen', 'wool', 'sweatshirt', 'muffler', 'coat'],
-  ['innerwear', 'lingerie', 'bra', 'panty', 'panties', 'nighty', 'nightwear', 'camisole', 'slip'],
-  ['accessories', 'accessory', 'bag', 'bags', 'purse', 'handbag', 'clutch', 'sling', 'watch', 'watches', 'hairband', 'scrunchie', 'belt', 'sunglass', 'sunglasses'],
+  ['perfume', 'perfumes', 'fragrance', 'fragrances', 'scent', 'attar', 'deo', 'deodorant', 'mist', 'roll', 'cologne', 'eau', 'পারফিউম', 'আতর', 'ডিওডোরেন্ট'],
+  ['jewellery', 'jewelry', 'jewelery', 'necklace', 'earring', 'earrings', 'bangle', 'bangles', 'bracelet', 'ring', 'pendant', 'jhumka', 'choker', 'anklet', 'mangalsutra', 'জুয়েলারি', 'নেকলেস', 'ঝুমকা', 'চুড়ি'],
+  ['gold', 'golden', 'সোনা', 'গোল্ড'],
+  ['cosmetics', 'cosmetic', 'makeup', 'lipstick', 'lipstik', 'lipbalm', 'kajal', 'eyeliner', 'mascara', 'eyeshadow', 'foundation', 'concealer', 'compact', 'blush', 'highlighter', 'beauty', 'লিপস্টিক', 'কাজল', 'মেকআপ'],
+  ['skincare', 'facewash', 'moisturizer', 'sunscreen', 'serum', 'mask', 'lotion', 'scrub', 'ফেসওয়াশ', 'সানস্ক্রিন', 'ময়েশ্চারাইজার'],
+  ['hair', 'haircare', 'shampoo', 'conditioner', 'dryer', 'straightener', 'curler', 'শ্যাম্পু', 'কন্ডিশনার', 'স্ট্রেইটনার'],
+  ['hygiene', 'sanitary', 'pad', 'menstrual', 'liner', 'intimate', 'razor', 'স্যানিটারি', 'রেজার'],
+  ['clothing', 'dress', 'dresses', 'kurti', 'kurta', 'anarkali', 'saree', 'sari', 'banarasi', 'lehenga', 'top', 'tops', 'tunic', 'peplum', 'blouse', 'ethnic', 'gown', 'suit', 'salwar', 'dupattas', 'dupatta', 'শাড়ি', 'কুর্তি', 'লেহেঙ্গা', 'গাউন', 'টপ'],
+  ['bottom', 'bottomwear', 'leggings', 'jeggings', 'palazzo', 'sharara', 'pant', 'pants', 'jeans', 'trouser', 'skirt', 'shorts', 'লেগিংস', 'পালাজো', 'শারারা', 'প্যান্ট', 'জিন্স'],
+  ['winter', 'sweater', 'shawl', 'cardigan', 'shrug', 'hoodie', 'jacket', 'woolen', 'wool', 'sweatshirt', 'muffler', 'coat', 'সোয়েটার', 'কার্ডিগান', 'হুডি', 'জ্যাকেট', 'শাল'],
+  ['innerwear', 'lingerie', 'bra', 'panty', 'panties', 'shapewear', 'camisole', 'ব্রা', 'প্যান্টি'],
+  ['nightwear', 'loungewear', 'nighty', 'nightsuit', 'kaftan', 'slip', 'pajama', 'নাইটি', 'কাফতান'],
+  ['activewear', 'sportswear', 'gym', 'sports', 'track', 'yoga', 'জিম', 'স্পোর্টস'],
+  ['maternity', 'nursing', 'feeding', 'ম্যাটারনিটি', 'ফিডিং'],
+  ['bridal', 'wedding', 'chooda', 'kaleere', 'ব্রাইডাল', 'চুড়া', 'কালীরে'],
+  ['shoes', 'footwear', 'heels', 'sandal', 'sandals', 'flats', 'sneakers', 'juttis', 'mojari', 'boots', 'wedge', 'জুতো', 'হিলস', 'স্যান্ডেল', 'স্নিকার্স'],
+  ['accessories', 'accessory', 'bag', 'bags', 'wallet', 'wallets', 'purse', 'handbag', 'tote', 'backpack', 'clutch', 'sling', 'pouch', 'watch', 'watches', 'hairband', 'scrunchie', 'belt', 'scarf', 'stole', 'sunglass', 'sunglasses', 'হ্যান্ডব্যাগ', 'ওয়ালেট', 'ব্যাগ'],
 ];
 
 const SYNONYM_LOOKUP: Map<string, Set<string>> = (() => {
@@ -452,7 +464,7 @@ function normalizeSearchText(raw?: string): string {
   return String(raw || '')
     .toLowerCase()
     .replace(/['’`]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^a-z0-9\u0980-\u09ff]+/g, ' ')
     .trim();
 }
 
@@ -549,6 +561,9 @@ export function scoreProductSearchMatch(
   const sizeNorm = normalizeSearchText(item.size);
   const descNorm = normalizeSearchText(item.description);
   const sellerNorm = normalizeSearchText(item.sellerName);
+  const categoryKeywords = (PRODUCT_CATEGORY_ITEM_KEYWORDS[item.category] || []).join(' ');
+  const catKeywordsNorm = normalizeSearchText(categoryKeywords);
+  const goldNorm = item.isGold ? 'gold সোনা golden' : '';
   const queryNorm = normalizeSearchText(qRaw);
 
   if (!queryNorm) return { matched: true, score: 0, fuzzyUsed: false };
@@ -561,12 +576,14 @@ export function scoreProductSearchMatch(
   else if (nameNorm.startsWith(queryNorm)) totalScore += 420;
   else if (nameNorm.includes(queryNorm)) totalScore += 320;
   else if (catNorm.includes(queryNorm)) totalScore += 240;
+  else if (goldNorm && goldNorm.includes(queryNorm)) totalScore += 220;
   else if (colorNorm.includes(queryNorm) || sizeNorm.includes(queryNorm)) totalScore += 180;
   else if (descNorm.includes(queryNorm) || sellerNorm.includes(queryNorm)) totalScore += 140;
+  else if (catKeywordsNorm.includes(queryNorm)) totalScore += 120;
 
   const queryTokens = queryNorm.split(/\s+/).filter(Boolean);
   const nameTokens = nameNorm.split(/\s+/).filter(Boolean);
-  const otherTokens = `${catNorm} ${colorNorm} ${sizeNorm} ${descNorm} ${sellerNorm}`
+  const otherTokens = `${catNorm} ${colorNorm} ${sizeNorm} ${descNorm} ${sellerNorm} ${goldNorm} ${catKeywordsNorm}`
     .split(/\s+/)
     .filter(Boolean);
   const allTargetTokens = Array.from(new Set([...nameTokens, ...otherTokens]));
@@ -871,45 +888,148 @@ export function rankSmartShoppingFeed<T extends SmartDiscoverableItem>(
 const COMPLEMENTARY_CATEGORY_MAP: Record<string, string[]> = {
   "Women's Clothing": [
     "Women's Jewellery",
+    'Bags & Wallets',
+    'Shoes',
     'Fashion Accessories',
     'Perfumes & Fragrances',
     'Cosmetics & Beauty Products',
+  ],
+  Saree: [
+    "Women's Jewellery",
+    'Bridal & Ethnic Wear',
+    'Bags & Wallets',
+    'Shoes',
+    'Cosmetics',
+    'Fashion Accessories',
+  ],
+  Top: [
+    'Bottom Wear',
+    'Bags & Wallets',
+    'Shoes',
+    'Fashion Accessories',
+    "Women's Jewellery",
+  ],
+  Kurti: [
+    'Bottom Wear',
+    "Women's Jewellery",
+    'Shoes',
+    'Bags & Wallets',
+    'Fashion Accessories',
+  ],
+  'Bottom Wear': [
+    'Top',
+    'Kurti',
+    'Shoes',
+    'Bags & Wallets',
+    'Fashion Accessories',
   ],
   'Winter Collection': [
     'Fashion Accessories',
+    'Shoes',
+    'Bags & Wallets',
+    'Skincare',
     'Perfumes & Fragrances',
-    'Cosmetics & Beauty Products',
     "Women's Jewellery",
   ],
-  "Women's Jewellery": [
-    "Women's Clothing",
-    'Fashion Accessories',
+  'Nightwear & Loungewear': [
+    "Women's Innerwear",
+    'Skincare',
+    'Personal Care & Hygiene',
+    'Hair Care & Styling',
+  ],
+  'Activewear & Sportswear': [
+    'Shoes',
+    'Personal Care & Hygiene',
+    'Hair Care & Styling',
     'Perfumes & Fragrances',
-    'Cosmetics & Beauty Products',
+    'Bags & Wallets',
+  ],
+  'Maternity & Nursing': [
+    'Nightwear & Loungewear',
+    'Skincare',
+    'Personal Care & Hygiene',
+    "Women's Innerwear",
+  ],
+  'Bridal & Ethnic Wear': [
+    "Women's Jewellery",
+    'Saree',
+    'Bags & Wallets',
+    'Shoes',
+    'Cosmetics',
+    'Perfumes & Fragrances',
+  ],
+  Cosmetics: [
+    'Skincare',
+    'Hair Care & Styling',
+    'Perfumes & Fragrances',
+    "Women's Jewellery",
+    'Bags & Wallets',
   ],
   'Cosmetics & Beauty Products': [
+    'Skincare',
+    'Hair Care & Styling',
     'Perfumes & Fragrances',
     'Fashion Accessories',
     "Women's Jewellery",
-    "Women's Clothing",
+  ],
+  Skincare: [
+    'Cosmetics',
+    'Hair Care & Styling',
+    'Personal Care & Hygiene',
+    'Perfumes & Fragrances',
+  ],
+  'Hair Care & Styling': [
+    'Skincare',
+    'Cosmetics',
+    'Fashion Accessories',
+    'Perfumes & Fragrances',
   ],
   'Perfumes & Fragrances': [
     'Cosmetics & Beauty Products',
+    'Skincare',
     'Fashion Accessories',
     "Women's Jewellery",
-    "Women's Clothing",
+    'Bags & Wallets',
+  ],
+  'Personal Care & Hygiene': [
+    'Skincare',
+    'Hair Care & Styling',
+    "Women's Innerwear",
+    'Nightwear & Loungewear',
   ],
   "Women's Innerwear": [
+    'Nightwear & Loungewear',
     "Women's Clothing",
+    'Personal Care & Hygiene',
     'Perfumes & Fragrances',
-    'Cosmetics & Beauty Products',
+  ],
+  "Women's Jewellery": [
+    'Saree',
+    'Bridal & Ethnic Wear',
+    'Kurti',
+    "Women's Clothing",
+    'Bags & Wallets',
+  ],
+  'Bags & Wallets': [
+    'Shoes',
+    'Fashion Accessories',
+    "Women's Clothing",
+    'Top',
+    "Women's Jewellery",
+  ],
+  Shoes: [
+    'Bags & Wallets',
+    'Bottom Wear',
+    'Top',
+    'Kurti',
     'Fashion Accessories',
   ],
   'Fashion Accessories': [
     "Women's Jewellery",
+    'Bags & Wallets',
+    'Shoes',
     "Women's Clothing",
     'Perfumes & Fragrances',
-    'Cosmetics & Beauty Products',
   ],
 };
 

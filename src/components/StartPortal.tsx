@@ -192,6 +192,7 @@ interface PublicShopProduct {
   boostExpiresAt?: string;
   size?: string;
   color?: string;
+  isGold?: boolean;
   stockQty?: number;
   imageDataUrl?: string;
   imageDataUrls: string[];
@@ -607,6 +608,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           highlightPlacement: item.highlightPlacement,
           size: item.size,
           color: item.color,
+          isGold: Boolean(item.isGold),
           imageDataUrl: gallery[0] || '',
           imageDataUrls: gallery,
           videoUrl: item.videoUrl,
@@ -670,6 +672,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             boostExpiresAt: prod.boostExpiresAt,
             size: prod.size,
             color: prod.color,
+            isGold: Boolean(prod.isGold),
             stockQty: prod.stockQty,
             imageDataUrl: gallery[0] || '',
             imageDataUrls: gallery,
@@ -852,13 +855,22 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         ) && !/\b(women|women's|womens|ladies|girl|girls)\b/.test(haystack);
         const isWomenCategory =
           item.category === "Women's Clothing" ||
+          item.category === 'Saree' ||
+          item.category === 'Top' ||
+          item.category === 'Kurti' ||
+          item.category === 'Bottom Wear' ||
+          item.category === 'Nightwear & Loungewear' ||
+          item.category === 'Maternity & Nursing' ||
+          item.category === 'Bridal & Ethnic Wear' ||
+          item.category === 'Personal Care & Hygiene' ||
           item.category === 'Fashion & Jewellery' ||
           item.category === 'Cosmetics & Makeup' ||
           item.category === 'Innerwear & Essentials' ||
           item.category === "Women's Jewellery" ||
+          item.category === 'Cosmetics' ||
           item.category === 'Cosmetics & Beauty Products' ||
           item.category === "Women's Innerwear" ||
-          /\b(women|womens|women's|girl|girls|ladies|saree|kurti|lehenga|blouse|bra|panty|lingerie|bangle|earring|necklace|bridal|lipstick|makeup|handbag|purse)\b/.test(
+          /\b(women|womens|women's|girl|girls|ladies|saree|kurti|lehenga|blouse|bra|panty|lingerie|bangle|earring|necklace|bridal|lipstick|makeup|handbag|purse|palazzo|sharara|kaftan|nighty|maternity|sanitary|menstrual)\b/.test(
             haystack
           );
         const isUnisex =
@@ -866,9 +878,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           item.category === 'Watches & Accessories' ||
           item.category === 'Fashion Accessories' ||
           item.category === 'Bags & Handbags' ||
+          item.category === 'Bags & Wallets' ||
+          item.category === 'Shoes' ||
+          item.category === 'Skincare' ||
+          item.category === 'Hair Care & Styling' ||
+          item.category === 'Activewear & Sportswear' ||
+          item.category === 'Winter Collection' ||
           item.category === 'Gift Hampers & Combos' ||
           item.category === 'Home & Living' ||
-          /\b(unisex|watch|perfume|fragrance|sunglass|gift|combo|essential)\b/.test(
+          /\b(unisex|watch|perfume|fragrance|sunglass|gift|combo|essential|skincare|shampoo|sunscreen|sneakers|wallet)\b/.test(
             haystack
           );
 
@@ -3326,8 +3344,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           )}
                         </div>
                         <div className="p-2.5 sm:p-3 space-y-1">
-                          <div className="text-[10px] font-semibold text-[#7E22CE] truncate">
-                            {item.category}
+                          <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                            <span className="truncate">{item.category}</span>
+                            {item.isGold && (
+                              <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
+                                Gold
+                              </span>
+                            )}
                           </div>
                           <h3 className="text-xs sm:text-sm font-bold text-[#1F122B] leading-snug line-clamp-2 min-h-[2.25rem]">
                             {item.name}
@@ -3633,8 +3656,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             )}
                           </div>
                           <div className="p-2.5 sm:p-3 space-y-1">
-                            <div className="text-[10px] font-semibold text-[#7E22CE] truncate">
-                              {item.category}
+                            <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                              <span className="truncate">{item.category}</span>
+                              {item.isGold && (
+                                <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
+                                  Gold
+                                </span>
+                              )}
                             </div>
                             <h3 className="text-xs sm:text-sm font-bold text-[#1F122B] leading-snug line-clamp-2 min-h-[2.25rem]">
                               {item.name}
@@ -4201,8 +4229,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                           )}
                                         </div>
                                         <div className="p-2 sm:p-2.5 space-y-1">
-                                          <div className="text-[10px] font-semibold text-[#7E22CE] truncate">
-                                            {item.category}
+                                          <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                            <span className="truncate">{item.category}</span>
+                                            {item.isGold && (
+                                              <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
+                                                Gold
+                                              </span>
+                                            )}
                                           </div>
                                           <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
                                             {item.name}
@@ -4388,8 +4421,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                   </div>
 
                                   <div className="p-2 sm:p-3 space-y-1">
-                                    <div className="text-[10px] font-semibold text-[#7E22CE] truncate">
-                                      {item.category}
+                                    <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                      <span className="truncate">{item.category}</span>
+                                      {item.isGold && (
+                                        <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
+                                          Gold
+                                        </span>
+                                      )}
                                     </div>
                                     <h3 className="text-xs sm:text-sm font-bold text-[#1F122B] leading-snug line-clamp-2 min-h-[2.25rem]">
                                       {item.name}
@@ -4516,8 +4554,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                             )}
                                           </div>
                                           <div className="p-2 sm:p-2.5 space-y-1">
-                                            <div className="text-[10px] font-semibold text-[#7E22CE] truncate">
-                                              {item.category}
+                                            <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                              <span className="truncate">{item.category}</span>
+                                              {item.isGold && (
+                                                <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
+                                                  Gold
+                                                </span>
+                                              )}
                                             </div>
                                             <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
                                               {item.name}
@@ -4779,8 +4822,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
                 <div className="space-y-4">
                   <div className="space-y-2 rounded-2xl border border-[#EFE2F5] bg-white p-4">
-                    <div className="text-xs font-semibold text-[#7E22CE]">
-                      {selectedProduct.category}
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#7E22CE]">
+                      <span>{selectedProduct.category}</span>
+                      {selectedProduct.isGold && (
+                        <span className="inline-flex items-center rounded-md border border-[#F59E0B]/45 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                          Gold Product
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-start justify-between gap-3">
                       <h2 className="font-display-serif text-xl sm:text-2xl font-bold text-[#1F122B] leading-snug flex-1">
@@ -5445,8 +5493,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                     )}
                                   </div>
                                   <div className="p-2.5 space-y-1">
-                                    <div className="text-[10px] font-semibold text-[#7E22CE] truncate">
-                                      {rec.category}
+                                    <div className="text-[10px] font-semibold text-[#7E22CE] flex items-center justify-between gap-1.5">
+                                      <span className="truncate">{rec.category}</span>
+                                      {rec.isGold && (
+                                        <span className="inline-flex items-center rounded border border-[#F59E0B]/40 bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] px-1.5 py-0.5 text-[9px] font-bold text-[#92400E] shrink-0">
+                                          Gold
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
                                       {rec.name}

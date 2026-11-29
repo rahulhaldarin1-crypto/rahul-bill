@@ -98,6 +98,7 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
   const [itemMediaRecords, setItemMediaRecords] = useState<CloudinaryMediaRecord[]>([]);
   const [itemDescription, setItemDescription] = useState('');
   const [itemHighlighted, setItemHighlighted] = useState(false);
+  const [itemIsGold, setItemIsGold] = useState(false);
   const [deleteItemTarget, setDeleteItemTarget] =
     useState<ViewPanelShoppingItem | null>(null);
 
@@ -351,6 +352,7 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
     setItemMediaRecords([]);
     setItemDescription('');
     setItemHighlighted(false);
+    setItemIsGold(false);
   };
 
   const handleShoppingImageUpload = async (
@@ -438,6 +440,7 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
       mediaRecords: itemMediaRecords,
       description: itemDescription.trim(),
       highlighted: itemHighlighted,
+      isGold: itemIsGold,
     };
 
     const nextItems = editingItemId
@@ -476,6 +479,7 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
     setItemMediaRecords(Array.isArray(item.mediaRecords) ? item.mediaRecords : []);
     setItemDescription(item.description || '');
     setItemHighlighted(Boolean(item.highlighted));
+    setItemIsGold(Boolean(item.isGold));
     setError('');
   };
 
@@ -1380,15 +1384,35 @@ export const ViewPanelControlView: React.FC<ViewPanelControlViewProps> = ({
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#1F122B] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={itemHighlighted}
-                  onChange={(e) => setItemHighlighted(e.target.checked)}
-                  className="w-4 h-4 accent-[#DB2777] rounded cursor-pointer"
-                />
-                <span>Highlight / Pin to Top</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#1F122B] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={itemHighlighted}
+                    onChange={(e) => setItemHighlighted(e.target.checked)}
+                    className="w-4 h-4 accent-[#DB2777] rounded cursor-pointer"
+                  />
+                  <span>Highlight / Pin to Top</span>
+                </label>
+
+                <button
+                  type="button"
+                  aria-pressed={itemIsGold}
+                  onClick={() => setItemIsGold((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    itemIsGold
+                      ? 'border-[#D97706] bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] text-[#92400E]'
+                      : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#D97706]'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      itemIsGold ? 'bg-[#D97706]' : 'bg-[#D6C9E0]'
+                    }`}
+                  />
+                  <span>{itemIsGold ? 'Gold Product' : 'Select Gold'}</span>
+                </button>
+              </div>
 
               <div>
                 <label className={labelClass}>Short Description (optional)</label>
