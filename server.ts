@@ -2043,33 +2043,139 @@ async function startServer(): Promise<void> {
     res.status(200).send(body);
   });
 
-  app.get('/sitemap.xml', (_req: Request, res: Response) => {
-    const fallbackSitemap = [
+  app.get('/sitemap.xml', async (_req: Request, res: Response) => {
+    const STOREFRONT_BASE_URL = 'https://glamourgalleria.top';
+    const FIREBASE_PROJECT_ID =
+      (
+        process.env.VITE_FIREBASE_PROJECT_ID ||
+        process.env.FIREBASE_PROJECT_ID ||
+        'rahul-bill'
+      ).trim() || 'rahul-bill';
+
+    const escapeXml = (value: string): string =>
+      String(value || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
+    const readStrField = (fields: Record<string, unknown>, key: string): string => {
+      const entry = fields[key];
+      if (!entry || typeof entry !== 'object') return '';
+      const obj = entry as Record<string, unknown>;
+      if (typeof obj.stringValue === 'string') return obj.stringValue.trim();
+      if (typeof obj.timestampValue === 'string') return obj.timestampValue.trim();
+      return '';
+    };
+
+    const toDateOnly = (raw?: string): string => {
+      const clean = String(raw || '').trim();
+      if (!clean) return '';
+      const m = clean.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (m) return m[1];
+      const parsed = Date.parse(clean);
+      return Number.isNaN(parsed) ? '' : new Date(parsed).toISOString().slice(0, 10);
+    };
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const entries: Array<{
+      loc: string;
+      lastmod?: string;
+      changefreq: string;
+      priority: string;
+    }> = [
+      {
+        loc: `${STOREFRONT_BASE_URL}/`,
+        lastmod: todayIso,
+        changefreq: 'daily',
+        priority: '1.0',
+      },
+    ];
+
+    try {
+      const seen = new Set<string>();
+      let pageToken = '';
+      for (let page = 0; page < 10; page += 1) {
+        const queryPath = pageToken
+          ? `products?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
+          : 'products?pageSize=300';
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        let resp: globalThis.Response;
+        try {
+          resp = await fetch(
+            `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${queryPath}`,
+            {
+              headers: { Accept: 'application/json' },
+              signal: controller.signal,
+            }
+          );
+        } finally {
+          clearTimeout(timeout);
+        }
+        if (!resp.ok) break;
+        const data = (await resp.json()) as {
+          documents?: Array<{
+            name?: string;
+            updateTime?: string;
+            fields?: Record<string, unknown>;
+          }>;
+          nextPageToken?: string;
+        };
+        const docs = Array.isArray(data.documents) ? data.documents : [];
+        for (const d of docs) {
+          if (!d || typeof d !== 'object') continue;
+          const fields = d.fields && typeof d.fields === 'object' ? d.fields : {};
+          const sellerId = readStrField(fields, 'sellerId');
+          const approval = readStrField(fields, 'sellerApprovalStatus').toLowerCase();
+          if (sellerId && sellerId.toLowerCase() !== 'admin' && approval && approval !== 'approved') {
+            continue;
+          }
+          const docNameId =
+            typeof d.name === 'string' ? d.name.split('/').pop() || '' : '';
+          const rawId = (readStrField(fields, 'id') || docNameId).trim();
+          if (!rawId) continue;
+          const storefrontId = /^cat-/i.test(rawId) ? rawId : `cat-${rawId}`;
+          const loc = `${STOREFRONT_BASE_URL}/?product=${encodeURIComponent(storefrontId)}`;
+          if (seen.has(loc)) continue;
+          seen.add(loc);
+          const lastmod =
+            toDateOnly(readStrField(fields, 'updatedAt')) ||
+            toDateOnly(readStrField(fields, 'createdAt')) ||
+            toDateOnly(d.updateTime);
+          entries.push({
+            loc,
+            lastmod: lastmod || undefined,
+            changefreq: 'daily',
+            priority: '0.8',
+          });
+        }
+        if (!data.nextPageToken) break;
+        pageToken = data.nextPageToken;
+      }
+    } catch {
+      // Safely fall back to homepage URL only
+    }
+
+    const xmlLines = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-      '  <url>',
-      '    <loc>https://glamourgalleria.top/</loc>',
-      '    <lastmod>2026-11-30</lastmod>',
-      '    <changefreq>daily</changefreq>',
-      '    <priority>1.0</priority>',
-      '  </url>',
+      ...entries.flatMap((entry) => [
+        '  <url>',
+        `    <loc>${escapeXml(entry.loc)}</loc>`,
+        ...(entry.lastmod ? [`    <lastmod>${escapeXml(entry.lastmod)}</lastmod>`] : []),
+        `    <changefreq>${escapeXml(entry.changefreq)}</changefreq>`,
+        `    <priority>${escapeXml(entry.priority)}</priority>`,
+        '  </url>',
+      ]),
       '</urlset>',
       '',
-    ].join('\n');
-    const candidates = [
-      path.resolve(__dirname, 'public', 'sitemap.xml'),
-      path.resolve(DIST_DIR, 'sitemap.xml'),
     ];
-    let body = fallbackSitemap;
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        body = fs.readFileSync(candidate, 'utf8');
-        break;
-      }
-    }
+
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.status(200).send(body);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.status(200).send(xmlLines.join('\n'));
   });
 
   const isDev = process.env.NODE_ENV === 'development' || !fs.existsSync(DIST_INDEX);
