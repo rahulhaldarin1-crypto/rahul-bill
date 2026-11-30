@@ -3705,7 +3705,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <PWAInstallButton variant="header-chip" />
 
             <a
-              href="https://drive.usercontent.google.com/download?id=1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7&export=download&confirm=t"
+              href="https://drive.google.com/uc?export=download&id=1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7"
               target="_blank"
               rel="noopener noreferrer"
               download
