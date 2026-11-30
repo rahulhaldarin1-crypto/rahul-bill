@@ -2024,6 +2024,54 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    const fallbackRobots =
+      'User-agent: *\nAllow: /\n\nSitemap: https://glamourgalleria.top/sitemap.xml\n';
+    const candidates = [
+      path.resolve(__dirname, 'public', 'robots.txt'),
+      path.resolve(DIST_DIR, 'robots.txt'),
+    ];
+    let body = fallbackRobots;
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        body = fs.readFileSync(candidate, 'utf8');
+        break;
+      }
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(body);
+  });
+
+  app.get('/sitemap.xml', (_req: Request, res: Response) => {
+    const fallbackSitemap = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      '  <url>',
+      '    <loc>https://glamourgalleria.top/</loc>',
+      '    <lastmod>2026-11-30</lastmod>',
+      '    <changefreq>daily</changefreq>',
+      '    <priority>1.0</priority>',
+      '  </url>',
+      '</urlset>',
+      '',
+    ].join('\n');
+    const candidates = [
+      path.resolve(__dirname, 'public', 'sitemap.xml'),
+      path.resolve(DIST_DIR, 'sitemap.xml'),
+    ];
+    let body = fallbackSitemap;
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        body = fs.readFileSync(candidate, 'utf8');
+        break;
+      }
+    }
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(body);
+  });
+
   const isDev = process.env.NODE_ENV === 'development' || !fs.existsSync(DIST_INDEX);
   if (isDev) {
     const { createServer: createViteServer } = await import('vite');

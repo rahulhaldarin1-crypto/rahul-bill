@@ -68,6 +68,8 @@ function shouldBypassRequest(request) {
   // Never intercept Firebase Auth handlers, Firebase reserved paths, API routes,
   // or Vite content-hashed /assets/* bundles (always fetch CSS/JS directly from network/CDN)
   if (
+    url.pathname === '/robots.txt' ||
+    url.pathname === '/sitemap.xml' ||
     url.pathname.startsWith('/__/') ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/assets/')
