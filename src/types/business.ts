@@ -754,6 +754,31 @@ export interface DeliverySubscription {
   expiresAt?: string;
 }
 
+export interface SiteAnalyticsDailyRecord {
+  id: string;
+  dateKey: string; // DD/MM/YYYY
+  isoDate: string; // YYYY-MM-DD
+  guestVisitors: number;
+  loggedInVisitors: number;
+  totalVisitors: number;
+  totalViews: number;
+  productViews: number;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export interface ProductViewStatRecord {
+  id: string;
+  productId: string;
+  title: string;
+  thumbnailUrl?: string;
+  category: string;
+  viewCount: number;
+  lastViewedAt?: string;
+  createdAt?: string;
+  updatedAt: string;
+}
+
 export interface WorkspaceData {
   settings: BusinessSettings;
   paymentSettings?: AdminPaymentSettings;
@@ -771,6 +796,8 @@ export interface WorkspaceData {
   productReviews?: ProductReview[];
   subscriptions?: DeliverySubscription[];
   orderExchanges?: OrderExchangeRequest[];
+  siteAnalyticsDaily?: SiteAnalyticsDailyRecord[];
+  productViewStats?: ProductViewStatRecord[];
 }
 
 export type SentMailRecipientType =

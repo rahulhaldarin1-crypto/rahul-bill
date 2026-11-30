@@ -75,6 +75,7 @@ import {
   formatCurrency,
   getSubCategoriesForCategory,
   getSubscriptionRemainingDays,
+  getTodayAnalyticsDateParts,
   hasActiveDeliverySubscription,
   isProductHighlightActive,
   matchesProductSubCategory,
@@ -446,6 +447,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const [rotationSeed] = useState(getSmartRotationSeed);
   const [impressionCounts] = useState(() => readImpressionCounts());
   const viewedThisSessionRef = useRef<Set<string>>(new Set());
+  const viewedProductStatsRef = useRef<Set<string>>(new Set());
+  const siteVisitInitializedRef = useRef(false);
+  const loggedInVisitTrackedDateRef = useRef<string>('');
   const recordedFeedImpressionsRef = useRef<string>('');
   const engagementSyncTimerRef = useRef<number | null>(null);
 
@@ -2733,6 +2737,176 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       setPlacedOrder(null);
     }
   }, [shoppingItems]);
+
+  // Track daily storefront site visits (unique browser sessions per day, guest vs logged-in, total views)
+  useEffect(() => {
+    const { dateKey } = getTodayAnalyticsDateParts();
+    const DAILY_STATE_KEY = 'gg_daily_analytics_state_v1';
+
+    type DailyLocalState = {
+      dateKey: string;
+      countedVisitor: boolean;
+      countedGuest: boolean;
+      countedLoggedIn: boolean;
+    };
+
+    let state: DailyLocalState = {
+      dateKey,
+      countedVisitor: false,
+      countedGuest: false,
+      countedLoggedIn: false,
+    };
+
+    try {
+      const raw = window.localStorage.getItem(DAILY_STATE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<DailyLocalState>;
+        if (parsed && parsed.dateKey === dateKey) {
+          state = {
+            dateKey,
+            countedVisitor: Boolean(parsed.countedVisitor),
+            countedGuest: Boolean(parsed.countedGuest),
+            countedLoggedIn: Boolean(parsed.countedLoggedIn),
+          };
+        }
+      }
+    } catch {
+      // Ignore storage read failures
+    }
+
+    const isLoggedIn = Boolean(loggedInCustomer?.id);
+
+    if (!siteVisitInitializedRef.current) {
+      siteVisitInitializedRef.current = true;
+      const totalVisitorDelta = state.countedVisitor ? 0 : 1;
+      const guestDelta = !isLoggedIn && !state.countedGuest ? 1 : 0;
+      const loggedInDelta = isLoggedIn && !state.countedLoggedIn ? 1 : 0;
+
+      state.countedVisitor = true;
+      if (isLoggedIn) {
+        state.countedLoggedIn = true;
+        loggedInVisitTrackedDateRef.current = dateKey;
+      } else {
+        state.countedGuest = true;
+      }
+
+      try {
+        window.localStorage.setItem(DAILY_STATE_KEY, JSON.stringify(state));
+      } catch {
+        // Ignore storage write failures
+      }
+
+      void api.recordSiteAnalyticsVisit({
+        guestDelta,
+        loggedInDelta,
+        totalVisitorDelta,
+        pageViewDelta: 1,
+      });
+      return;
+    }
+
+    if (
+      isLoggedIn &&
+      !state.countedLoggedIn &&
+      loggedInVisitTrackedDateRef.current !== dateKey
+    ) {
+      loggedInVisitTrackedDateRef.current = dateKey;
+      const totalVisitorDelta = state.countedVisitor ? 0 : 1;
+      state.countedVisitor = true;
+      state.countedLoggedIn = true;
+      try {
+        window.localStorage.setItem(DAILY_STATE_KEY, JSON.stringify(state));
+      } catch {
+        // Ignore storage write failures
+      }
+
+      void api.recordSiteAnalyticsVisit({
+        guestDelta: 0,
+        loggedInDelta: 1,
+        totalVisitorDelta,
+        pageViewDelta: 0,
+      });
+    }
+  }, [loggedInCustomer?.id]);
+
+  // Track product view statistics whenever a product detail/modal opens (including direct shared links)
+  useEffect(() => {
+    if (!selectedProduct) return;
+    const rawId = String(
+      selectedProduct.catalogProductId || selectedProduct.id || ''
+    )
+      .replace(/^cat-/, '')
+      .trim();
+    if (!rawId) return;
+
+    const { dateKey } = getTodayAnalyticsDateParts();
+    const sessionKey = `${dateKey}:${rawId}`;
+    const SESSION_VIEWS_KEY = 'gg_viewed_product_stats_v1';
+
+    let storedKeys: string[] = [];
+    try {
+      const raw = window.sessionStorage.getItem(SESSION_VIEWS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          storedKeys = parsed.filter((v): v is string => typeof v === 'string');
+        }
+      }
+    } catch {
+      storedKeys = [];
+    }
+
+    if (
+      viewedProductStatsRef.current.has(sessionKey) ||
+      storedKeys.includes(sessionKey)
+    ) {
+      return;
+    }
+
+    viewedProductStatsRef.current.add(sessionKey);
+    try {
+      const nextStored = [...storedKeys, sessionKey].slice(-120);
+      window.sessionStorage.setItem(SESSION_VIEWS_KEY, JSON.stringify(nextStored));
+    } catch {
+      // Ignore sessionStorage write failures
+    }
+
+    const candidates = [
+      ...(Array.isArray(selectedProduct.imageDataUrls)
+        ? selectedProduct.imageDataUrls
+        : []),
+      ...(selectedProduct.imageDataUrl ? [selectedProduct.imageDataUrl] : []),
+    ];
+    const firstThumbnail =
+      candidates.find((url) => {
+        const clean = String(url || '').trim();
+        return (
+          Boolean(clean) &&
+          !clean.startsWith('blob:') &&
+          !clean.startsWith('data:') &&
+          !isVideoUrl(clean)
+        );
+      }) || '';
+
+    void api.recordProductViewStat({
+      productId: rawId,
+      title: selectedProduct.name,
+      thumbnailUrl: firstThumbnail,
+      category: selectedProduct.category,
+    });
+
+    if (
+      selectedProduct.catalogProductId &&
+      !viewedThisSessionRef.current.has(selectedProduct.catalogProductId)
+    ) {
+      viewedThisSessionRef.current.add(selectedProduct.catalogProductId);
+      void api.incrementProductPopularity(
+        selectedProduct.catalogProductId,
+        'viewCount',
+        1
+      );
+    }
+  }, [selectedProduct]);
 
   useEffect(() => {
     const upsertMeta = (

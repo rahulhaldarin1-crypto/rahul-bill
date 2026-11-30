@@ -1348,6 +1348,8 @@ export function createEmptyWorkspace(): WorkspaceData {
     highlightRequests: [],
     boostRequests: [],
     subscriptions: [],
+    siteAnalyticsDaily: [],
+    productViewStats: [],
   };
 }
 
@@ -1451,6 +1453,37 @@ export function todayIsoDate(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getTodayAnalyticsDateParts(now = new Date()): {
+  dateKey: string;
+  docId: string;
+  isoDate: string;
+} {
+  const yyyy = String(now.getFullYear());
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return {
+    dateKey: `${dd}/${mm}/${yyyy}`,
+    docId: `${dd}-${mm}-${yyyy}`,
+    isoDate: `${yyyy}-${mm}-${dd}`,
+  };
+}
+
+export function parseAnalyticsDateToIso(
+  dateKey?: string,
+  isoDate?: string,
+  fallbackId?: string
+): string {
+  if (isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate.trim())) {
+    return isoDate.trim();
+  }
+  const source = String(dateKey || fallbackId || '').trim();
+  const dmy = source.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  }
+  return '';
 }
 
 export function addDaysIsoDate(baseIsoDate: string, days: number): string {

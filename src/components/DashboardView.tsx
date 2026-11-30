@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  Calendar,
   CreditCard,
+  Eye,
   FilePlus2,
   Globe,
   LifeBuoy,
@@ -18,12 +20,15 @@ import {
   Store,
   TrendingUp,
   Truck,
+  UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { AppRoute, WorkspaceData } from '../types/business';
 import {
   formatCurrency,
+  getTodayAnalyticsDateParts,
+  parseAnalyticsDateToIso,
   resolveSubscriptionEffectiveStatus,
   todayIsoDate,
 } from '../utils/calculations';
@@ -62,6 +67,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     subscriptions = [],
     boostRequests = [],
     orderExchanges = [],
+    siteAnalyticsDaily = [],
+    productViewStats = [],
   } = workspace;
   const sym = settings.currencySymbol || '₹';
   const pendingOrdersCount = orders.filter((o) => o.status === 'Pending').length;
@@ -122,6 +129,59 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       pendingDeliveries,
     };
   }, [invoices, products, expenses, settings.lowStockThreshold]);
+
+  const visitorAnalytics = useMemo(() => {
+    const todayParts = getTodayAnalyticsDateParts();
+    const sortedDaily = [...siteAnalyticsDaily].sort((a, b) => {
+      const isoA = parseAnalyticsDateToIso(a.dateKey, a.isoDate, a.id);
+      const isoB = parseAnalyticsDateToIso(b.dateKey, b.isoDate, b.id);
+      return isoB.localeCompare(isoA);
+    });
+    const todayRecord = sortedDaily.find(
+      (row) => row.dateKey === todayParts.dateKey || row.id === todayParts.docId
+    );
+    const todayGuestVisitors = Math.max(0, Number(todayRecord?.guestVisitors) || 0);
+    const todayTotalVisitors = Math.max(0, Number(todayRecord?.totalVisitors) || 0);
+    const todayProductViews = Math.max(0, Number(todayRecord?.productViews) || 0);
+    const allTimeTotalVisitors = sortedDaily.reduce(
+      (sum, row) => sum + Math.max(0, Number(row.totalVisitors) || 0),
+      0
+    );
+
+    const productLookup = new Map<string, (typeof products)[number]>();
+    for (const prod of products) {
+      productLookup.set(prod.id, prod);
+    }
+
+    const mostViewedProducts = [...productViewStats]
+      .sort((a, b) => {
+        const diff = (Number(b.viewCount) || 0) - (Number(a.viewCount) || 0);
+        if (diff !== 0) return diff;
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      })
+      .map((stat) => {
+        const matchedProd = productLookup.get(stat.productId);
+        const fallbackThumb =
+          matchedProd?.imageDataUrls?.[0] || matchedProd?.imageDataUrl || '';
+        return {
+          ...stat,
+          displayTitle: stat.title || matchedProd?.name || 'Product',
+          displayCategory: stat.category || matchedProd?.category || 'Other',
+          displayThumb: stat.thumbnailUrl || fallbackThumb,
+          safeViews: Math.max(0, Number(stat.viewCount) || 0),
+        };
+      });
+
+    return {
+      todayDateKey: todayParts.dateKey,
+      todayGuestVisitors,
+      todayTotalVisitors,
+      todayProductViews,
+      allTimeTotalVisitors,
+      dailyRows: sortedDaily,
+      mostViewedProducts,
+    };
+  }, [siteAnalyticsDaily, productViewStats, products]);
 
   const menuCards: MenuCard[] = [
     {
@@ -484,6 +544,194 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             }`}
           >
             {formatCurrency(summary.netProfit, sym)}
+          </div>
+        </div>
+      </section>
+
+      {/* Visitor & Product Views Analytics Dashboard */}
+      <section className="rounded-3xl border border-[#EFE2F5] bg-white p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#7E22CE] to-[#DB2777] flex items-center justify-center text-white shrink-0">
+              <Eye className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-[#1F122B]">
+                Visitor &amp; Product Views
+              </h2>
+              <p className="text-xs text-[#6B5B7B]">
+                Live storefront traffic &amp; product engagement ({visitorAnalytics.todayDateKey})
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-semibold text-[#7E22CE] bg-[#FAF5FF] border border-[#E9D5FF] rounded-lg px-2.5 py-1 font-mono-num">
+            {visitorAnalytics.dailyRows.length}{' '}
+            {visitorAnalytics.dailyRows.length === 1 ? 'Day Tracked' : 'Days Tracked'}
+          </span>
+        </div>
+
+        {/* a) Summary Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
+              <span>Today&apos;s Guest Visitors</span>
+              <Users className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
+            </div>
+            <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#1F122B] mt-1">
+              {visitorAnalytics.todayGuestVisitors.toLocaleString('en-IN')}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
+              <span>Today&apos;s Total Visitors</span>
+              <UserCheck className="w-3.5 h-3.5 text-[#7E22CE] shrink-0" />
+            </div>
+            <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#7E22CE] mt-1">
+              {visitorAnalytics.todayTotalVisitors.toLocaleString('en-IN')}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
+              <span>Today&apos;s Product Views</span>
+              <Eye className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
+            </div>
+            <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#DB2777] mt-1">
+              {visitorAnalytics.todayProductViews.toLocaleString('en-IN')}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
+              <span>All-Time Total Visitors</span>
+              <Globe className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
+            </div>
+            <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#15803D] mt-1">
+              {visitorAnalytics.allTimeTotalVisitors.toLocaleString('en-IN')}
+            </div>
+          </div>
+        </div>
+
+        {/* b) Total Daily View List & c) Most Viewed Products List */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Daily View List (DD/MM/YYYY, newest first) */}
+          <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE]/70 overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[#EFE2F5] bg-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-[#7E22CE]" />
+                <h3 className="text-sm font-bold text-[#1F122B]">
+                  Total Daily View List
+                </h3>
+              </div>
+              <span className="text-[11px] text-[#6B5B7B]">Newest First</span>
+            </div>
+
+            {visitorAnalytics.dailyRows.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#6B5B7B]">
+                No daily storefront visits recorded yet. Visits will appear here automatically.
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-y-auto divide-y divide-[#F2E6F7]">
+                <div className="grid grid-cols-4 gap-2 px-4 py-2 text-[11px] font-semibold text-[#6B5B7B] bg-[#FAF5FF] sticky top-0">
+                  <span>Date</span>
+                  <span className="text-right">Guest</span>
+                  <span className="text-right">Total Visitors</span>
+                  <span className="text-right">Product Views</span>
+                </div>
+                {visitorAnalytics.dailyRows.map((row) => {
+                  const isToday = row.dateKey === visitorAnalytics.todayDateKey;
+                  return (
+                    <div
+                      key={row.id || row.dateKey}
+                      className={`grid grid-cols-4 gap-2 px-4 py-2.5 text-xs items-center ${
+                        isToday ? 'bg-[#FFF5FA]' : 'bg-white'
+                      }`}
+                    >
+                      <div className="font-mono-num font-semibold text-[#1F122B] flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">{row.dateKey}</span>
+                        {isToday && (
+                          <span className="text-[9px] font-bold uppercase text-[#DB2777] bg-[#FCE7F3] px-1.5 py-0.5 rounded shrink-0">
+                            Today
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono-num text-right font-semibold text-[#4A3B59]">
+                        {Math.max(0, Number(row.guestVisitors) || 0).toLocaleString('en-IN')}
+                      </span>
+                      <span className="font-mono-num text-right font-bold text-[#7E22CE]">
+                        {Math.max(0, Number(row.totalVisitors) || 0).toLocaleString('en-IN')}
+                      </span>
+                      <span className="font-mono-num text-right font-bold text-[#DB2777]">
+                        {Math.max(0, Number(row.productViews) || 0).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Most Viewed Products List */}
+          <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE]/70 overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[#EFE2F5] bg-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-[#DB2777]" />
+                <h3 className="text-sm font-bold text-[#1F122B]">
+                  Most Viewed Products
+                </h3>
+              </div>
+              <span className="text-[11px] text-[#6B5B7B] font-mono-num">
+                {visitorAnalytics.mostViewedProducts.length} Products
+              </span>
+            </div>
+
+            {visitorAnalytics.mostViewedProducts.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#6B5B7B]">
+                No product views recorded yet. Product modal views will rank here automatically.
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-y-auto divide-y divide-[#F2E6F7] bg-white">
+                {visitorAnalytics.mostViewedProducts.map((item, idx) => (
+                  <div
+                    key={item.id || item.productId}
+                    className="px-4 py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span className="font-mono-num text-[11px] font-bold text-[#7E22CE] w-6 shrink-0">
+                        #{idx + 1}
+                      </span>
+                      <div className="w-10 h-10 rounded-lg border border-[#EFE2F5] bg-[#FAF5FF] overflow-hidden shrink-0 flex items-center justify-center">
+                        {item.displayThumb ? (
+                          <img
+                            src={item.displayThumb}
+                            alt={item.displayTitle}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Package className="w-4 h-4 text-[#9D8BAE]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-[#1F122B] truncate">
+                          {item.displayTitle}
+                        </div>
+                        <div className="text-[11px] text-[#6B5B7B] truncate">
+                          {item.displayCategory}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono-num text-sm font-bold text-[#DB2777]">
+                        {item.safeViews.toLocaleString('en-IN')}
+                      </div>
+                      <div className="text-[10px] text-[#6B5B7B]">views</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </section>

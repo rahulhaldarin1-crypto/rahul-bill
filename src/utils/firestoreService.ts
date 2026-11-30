@@ -44,6 +44,7 @@ import {
   PaymentRecord,
   Product,
   ProductReview,
+  ProductViewStatRecord,
   PublicCustomerLookupResult,
   SavedAddressEntry,
   SellerAccountStatus,
@@ -52,6 +53,7 @@ import {
   SellerFollowRecord,
   SellerPublicPaymentProfile,
   SentMailRecord,
+  SiteAnalyticsDailyRecord,
   SubscriptionStatus,
   SupportChatMessage,
   SupportChatThread,
@@ -81,6 +83,7 @@ import {
   generateNextInvoiceNumber,
   generateProductNumber,
   getCustomerReferralCode,
+  getTodayAnalyticsDateParts,
   hasActiveDeliverySubscription,
   HIGHLIGHT_UPI_ID,
   isOrderWithinExchangeWindow,
@@ -92,6 +95,7 @@ import {
   normalizePhoneDigits,
   normalizeSupportName,
   OTP_MAX_ATTEMPTS,
+  parseAnalyticsDateToIso,
   phoneNumbersMatch,
   resolveSubscriptionEffectiveStatus,
   resolveSubscriptionExpiresAtMs,
@@ -134,6 +138,8 @@ const EMAIL_OTPS_COL = 'email_otps';
 const MEDIA_RECORDS_COL = 'media_records';
 const SUBSCRIPTIONS_COL = 'subscriptions';
 const ORDER_EXCHANGES_COL = 'order_exchanges';
+const SITE_ANALYTICS_DAILY_COL = 'site_analytics_daily';
+const PRODUCT_VIEW_STATS_COL = 'product_view_stats';
 const SENT_MAIL_BOX_DOC = 'sent_mail_box';
 const SENT_MAIL_LOCAL_KEY = 'gg_admin_sent_mail_box_v1';
 
@@ -749,6 +755,8 @@ export const firestoreService = {
       productReviews,
       subscriptions,
       orderExchanges,
+      siteAnalyticsDailyRaw,
+      productViewStatsRaw,
     ] = await Promise.all([
       fetchCol<Client>(CLIENTS_COL),
       fetchCol<Product>(PRODUCTS_COL),
@@ -764,7 +772,18 @@ export const firestoreService = {
       fetchColSafe<ProductReview>(PRODUCT_REVIEWS_COL),
       fetchColSafe<DeliverySubscription>(SUBSCRIPTIONS_COL),
       fetchColSafe<OrderExchangeRequest>(ORDER_EXCHANGES_COL),
+      fetchColSafe<SiteAnalyticsDailyRecord>(SITE_ANALYTICS_DAILY_COL),
+      fetchColSafe<ProductViewStatRecord>(PRODUCT_VIEW_STATS_COL),
     ]);
+
+    const siteAnalyticsDaily = [...siteAnalyticsDailyRaw].sort((a, b) => {
+      const isoA = parseAnalyticsDateToIso(a.dateKey, a.isoDate, a.id);
+      const isoB = parseAnalyticsDateToIso(b.dateKey, b.isoDate, b.id);
+      return isoB.localeCompare(isoA);
+    });
+    const productViewStats = [...productViewStatsRaw].sort(
+      (a, b) => (Number(b.viewCount) || 0) - (Number(a.viewCount) || 0)
+    );
 
     return {
       settings,
@@ -783,6 +802,8 @@ export const firestoreService = {
       productReviews,
       subscriptions,
       orderExchanges,
+      siteAnalyticsDaily,
+      productViewStats,
     };
   },
 
@@ -1019,6 +1040,40 @@ export const firestoreService = {
       }
     );
 
+    const unsubSiteAnalyticsDaily = onSnapshot(
+      collection(db, SITE_ANALYTICS_DAILY_COL),
+      (snap) => {
+        const siteAnalyticsDaily = snap.docs
+          .map((d) => d.data() as SiteAnalyticsDailyRecord)
+          .sort((a, b) => {
+            const isoA = parseAnalyticsDateToIso(a.dateKey, a.isoDate, a.id);
+            const isoB = parseAnalyticsDateToIso(b.dateKey, b.isoDate, b.id);
+            return isoB.localeCompare(isoA);
+          });
+        onUpdate((prev) => ({ ...prev, siteAnalyticsDaily }));
+      },
+      (err) => {
+        if (!isPermissionDeniedError(err)) {
+          reportError(OperationType.LIST, SITE_ANALYTICS_DAILY_COL, err);
+        }
+      }
+    );
+
+    const unsubProductViewStats = onSnapshot(
+      collection(db, PRODUCT_VIEW_STATS_COL),
+      (snap) => {
+        const productViewStats = snap.docs
+          .map((d) => d.data() as ProductViewStatRecord)
+          .sort((a, b) => (Number(b.viewCount) || 0) - (Number(a.viewCount) || 0));
+        onUpdate((prev) => ({ ...prev, productViewStats }));
+      },
+      (err) => {
+        if (!isPermissionDeniedError(err)) {
+          reportError(OperationType.LIST, PRODUCT_VIEW_STATS_COL, err);
+        }
+      }
+    );
+
     return () => {
       unsubSettings();
       unsubPaymentSettings();
@@ -1036,6 +1091,8 @@ export const firestoreService = {
       unsubProductReviews();
       unsubSubscriptions();
       unsubOrderExchanges();
+      unsubSiteAnalyticsDaily();
+      unsubProductViewStats();
     };
   },
 
@@ -6362,6 +6419,129 @@ export const firestoreService = {
       });
     } catch {
       // Non-blocking popularity telemetry
+    }
+  },
+
+  async recordSiteAnalyticsVisit(payload: {
+    guestDelta: number;
+    loggedInDelta: number;
+    totalVisitorDelta: number;
+    pageViewDelta: number;
+    productViewDelta?: number;
+  }): Promise<void> {
+    const guestDelta = Math.max(0, Math.round(Number(payload.guestDelta) || 0));
+    const loggedInDelta = Math.max(
+      0,
+      Math.round(Number(payload.loggedInDelta) || 0)
+    );
+    const totalVisitorDelta = Math.max(
+      0,
+      Math.round(Number(payload.totalVisitorDelta) || 0)
+    );
+    const pageViewDelta = Math.max(
+      0,
+      Math.round(Number(payload.pageViewDelta) || 0)
+    );
+    const productViewDelta = Math.max(
+      0,
+      Math.round(Number(payload.productViewDelta) || 0)
+    );
+    if (
+      guestDelta === 0 &&
+      loggedInDelta === 0 &&
+      totalVisitorDelta === 0 &&
+      pageViewDelta === 0 &&
+      productViewDelta === 0
+    ) {
+      return;
+    }
+
+    const { dateKey, docId, isoDate } = getTodayAnalyticsDateParts();
+    const nowIso = new Date().toISOString();
+    try {
+      await setDoc(
+        doc(db, SITE_ANALYTICS_DAILY_COL, docId),
+        {
+          id: docId,
+          dateKey,
+          isoDate,
+          guestVisitors: increment(guestDelta),
+          loggedInVisitors: increment(loggedInDelta),
+          totalVisitors: increment(totalVisitorDelta),
+          totalViews: increment(pageViewDelta),
+          productViews: increment(productViewDelta),
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+    } catch {
+      // Non-blocking site analytics tracking
+    }
+  },
+
+  async recordProductViewStat(payload: {
+    productId: string;
+    title: string;
+    thumbnailUrl?: string;
+    category?: string;
+  }): Promise<void> {
+    const rawId = String(payload.productId || '')
+      .replace(/^cat-/, '')
+      .trim();
+    const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    if (!safeId) return;
+
+    const safeTitle = String(payload.title || 'Product')
+      .trim()
+      .slice(0, 240) || 'Product';
+    const safeCategory = String(payload.category || 'Other')
+      .trim()
+      .slice(0, 120) || 'Other';
+    const rawThumb = String(payload.thumbnailUrl || '').trim();
+    const safeThumb =
+      rawThumb &&
+      !rawThumb.startsWith('blob:') &&
+      !rawThumb.startsWith('data:') &&
+      rawThumb.length <= 1000
+        ? rawThumb
+        : '';
+
+    const nowIso = new Date().toISOString();
+    const { dateKey, docId, isoDate } = getTodayAnalyticsDateParts();
+    try {
+      await Promise.all([
+        setDoc(
+          doc(db, PRODUCT_VIEW_STATS_COL, safeId),
+          {
+            id: safeId,
+            productId: rawId.slice(0, 128),
+            title: safeTitle,
+            thumbnailUrl: safeThumb,
+            category: safeCategory,
+            viewCount: increment(1),
+            lastViewedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, SITE_ANALYTICS_DAILY_COL, docId),
+          {
+            id: docId,
+            dateKey,
+            isoDate,
+            guestVisitors: increment(0),
+            loggedInVisitors: increment(0),
+            totalVisitors: increment(0),
+            totalViews: increment(0),
+            productViews: increment(1),
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        ),
+      ]);
+    } catch {
+      // Non-blocking product view telemetry
     }
   },
 

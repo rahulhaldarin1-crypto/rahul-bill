@@ -348,6 +348,43 @@ service cloud.firestore {
       allow delete: if isValidId(requestId);
     }
 
+    function isValidSiteAnalyticsDaily(data) {
+      return data.keys().hasAll(['id', 'dateKey', 'isoDate', 'guestVisitors', 'loggedInVisitors', 'totalVisitors', 'totalViews', 'productViews', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 40
+        && data.dateKey is string && data.dateKey.matches('^[0-9]{2}/[0-9]{2}/[0-9]{4}$')
+        && data.isoDate is string && data.isoDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.guestVisitors is number && data.guestVisitors >= 0
+        && data.loggedInVisitors is number && data.loggedInVisitors >= 0
+        && data.totalVisitors is number && data.totalVisitors >= 0
+        && data.totalViews is number && data.totalViews >= 0
+        && data.productViews is number && data.productViews >= 0
+        && data.updatedAt is string && data.updatedAt.size() <= 60;
+    }
+
+    match /site_analytics_daily/{dateDocId} {
+      allow list: if true;
+      allow get: if isValidId(dateDocId);
+      allow create, update: if isValidId(dateDocId) && isValidSiteAnalyticsDaily(request.resource.data);
+    }
+
+    function isValidProductViewStat(data) {
+      return data.keys().hasAll(['id', 'productId', 'title', 'category', 'viewCount', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000))
+        && data.category is string && data.category.size() <= 120
+        && data.viewCount is number && data.viewCount >= 0
+        && (!('lastViewedAt' in data) || (data.lastViewedAt is string && data.lastViewedAt.size() <= 60))
+        && data.updatedAt is string && data.updatedAt.size() <= 60;
+    }
+
+    match /product_view_stats/{productId} {
+      allow list: if true;
+      allow get: if isValidId(productId);
+      allow create, update: if isValidId(productId) && isValidProductViewStat(request.resource.data);
+    }
+
     match /test/connection {
       allow get: if true;
     }

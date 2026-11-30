@@ -872,6 +872,25 @@ export const api = {
     return firestoreService.incrementProductPopularity(productId, field, delta);
   },
 
+  recordSiteAnalyticsVisit(payload: {
+    guestDelta: number;
+    loggedInDelta: number;
+    totalVisitorDelta: number;
+    pageViewDelta: number;
+    productViewDelta?: number;
+  }) {
+    return firestoreService.recordSiteAnalyticsVisit(payload);
+  },
+
+  recordProductViewStat(payload: {
+    productId: string;
+    title: string;
+    thumbnailUrl?: string;
+    category?: string;
+  }) {
+    return firestoreService.recordProductViewStat(payload);
+  },
+
   syncCustomerEngagementProfile(
     clientId: string,
     profile: CustomerEngagementProfile
