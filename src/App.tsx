@@ -8,7 +8,6 @@ import {
   Package,
   Settings,
   ShoppingBag,
-  Store,
   Users,
 } from 'lucide-react';
 import {
@@ -1388,18 +1387,6 @@ export default function App() {
   }
 
   const currencySymbol = workspace.settings.currencySymbol || '₹';
-  const pendingSellerCount =
-    (workspace.sellerApplications || []).filter((a) => a.status === 'pending')
-      .length +
-    workspace.products.filter(
-      (p) =>
-        Boolean(p.sellerId) &&
-        p.sellerApprovalStatus !== 'approved' &&
-        p.sellerApprovalStatus !== 'rejected'
-    ).length +
-    (workspace.highlightRequests || []).filter(
-      (r) => r.status === 'pending_approval'
-    ).length;
   const unreadHelpChatCount = (workspace.supportChats || []).reduce(
     (sum, t) => sum + Math.max(0, Number(t.unreadForAdmin) || 0),
     0
@@ -1461,27 +1448,9 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Seller Hub Manage, Help Chat & New Bill */}
+          {/* Zone 3: Offers Mail, Help Chat, New Bill & Logout */}
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto shrink-0">
             <PWAInstallButton variant="header-chip" />
-            <button
-              type="button"
-              onClick={() => navigateTo('seller-hub-manage')}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                route === 'seller-hub-manage'
-                  ? 'border-[#DB2777] bg-[#FDF2F8] text-[#9D174D]'
-                  : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE]'
-              }`}
-            >
-              <Store className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
-              <span>Seller Hub Manage</span>
-              {pendingSellerCount > 0 && (
-                <span className="rounded-md bg-[#DB2777] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num leading-none">
-                  {pendingSellerCount}
-                </span>
-              )}
-            </button>
-
             <button
               type="button"
               onClick={() => {
