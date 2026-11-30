@@ -3705,9 +3705,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <PWAInstallButton variant="header-chip" />
 
             <a
-              href="https://drive.google.com/file/d/1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7/view?usp=drivesdk"
+              href="https://drive.usercontent.google.com/download?id=1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7&export=download&confirm=t"
               target="_blank"
               rel="noopener noreferrer"
+              download
               aria-label="Download App"
               title="Download App"
               className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full border border-[#D8B4FE] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[11px] sm:text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:from-[#F3E8FF] hover:to-[#FCE7F3] transition-colors shrink-0 whitespace-nowrap"
