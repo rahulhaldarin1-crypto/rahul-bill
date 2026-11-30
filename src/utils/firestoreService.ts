@@ -1210,6 +1210,26 @@ export const firestoreService = {
     }
   },
 
+  async updateSellerHubEnabled(enabled: boolean): Promise<BusinessSettings> {
+    const settingsRef = doc(db, SETTINGS_COL, SETTINGS_DOC);
+    try {
+      const snap = await getDoc(settingsRef);
+      const baseSettings = snap.exists()
+        ? mergeBusinessSettings(snap.data() as Partial<BusinessSettings>)
+        : mergeBusinessSettings();
+      const updatedSettings = stripUndefinedDeep(
+        mergeBusinessSettings({
+          ...baseSettings,
+          sellerHubEnabled: Boolean(enabled),
+        })
+      );
+      await setDoc(settingsRef, updatedSettings);
+      return updatedSettings;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${SETTINGS_COL}/${SETTINGS_DOC}`);
+    }
+  },
+
   async updateSellerPaymentDetails(
     sellerId: string,
     payload: {

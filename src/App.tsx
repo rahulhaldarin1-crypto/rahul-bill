@@ -890,6 +890,8 @@ export default function App() {
       viewPanel: next.viewPanel ?? workspace.settings.viewPanel,
       highlightConfig: next.highlightConfig ?? workspace.settings.highlightConfig,
       bangladeshConfig: next.bangladeshConfig ?? workspace.settings.bangladeshConfig,
+      sellerHubEnabled:
+        next.sellerHubEnabled ?? workspace.settings.sellerHubEnabled,
       googleSheetsWebhookUrl:
         next.googleSheetsWebhookUrl ?? workspace.settings.googleSheetsWebhookUrl,
       lastAdminOtpVerifiedAt:
@@ -902,6 +904,16 @@ export default function App() {
       paymentSettings: mergeAdminPaymentSettings(prev.paymentSettings, saved),
     }));
     showToast('Settings saved.');
+  };
+
+  const handleToggleSellerHub = async (enabled: boolean) => {
+    const saved = await api.updateSellerHubEnabled(enabled);
+    setWorkspace((prev) => ({ ...prev, settings: saved }));
+    showToast(
+      enabled
+        ? 'Seller Hub enabled for customers.'
+        : 'Seller Hub disabled (customers see Not Available).'
+    );
   };
 
   const handleSavePaymentSettings = async (next: AdminPaymentSettings) => {
@@ -1704,6 +1716,8 @@ export default function App() {
             highlightConfig={
               workspace.settings.highlightConfig || DEFAULT_HIGHLIGHT_CONFIG
             }
+            sellerHubEnabled={workspace.settings.sellerHubEnabled !== false}
+            onToggleSellerHub={handleToggleSellerHub}
             currencySymbol={currencySymbol}
             defaultLowStock={workspace.settings.lowStockThreshold || 5}
             onBack={goBack}

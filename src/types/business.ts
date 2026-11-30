@@ -232,6 +232,7 @@ export interface BusinessSettings {
   viewPanel?: ViewPanelConfig;
   highlightConfig?: HighlightConfig;
   bangladeshConfig?: BangladeshConfig;
+  sellerHubEnabled?: boolean;
   googleSheetsWebhookUrl?: string;
   lastAdminOtpVerifiedAt?: string;
 }

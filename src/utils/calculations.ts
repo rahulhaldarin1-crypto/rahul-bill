@@ -1117,6 +1117,7 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   viewPanel: DEFAULT_VIEW_PANEL_CONFIG,
   highlightConfig: DEFAULT_HIGHLIGHT_CONFIG,
   bangladeshConfig: DEFAULT_BANGLADESH_CONFIG,
+  sellerHubEnabled: true,
   googleSheetsWebhookUrl: '',
 };
 
@@ -1329,6 +1330,7 @@ export function mergeBusinessSettings(
           .replace(/[^\d]/g, '') || DEFAULT_BANGLADESH_CONFIG.whatsappNumber,
       updatedAt: String(raw?.bangladeshConfig?.updatedAt || ''),
     },
+    sellerHubEnabled: raw?.sellerHubEnabled !== false,
     googleSheetsWebhookUrl: String(raw?.googleSheetsWebhookUrl || '').trim(),
   };
 }

@@ -71,6 +71,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     productViewStats = [],
   } = workspace;
   const sym = settings.currencySymbol || '₹';
+  const sellerHubEnabled = settings.sellerHubEnabled !== false;
   const pendingOrdersCount = orders.filter((o) => o.status === 'Pending').length;
   const openOrderExchangesCount = orderExchanges.filter(
     (r) => r.status === 'pending' || r.status === 'in_review'
@@ -428,19 +429,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('seller-products')}
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-5 py-3 text-sm font-semibold text-white hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Package className="w-4 h-4" />
-            <span>
-              Seller Products
-              {pendingSellerProductsCount > 0
-                ? ` (${pendingSellerProductsCount})`
-                : ''}
-            </span>
-          </button>
+          <div className="flex flex-col items-stretch gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('seller-hub-manage')}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#F3D5E8] bg-white px-5 py-2.5 text-sm font-semibold text-[#1F122B] hover:border-[#DB2777] hover:text-[#9D174D] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Store className="w-4 h-4 text-[#DB2777]" />
+              <span>
+                Seller Hub Manage
+                {pendingSellerTotal > 0 ? ` (${pendingSellerTotal})` : ''}
+              </span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                  sellerHubEnabled
+                    ? 'bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0]'
+                    : 'bg-[#FFF1F2] text-[#BE123C] border border-[#FECDD3]'
+                }`}
+              >
+                {sellerHubEnabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('seller-products')}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-5 py-3 text-sm font-semibold text-white hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Package className="w-4 h-4" />
+              <span>
+                Seller Products
+                {pendingSellerProductsCount > 0
+                  ? ` (${pendingSellerProductsCount})`
+                  : ''}
+              </span>
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => onNavigate('view-panel-control')}

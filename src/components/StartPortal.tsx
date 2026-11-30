@@ -427,6 +427,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     | 'seller-profile'
     | 'favorites'
   >('shop');
+  const isSellerHubEnabled = settings?.sellerHubEnabled !== false;
   const [viewingSellerId, setViewingSellerId] = useState<string | null>(null);
   const [accountTab, setAccountTab] = useState<CustomerDashboardTab>('cart');
   const [menuSheetOpen, setMenuSheetOpen] = useState(false);
@@ -4206,47 +4207,78 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             }}
           />
         ) : portalView === 'seller-hub' ? (
-          <SellerHubView
-            loggedInCustomer={loggedInCustomer}
-            products={products}
-            settings={settings}
-            paymentSettings={paymentSettings}
-            highlightSeatUsage={highlightSeatUsage}
-            sellerFollows={sellerFollows}
-            productReviews={productReviews}
-            currencySymbol={sym}
-            defaultLowStock={settings?.lowStockThreshold || 5}
-            onBackToShop={() => setPortalView('shop')}
-            onOpenHelpCenter={() => {
-              setPortalView('help-center');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onSaveProduct={async (payload, existingId, expectedSellerId) => {
-              if (onSaveProduct) {
-                await onSaveProduct(payload, existingId, expectedSellerId);
-              } else if (existingId) {
-                await api.updateProduct(existingId, payload, expectedSellerId);
-              } else {
-                await api.createProduct(payload);
+          isSellerHubEnabled ? (
+            <SellerHubView
+              loggedInCustomer={loggedInCustomer}
+              products={products}
+              settings={settings}
+              paymentSettings={paymentSettings}
+              highlightSeatUsage={highlightSeatUsage}
+              sellerFollows={sellerFollows}
+              productReviews={productReviews}
+              currencySymbol={sym}
+              defaultLowStock={settings?.lowStockThreshold || 5}
+              onBackToShop={() => setPortalView('shop')}
+              onOpenHelpCenter={() => {
+                setPortalView('help-center');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onSaveProduct={async (payload, existingId, expectedSellerId) => {
+                if (onSaveProduct) {
+                  await onSaveProduct(payload, existingId, expectedSellerId);
+                } else if (existingId) {
+                  await api.updateProduct(existingId, payload, expectedSellerId);
+                } else {
+                  await api.createProduct(payload);
+                }
+                triggerStoreNotice(
+                  existingId
+                    ? 'Product updated and sent for Admin review.'
+                    : 'Product submitted for Admin approval!'
+                );
+              }}
+              onDeleteProduct={async (id, expectedSellerId) => {
+                if (onDeleteProduct) {
+                  await onDeleteProduct(id, expectedSellerId);
+                } else {
+                  await api.deleteProduct(id, expectedSellerId);
+                }
+                triggerStoreNotice('Product deleted.');
+              }}
+              onApplicationSubmitted={() =>
+                triggerStoreNotice('Seller application submitted!')
               }
-              triggerStoreNotice(
-                existingId
-                  ? 'Product updated and sent for Admin review.'
-                  : 'Product submitted for Admin approval!'
-              );
-            }}
-            onDeleteProduct={async (id, expectedSellerId) => {
-              if (onDeleteProduct) {
-                await onDeleteProduct(id, expectedSellerId);
-              } else {
-                await api.deleteProduct(id, expectedSellerId);
-              }
-              triggerStoreNotice('Product deleted.');
-            }}
-            onApplicationSubmitted={() =>
-              triggerStoreNotice('Seller application submitted!')
-            }
-          />
+            />
+          ) : (
+            <div className="max-w-2xl mx-auto py-12 px-4">
+              <div className="rounded-3xl border border-[#EFE2F5] bg-white/95 backdrop-blur-md p-8 sm:p-10 text-center space-y-5 shadow-sm">
+                <div className="w-16 h-16 rounded-2xl bg-[#FDF2F8] border border-[#FBCFE8] text-[#DB2777] flex items-center justify-center mx-auto">
+                  <Store className="w-8 h-8" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="font-display-serif text-2xl sm:text-3xl font-bold text-[#1F122B]">
+                    Not Available
+                  </h2>
+                  <p className="text-sm text-[#6B5B7B] max-w-md mx-auto leading-relaxed">
+                    Seller Hub is currently not available. Please check back later or return to the store.
+                  </p>
+                </div>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPortalView('shop');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-6 py-3 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Back to Store</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
         ) : portalView === 'seller-profile' && viewingSellerId ? (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">

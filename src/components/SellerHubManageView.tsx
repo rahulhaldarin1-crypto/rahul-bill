@@ -64,6 +64,8 @@ interface SellerHubManageViewProps {
   products: Product[];
   highlightRequests: HighlightRequest[];
   highlightConfig?: HighlightConfig;
+  sellerHubEnabled?: boolean;
+  onToggleSellerHub?: (enabled: boolean) => Promise<void>;
   currencySymbol: string;
   defaultLowStock: number;
   initialTab?: 'applications' | 'products' | 'highlights';
@@ -152,6 +154,8 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
   products,
   highlightRequests,
   highlightConfig,
+  sellerHubEnabled = true,
+  onToggleSellerHub,
   currencySymbol,
   defaultLowStock,
   initialTab,
@@ -169,6 +173,9 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
   const [activeTab, setActiveTab] = useState<
     'applications' | 'products' | 'highlights'
   >(initialTab || 'applications');
+  const [togglingSellerHub, setTogglingSellerHub] = useState(false);
+  const [sellerHubStatusNote, setSellerHubStatusNote] = useState('');
+  const isSellerHubEnabled = sellerHubEnabled !== false;
 
   useEffect(() => {
     if (initialTab) {
@@ -649,6 +656,30 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
     }
   };
 
+  const handleToggleSellerHubAccess = async () => {
+    if (!onToggleSellerHub || togglingSellerHub) return;
+    const nextEnabled = !isSellerHubEnabled;
+    setError('');
+    setSellerHubStatusNote('');
+    setTogglingSellerHub(true);
+    try {
+      await onToggleSellerHub(nextEnabled);
+      setSellerHubStatusNote(
+        nextEnabled
+          ? 'Saved: Seller Hub is Enabled on customer storefront.'
+          : 'Saved: Seller Hub is Disabled (customers see Not Available).'
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update Seller Hub visibility.'
+      );
+    } finally {
+      setTogglingSellerHub(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 pb-24 md:pb-10">
       {/* Header */}
@@ -719,6 +750,65 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
             </span>
           </button>
         </div>
+      </div>
+
+      {/* Customer Storefront Seller Hub Access Toggle */}
+      <div className="rounded-2xl border border-[#EFE2F5] bg-white px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold text-[#1F122B]">
+              Customer Storefront Seller Hub
+            </span>
+            <span
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                isSellerHubEnabled
+                  ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+                  : 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+              }`}
+            >
+              {isSellerHubEnabled ? 'Enabled' : 'Disabled'}
+            </span>
+          </div>
+          <p className="text-xs text-[#6B5B7B]">
+            {sellerHubStatusNote ||
+              (isSellerHubEnabled
+                ? 'Public/customer access to Seller Hub is ON across Glamour Galleria storefront.'
+                : 'Public/customer access to Seller Hub is OFF. Visitors see a "Not Available" message.')}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isSellerHubEnabled}
+          aria-label="Toggle Seller Hub customer access"
+          disabled={togglingSellerHub || !onToggleSellerHub}
+          onClick={() => void handleToggleSellerHubAccess()}
+          className={`inline-flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors shrink-0 self-start sm:self-center cursor-pointer disabled:opacity-60 ${
+            isSellerHubEnabled
+              ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D] hover:border-[#15803D]'
+              : 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C] hover:border-[#BE123C]'
+          }`}
+        >
+          <span
+            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+              isSellerHubEnabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                isSellerHubEnabled ? 'translate-x-4' : 'translate-x-1'
+              }`}
+            />
+          </span>
+          <span>
+            {togglingSellerHub
+              ? 'Saving...'
+              : isSellerHubEnabled
+                ? 'ON · Enabled'
+                : 'OFF · Disabled'}
+          </span>
+        </button>
       </div>
 
       {error && (

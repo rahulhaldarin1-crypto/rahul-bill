@@ -82,6 +82,10 @@ export const api = {
     return firestoreService.updatePaymentSettings(paymentSettings);
   },
 
+  updateSellerHubEnabled(enabled: boolean) {
+    return firestoreService.updateSellerHubEnabled(enabled);
+  },
+
   createClient(payload: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>) {
     return firestoreService.createClient(payload);
   },
