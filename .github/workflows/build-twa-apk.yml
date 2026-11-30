@@ -29,7 +29,7 @@ jobs:
         run: |
           mkdir -p twa-app
           cd twa-app
-          yes | bubblewrap init --manifest=https://glamour-galleria.vercel.app/manifest.json || true
+          yes | bubblewrap init --manifest=https://glamourgalleria.top/manifest.json || true
 
       - name: Set package ID and app name in twa-manifest.json
         run: |

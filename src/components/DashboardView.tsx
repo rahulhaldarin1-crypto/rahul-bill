@@ -28,7 +28,7 @@ import {
   todayIsoDate,
 } from '../utils/calculations';
 import { isProductBoostActive } from '../utils/smartDiscovery';
-import { BrandLogo } from './BrandLogo';
+import { ADMIN_CREST_PATH, BrandLogo } from './BrandLogo';
 
 interface DashboardViewProps {
   workspace: WorkspaceData;
@@ -348,8 +348,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <section className="rounded-3xl border border-[#EFE2F5] bg-gradient-to-br from-[#FFF5FA] via-[#FFFFFF] to-[#F6F0FF] p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6">
         <div className="flex flex-col sm:flex-row items-center sm:items-center gap-5 text-center sm:text-left">
           <BrandLogo
-            logoDataUrl={settings.logoDataUrl}
             businessName={settings.businessName}
+            fallbackSrc={ADMIN_CREST_PATH}
             size={84}
           />
           <div>

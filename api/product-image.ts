@@ -6,7 +6,7 @@ const FIREBASE_PROJECT_ID =
     process.env.FIREBASE_PROJECT_ID ||
     'rahul-bill'
   ).trim() || 'rahul-bill';
-const DEFAULT_SITE_URL = 'https://glamour-galleria.vercel.app';
+const DEFAULT_SITE_URL = 'https://glamourgalleria.top';
 const DEFAULT_IMAGE_PATH = '/pwa-512x512.png';
 const VIDEO_URL_REGEX = /\.(mp4|webm|mov|m4v|ogg|ogv|avi|mkv)(\?.*)?$/i;
 

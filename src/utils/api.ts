@@ -643,7 +643,7 @@ export const api = {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 
-    const CUSTOMER_PANEL_URL = 'https://glamour-galleria.vercel.app';
+    const CUSTOMER_PANEL_URL = 'https://glamourgalleria.top';
     const normalizedHtml =
       String(payload.html || '').trim() ||
       `${normalizedMessage

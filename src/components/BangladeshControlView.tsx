@@ -1113,7 +1113,7 @@ export const BangladeshControlView: React.FC<BangladeshControlViewProps> = ({
                           sellerName: previewProduct.sellerName,
                         },
                       ],
-                      productUrl: `https://glamour-galleria.vercel.app/?product=${encodeURIComponent(
+                      productUrl: `https://glamourgalleria.top/?product=${encodeURIComponent(
                         previewProduct.id
                       )}`,
                     })}

@@ -21,7 +21,7 @@ import { AdminLockView } from './components/AdminLockView';
 import { AppBackground } from './components/AppBackground';
 import { BangladeshControlView } from './components/BangladeshControlView';
 import { BoostControllerView } from './components/BoostControllerView';
-import { BrandLogo } from './components/BrandLogo';
+import { ADMIN_CREST_PATH, BrandLogo } from './components/BrandLogo';
 import { ClientBillView } from './components/ClientBillView';
 import { ClientListView } from './components/ClientListView';
 import { CustomerSellerContactsView } from './components/CustomerSellerContactsView';
@@ -1410,8 +1410,8 @@ export default function App() {
             className="flex items-center gap-2 min-w-0 shrink cursor-pointer"
           >
             <BrandLogo
-              logoDataUrl={workspace.settings.logoDataUrl}
               businessName={workspace.settings.businessName}
+              fallbackSrc={ADMIN_CREST_PATH}
               size={32}
             />
             <span className="font-display-serif text-base sm:text-lg font-bold tracking-tight text-[#6D28D9] whitespace-nowrap truncate max-w-[92px] sm:max-w-none">

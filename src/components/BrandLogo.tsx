@@ -7,17 +7,23 @@ interface BrandLogoProps {
   businessName?: string;
   size?: number;
   className?: string;
+  fallbackSrc?: string;
 }
 
 export const DEFAULT_CREST_PATH = '/assets/aistudio/1794650211385_79a09583.png';
+export const ADMIN_CREST_PATH = '/assets/aistudio/1795721722384_b5ac3ca7.png';
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   logoDataUrl,
   businessName = 'Glamour Galleria',
   size = 64,
   className = '',
+  fallbackSrc,
 }) => {
-  const rawSrc = logoDataUrl && logoDataUrl.trim() ? logoDataUrl : DEFAULT_CREST_PATH;
+  const rawSrc =
+    logoDataUrl && logoDataUrl.trim()
+      ? logoDataUrl
+      : fallbackSrc || DEFAULT_CREST_PATH;
   const src = getOptimizedMediaUrl(rawSrc, 'image');
   const [imgError, setImgError] = useState(false);
 

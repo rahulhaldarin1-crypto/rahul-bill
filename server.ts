@@ -907,7 +907,7 @@ async function startServer(): Promise<void> {
             )
             .join('');
 
-      const CUSTOMER_PANEL_URL = 'https://glamour-galleria.vercel.app';
+      const CUSTOMER_PANEL_URL = 'https://glamourgalleria.top';
       const sendSingleRecipient = async (recipient: { email: string; name: string }) => {
         try {
           const personalizedHtml = `
@@ -1651,7 +1651,7 @@ async function startServer(): Promise<void> {
       ? protoHeader[0]
       : protoHeader || req.protocol || (isLocalHost ? 'http' : 'https');
     const proto = !isLocalHost ? 'https' : rawProto;
-    const origin = host ? `${proto}://${host}` : 'https://glamour-galleria.vercel.app';
+    const origin = host ? `${proto}://${host}` : 'https://glamourgalleria.top';
 
     const httpsOrigin = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
       ? origin

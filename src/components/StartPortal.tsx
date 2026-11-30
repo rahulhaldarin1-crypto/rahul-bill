@@ -2911,14 +2911,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       upsertMeta('property', 'og:title', defaultTitle);
       upsertMeta('property', 'og:description', defaultDescription);
       upsertMeta('property', 'og:type', 'website');
-      upsertMeta('property', 'og:url', `${origin}/`);
+      upsertMeta('property', 'og:url', `${httpsOrigin}/`);
       upsertMeta('property', 'og:image', defaultImage);
       upsertMeta('property', 'og:image:secure_url', defaultImage);
       upsertMeta('property', 'og:image:width', '512');
       upsertMeta('property', 'og:image:height', '512');
       upsertMeta('property', 'og:image:alt', defaultTitle);
       upsertMeta('name', 'twitter:card', 'summary_large_image');
-      upsertMeta('name', 'twitter:url', `${origin}/`);
+      upsertMeta('name', 'twitter:url', `${httpsOrigin}/`);
       upsertMeta('name', 'twitter:title', defaultTitle);
       upsertMeta('name', 'twitter:description', defaultDescription);
       upsertMeta('name', 'twitter:image', defaultImage);
@@ -3705,10 +3705,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <PWAInstallButton variant="header-chip" />
 
             <a
-              href="https://drive.google.com/uc?export=download&id=1gJrYieIUtS9qNw5BLeuZNKZsKpkOrOOC"
+              href="https://drive.google.com/file/d/1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7/view?usp=drivesdk"
               target="_blank"
               rel="noopener noreferrer"
-              download
               aria-label="Download App"
               title="Download App"
               className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full border border-[#D8B4FE] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[11px] sm:text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:from-[#F3E8FF] hover:to-[#FCE7F3] transition-colors shrink-0 whitespace-nowrap"

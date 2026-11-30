@@ -153,6 +153,8 @@ const ALLOWED_CORS_ORIGINS = new Set([
   'https://localhost',
   'http://localhost',
   'capacitor://localhost',
+  'https://admin.glamourgalleria.top',
+  'https://glamourgalleria.top',
   'https://ggadminpanel-jade.vercel.app',
   'https://glamour-galleria.vercel.app',
 ]);

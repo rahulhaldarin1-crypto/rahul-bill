@@ -63,7 +63,7 @@ interface RankedCategoryCustomer {
   lastActivityAt: string;
 }
 
-const CUSTOMER_PANEL_URL = 'https://glamour-galleria.vercel.app';
+const CUSTOMER_PANEL_URL = 'https://glamourgalleria.top';
 const MAX_RECIPIENTS_PER_BATCH = 100;
 
 const DEFAULT_WELCOME_SUBJECT =

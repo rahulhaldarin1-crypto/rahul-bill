@@ -2,12 +2,14 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import nodemailer from 'nodemailer';
 
 const FIREBASE_PROJECT_ID = 'rahul-bill';
-const CUSTOMER_PANEL_URL = 'https://glamour-galleria.vercel.app';
+const CUSTOMER_PANEL_URL = 'https://glamourgalleria.top';
 
 const ALLOWED_CORS_ORIGINS = new Set([
   'https://localhost',
   'http://localhost',
   'capacitor://localhost',
+  'https://admin.glamourgalleria.top',
+  'https://glamourgalleria.top',
   'https://ggadminpanel-jade.vercel.app',
   'https://glamour-galleria.vercel.app',
 ]);

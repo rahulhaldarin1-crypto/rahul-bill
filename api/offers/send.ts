@@ -14,7 +14,7 @@ const DEFAULT_WELCOME_SUBJECT =
   "Welcome to Glamour Galleria — You're Invited to Shop!";
 const DEFAULT_WELCOME_MESSAGE =
   'You are warmly invited to shop our latest collections at Glamour Galleria! Explore exclusive fashion, cosmetics, and winter wear.';
-const CUSTOMER_PANEL_URL = 'https://glamour-galleria.vercel.app';
+const CUSTOMER_PANEL_URL = 'https://glamourgalleria.top';
 
 let cachedGoogleCerts: { certs: Record<string, string>; expiresAtMs: number } | null =
   null;
@@ -125,6 +125,8 @@ const ALLOWED_CORS_ORIGINS = new Set([
   'https://localhost',
   'http://localhost',
   'capacitor://localhost',
+  'https://admin.glamourgalleria.top',
+  'https://glamourgalleria.top',
   'https://ggadminpanel-jade.vercel.app',
   'https://glamour-galleria.vercel.app',
 ]);

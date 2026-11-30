@@ -9,7 +9,7 @@ const FIREBASE_PROJECT_ID =
     process.env.FIREBASE_PROJECT_ID ||
     'rahul-bill'
   ).trim() || 'rahul-bill';
-const DEFAULT_SITE_URL = 'https://glamour-galleria.vercel.app';
+const DEFAULT_SITE_URL = 'https://glamourgalleria.top';
 const DEFAULT_TITLE = 'Glamour Galleria - Online Shopping';
 const DEFAULT_DESCRIPTION =
   'Glamour Galleria - Online Shopping. Your Style, Our Priority.';

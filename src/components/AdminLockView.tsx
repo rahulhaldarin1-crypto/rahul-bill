@@ -4,7 +4,7 @@ import { auth, signInWithGoogleWithFallback, signOut } from '../firebase';
 import { BusinessSettings } from '../types/business';
 import { isAuthorizedAdminEmail } from '../utils/calculations';
 import { AppBackground } from './AppBackground';
-import { BrandLogo } from './BrandLogo';
+import { ADMIN_CREST_PATH, BrandLogo } from './BrandLogo';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 
 interface AdminLockViewProps {
@@ -75,8 +75,8 @@ export const AdminLockView: React.FC<AdminLockViewProps> = ({
       <div className="relative z-10 w-full max-w-md rounded-3xl border border-[#EFE2F5] bg-white/95 backdrop-blur-md p-6 sm:p-8 shadow-2xl space-y-6">
         <div className="flex flex-col items-center text-center space-y-3">
           <BrandLogo
-            logoDataUrl={settings.logoDataUrl}
             businessName={settings.businessName}
+            fallbackSrc={ADMIN_CREST_PATH}
             size={64}
           />
           <div>
