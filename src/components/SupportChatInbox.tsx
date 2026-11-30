@@ -6,6 +6,7 @@ import { api, formatApiError } from '../utils/api';
 interface SupportChatInboxProps {
   supportChats: SupportChatThread[];
   clients?: Client[];
+  readOnly?: boolean;
   onOpenCustomerProfile?: (clientId: string) => void;
 }
 
@@ -24,6 +25,7 @@ function formatChatTime(iso?: string): string {
 export const SupportChatInbox: React.FC<SupportChatInboxProps> = ({
   supportChats,
   clients = [],
+  readOnly = false,
   onOpenCustomerProfile,
 }) => {
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
@@ -62,15 +64,19 @@ export const SupportChatInbox: React.FC<SupportChatInboxProps> = ({
   }, [activeChatThread?.messages?.length]);
 
   useEffect(() => {
-    if (activeChatThread && activeChatThread.unreadForAdmin > 0) {
+    if (!readOnly && activeChatThread && activeChatThread.unreadForAdmin > 0) {
       void api
         .markSupportChatRead(activeChatThread.id, 'admin')
         .catch(() => undefined);
     }
-  }, [activeChatThread?.id, activeChatThread?.unreadForAdmin]);
+  }, [readOnly, activeChatThread?.id, activeChatThread?.unreadForAdmin]);
 
   const handleSendSupportReply = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) {
+      setChatError('View-Only Mode: Replying is disabled.');
+      return;
+    }
     if (!activeChatThread) return;
     const text = replyText.trim();
     if (!text) return;
@@ -241,14 +247,19 @@ export const SupportChatInbox: React.FC<SupportChatInboxProps> = ({
             >
               <input
                 type="text"
+                disabled={readOnly}
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
-                placeholder={`Reply to ${activeChatThread.customerName}...`}
-                className="flex-1 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-4 py-2.5 text-sm text-[#1F122B] focus:border-[#9333EA] focus:bg-white focus:outline-none"
+                placeholder={
+                  readOnly
+                    ? 'View-Only Mode (replies disabled)'
+                    : `Reply to ${activeChatThread.customerName}...`
+                }
+                className="flex-1 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-4 py-2.5 text-sm text-[#1F122B] focus:border-[#9333EA] focus:bg-white focus:outline-none disabled:opacity-60"
               />
               <button
                 type="submit"
-                disabled={sendingReply || !replyText.trim()}
+                disabled={readOnly || sendingReply || !replyText.trim()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:opacity-95 cursor-pointer disabled:opacity-50 shrink-0"
               >
                 <Send className="w-4 h-4" />

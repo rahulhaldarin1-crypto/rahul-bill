@@ -12,8 +12,9 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  AdminPanelControlConfig,
   AdminPaymentSettings,
   BoostRequest,
   BoostRequestStatus,
@@ -86,10 +87,12 @@ import {
   getTodayAnalyticsDateParts,
   hasActiveDeliverySubscription,
   HIGHLIGHT_UPI_ID,
+  isMasterAdminEmail,
   isOrderWithinExchangeWindow,
   isProductHighlightActive,
   mergeAdminPaymentSettings,
   mergeBusinessSettings,
+  normalizeAdminPanelControl,
   normalizeAsianPhone,
   normalizeIndianPhone,
   normalizePhoneDigits,
@@ -418,7 +421,11 @@ function sanitizePublicInvoice(inv: Invoice): Invoice {
 }
 
 function sanitizePublicSettings(settings: BusinessSettings): BusinessSettings {
-  const { lastAdminOtpVerifiedAt: _admOtp, ...rest } = settings;
+  const {
+    lastAdminOtpVerifiedAt: _admOtp,
+    adminPanelControl: _adminPanelControl,
+    ...rest
+  } = settings;
   return rest as BusinessSettings;
 }
 
@@ -1103,10 +1110,14 @@ export const firestoreService = {
     try {
       let syncedUpi =
         String(clean.upiId || DEFAULT_ADMIN_UPI_ID).trim() || DEFAULT_ADMIN_UPI_ID;
+      let preservedAdminPanelControl = normalizeAdminPanelControl();
       const existingSnap = await getDoc(settingsRef);
       if (existingSnap.exists()) {
         const existing = mergeBusinessSettings(
           existingSnap.data() as Partial<BusinessSettings>
+        );
+        preservedAdminPanelControl = normalizeAdminPanelControl(
+          existing.adminPanelControl
         );
         const hcUpi = String(clean.highlightConfig?.upiId || '').trim();
         const prevHcUpi = String(existing.highlightConfig?.upiId || '').trim();
@@ -1118,6 +1129,7 @@ export const firestoreService = {
         mergeBusinessSettings({
           ...clean,
           upiId: syncedUpi,
+          adminPanelControl: preservedAdminPanelControl,
           highlightConfig: {
             ...(clean.highlightConfig || DEFAULT_HIGHLIGHT_CONFIG),
             upiId: syncedUpi,
@@ -1221,6 +1233,45 @@ export const firestoreService = {
         mergeBusinessSettings({
           ...baseSettings,
           sellerHubEnabled: Boolean(enabled),
+        })
+      );
+      await setDoc(settingsRef, updatedSettings);
+      return updatedSettings;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${SETTINGS_COL}/${SETTINGS_DOC}`);
+    }
+  },
+
+  async updateAdminPanelControl(
+    nextControl: AdminPanelControlConfig,
+    actorEmail?: string | null
+  ): Promise<BusinessSettings> {
+    const resolvedActor = String(
+      actorEmail || auth.currentUser?.email || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (!isMasterAdminEmail(resolvedActor)) {
+      throw new Error(
+        'Only Master Admin (rahulhaldar.in@gmail.com) can modify Admin Panel Control accounts or permissions.'
+      );
+    }
+    const settingsRef = doc(db, SETTINGS_COL, SETTINGS_DOC);
+    try {
+      const snap = await getDoc(settingsRef);
+      const baseSettings = snap.exists()
+        ? mergeBusinessSettings(snap.data() as Partial<BusinessSettings>)
+        : mergeBusinessSettings();
+      const now = new Date().toISOString();
+      const normalizedControl = normalizeAdminPanelControl({
+        ...nextControl,
+        updatedAt: now,
+        updatedBy: resolvedActor,
+      });
+      const updatedSettings = stripUndefinedDeep(
+        mergeBusinessSettings({
+          ...baseSettings,
+          adminPanelControl: normalizedControl,
         })
       );
       await setDoc(settingsRef, updatedSettings);

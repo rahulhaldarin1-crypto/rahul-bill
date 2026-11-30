@@ -41,6 +41,8 @@ import { SubscriptionsAdminView } from './components/SubscriptionsAdminView';
 import { ViewPanelControlView } from './components/ViewPanelControlView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
+  AdminAccountPermissions,
+  AdminPanelControlConfig,
   AdminPaymentSettings,
   AppRoute,
   BangladeshConfig,
@@ -78,9 +80,9 @@ import {
   DEFAULT_HIGHLIGHT_CONFIG,
   DEFAULT_VIEW_PANEL_CONFIG,
   createEmptyWorkspace,
-  isAuthorizedAdminEmail,
   mergeAdminPaymentSettings,
   mergeBusinessSettings,
+  resolveAdminAccountAccess,
 } from './utils/calculations';
 
 interface HistoryEntry {
@@ -128,7 +130,7 @@ export default function App() {
   const [adminAuthChecked, setAdminAuthChecked] = useState<boolean>(() => !adminOnlyMode);
   const [adminDeniedMessage, setAdminDeniedMessage] = useState<string>('');
 
-  // Enforce strict Admin Google Authentication allowlist on mount & auth state changes
+  // Enforce dynamic Firestore Admin Panel Control allowlist on mount & auth state changes
   useEffect(() => {
     if (!adminOnlyMode) return;
     let active = true;
@@ -138,19 +140,46 @@ export default function App() {
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
       if (user) {
-        if (isAuthorizedAdminEmail(user.email)) {
-          setAdminDeniedMessage('');
-          setAdminUnlockedStored(true);
-          setAdminUnlocked(true);
-          setAdminAuthChecked(true);
-        } else {
+        try {
+          const latestSettings = await api
+            .fetchPublicSettingsOnly()
+            .catch(() => mergeBusinessSettings());
+          if (!active) return;
+          const access = resolveAdminAccountAccess(
+            user.email,
+            latestSettings.adminPanelControl
+          );
+          if (access.allowed) {
+            setWorkspace((prev) => ({
+              ...prev,
+              settings: latestSettings,
+            }));
+            setAdminDeniedMessage('');
+            setAdminUnlockedStored(true);
+            setAdminUnlocked(true);
+            setAdminAuthChecked(true);
+          } else {
+            await signOut(auth).catch(() => undefined);
+            if (!active) return;
+            setAdminUnlockedStored(false);
+            setAdminUnlocked(false);
+            setWorkspace(createEmptyWorkspace());
+            setWorkspaceLoaded(false);
+            setAdminDeniedMessage(
+              access.reason === 'disabled'
+                ? 'Access Disabled: Your Gmail access is currently turned OFF by Master Admin.'
+                : 'Access Denied: This Gmail is not in the authorized Admin Panel list.'
+            );
+            setAdminAuthChecked(true);
+          }
+        } catch {
           await signOut(auth).catch(() => undefined);
           if (!active) return;
           setAdminUnlockedStored(false);
           setAdminUnlocked(false);
           setWorkspace(createEmptyWorkspace());
           setWorkspaceLoaded(false);
-          setAdminDeniedMessage('Access Denied: Unauthorized Admin Account');
+          setAdminDeniedMessage('Access Denied: Could not verify Admin access.');
           setAdminAuthChecked(true);
         }
       } else {
@@ -167,6 +196,32 @@ export default function App() {
       unsubscribeAuth();
     };
   }, [adminOnlyMode]);
+
+  // Real-time access revocation if Master Admin disables or deletes the signed-in Gmail
+  useEffect(() => {
+    if (!adminOnlyMode || !adminUnlocked || !workspaceLoaded) return;
+    const access = resolveAdminAccountAccess(
+      auth.currentUser?.email,
+      workspace.settings.adminPanelControl
+    );
+    if (!access.allowed) {
+      void signOut(auth).catch(() => undefined);
+      setAdminUnlockedStored(false);
+      setAdminUnlocked(false);
+      setWorkspace(createEmptyWorkspace());
+      setWorkspaceLoaded(false);
+      setAdminDeniedMessage(
+        access.reason === 'disabled'
+          ? 'Access Disabled: Your Gmail access was turned OFF by Master Admin.'
+          : 'Access Revoked: Your Gmail was removed from the Admin Panel list.'
+      );
+    }
+  }, [
+    adminOnlyMode,
+    adminUnlocked,
+    workspaceLoaded,
+    workspace.settings.adminPanelControl,
+  ]);
 
   const [customerSessionId, setCustomerSessionIdState] = useState<string | null>(() =>
     getCustomerSessionId()
@@ -661,12 +716,68 @@ export default function App() {
     setRoute('dashboard');
   }, [history, adminOnlyMode, adminUnlocked]);
 
+  const currentAdminEmail = auth.currentUser?.email || '';
+  const currentAdminAccess = useMemo(
+    () =>
+      resolveAdminAccountAccess(
+        currentAdminEmail,
+        workspace.settings.adminPanelControl
+      ),
+    [currentAdminEmail, workspace.settings.adminPanelControl]
+  );
+  const isMasterAdmin = currentAdminAccess.isMaster;
+  const isViewOnlyAdmin =
+    !isMasterAdmin && Boolean(currentAdminAccess.permissions.viewOnly);
+
+  const assertAdminPermission = useCallback(
+    (
+      permKey?: Exclude<keyof AdminAccountPermissions, 'viewOnly'>,
+      opts?: { requireDelete?: boolean; requireMaster?: boolean; label?: string }
+    ) => {
+      if (!adminOnlyMode) return;
+      if (opts?.requireMaster && !isMasterAdmin) {
+        const msg =
+          'Only Master Admin (Rahulhaldar.in@gmail.com) can modify Admin Panel Control.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+      if (isViewOnlyAdmin) {
+        const msg =
+          'View-Only Mode (ঘুরে দেখা): Your account can browse but cannot make changes.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+      if (
+        !isMasterAdmin &&
+        opts?.requireDelete &&
+        !currentAdminAccess.permissions.allowDelete
+      ) {
+        const msg = 'Delete permission is not enabled for your Admin account.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+      if (!isMasterAdmin && permKey && !currentAdminAccess.permissions[permKey]) {
+        const msg = `Permission denied${opts?.label ? ` for ${opts.label}` : ''}. Contact Master Admin.`;
+        showToast(msg);
+        throw new Error(msg);
+      }
+    },
+    [
+      adminOnlyMode,
+      isMasterAdmin,
+      isViewOnlyAdmin,
+      currentAdminAccess,
+      showToast,
+    ]
+  );
+
   // CRUD HANDLERS
   const handleSaveClient = async (
     payload: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>,
     existingId?: string,
     andCreateBill?: boolean
   ) => {
+    assertAdminPermission('manageClientsAndBilling', { label: 'Clients' });
     if (existingId) {
       const updated = await api.updateClient(existingId, payload);
       setWorkspace((prev) => ({
@@ -692,6 +803,10 @@ export default function App() {
   };
 
   const handleDeleteClient = async (id: string) => {
+    assertAdminPermission('manageClientsAndBilling', {
+      requireDelete: true,
+      label: 'Delete Client',
+    });
     await api.deleteClient(id);
     setWorkspace((prev) => ({
       ...prev,
@@ -701,6 +816,7 @@ export default function App() {
   };
 
   const handleSaveClientPassword = async (clientId: string, newPassword: string) => {
+    assertAdminPermission('manageClientsAndBilling', { label: 'Client Password' });
     const updated = await api.setClientPassword(clientId, newPassword);
     setWorkspace((prev) => ({
       ...prev,
@@ -714,6 +830,13 @@ export default function App() {
     existingId?: string,
     expectedSellerId?: string
   ) => {
+    assertAdminPermission(
+      routeRef.current === 'seller-hub-manage' ||
+        routeRef.current === 'seller-products'
+        ? 'manageSellerHub'
+        : 'manageProducts',
+      { label: 'Products' }
+    );
     if (existingId) {
       const updated = await api.updateProduct(existingId, payload, expectedSellerId);
       if (adminOnlyMode) {
@@ -742,6 +865,13 @@ export default function App() {
   };
 
   const handleDeleteProduct = async (id: string, expectedSellerId?: string) => {
+    assertAdminPermission(
+      routeRef.current === 'seller-hub-manage' ||
+        routeRef.current === 'seller-products'
+        ? 'manageSellerHub'
+        : 'manageProducts',
+      { requireDelete: true, label: 'Delete Product' }
+    );
     await api.deleteProduct(id, expectedSellerId);
     if (adminOnlyMode) {
       setWorkspace((prev) => ({
@@ -764,6 +894,7 @@ export default function App() {
       boostSource?: 'admin' | 'seller';
     }
   ) => {
+    assertAdminPermission('manageSellerHub', { label: 'Product Boost' });
     const updated = await api.updateProductBoost(productId, payload);
     setWorkspace((prev) => ({
       ...prev,
@@ -780,6 +911,7 @@ export default function App() {
     payload: Partial<Invoice>,
     existingId?: string
   ): Promise<Invoice> => {
+    assertAdminPermission('manageClientsAndBilling', { label: 'Billing / Invoice' });
     if (existingId) {
       const res = await api.updateInvoice(existingId, payload);
       setWorkspace((prev) => ({
@@ -806,6 +938,10 @@ export default function App() {
   };
 
   const handleDeleteInvoice = async (id: string) => {
+    assertAdminPermission('manageClientsAndBilling', {
+      requireDelete: true,
+      label: 'Delete Invoice',
+    });
     const res = await api.deleteInvoice(id);
     setWorkspace((prev) => ({
       ...prev,
@@ -823,6 +959,7 @@ export default function App() {
     paymentMethod: PaymentMethod;
     note: string;
   }) => {
+    assertAdminPermission('manageClientsAndBilling', { label: 'Payment Record' });
     const res = await api.createPayment(payload);
     setWorkspace((prev) => ({
       ...prev,
@@ -835,6 +972,10 @@ export default function App() {
   };
 
   const handleDeletePayment = async (id: string) => {
+    assertAdminPermission('manageClientsAndBilling', {
+      requireDelete: true,
+      label: 'Delete Payment',
+    });
     const res = await api.deletePayment(id);
     setWorkspace((prev) => ({
       ...prev,
@@ -854,6 +995,7 @@ export default function App() {
       deliveryStatus: DeliveryStatus;
     }
   ) => {
+    assertAdminPermission('manageOrders', { label: 'Delivery Tracking' });
     const updated = await api.updateDelivery(invoiceId, payload);
     setWorkspace((prev) => ({
       ...prev,
@@ -865,6 +1007,7 @@ export default function App() {
   const handleAddExpense = async (
     payload: Omit<ExpenseRecord, 'id' | 'createdAt'>
   ) => {
+    assertAdminPermission('manageClientsAndBilling', { label: 'Expenses' });
     const created = await api.createExpense(payload);
     setWorkspace((prev) => ({
       ...prev,
@@ -874,6 +1017,10 @@ export default function App() {
   };
 
   const handleDeleteExpense = async (id: string) => {
+    assertAdminPermission('manageClientsAndBilling', {
+      requireDelete: true,
+      label: 'Delete Expense',
+    });
     await api.deleteExpense(id);
     setWorkspace((prev) => ({
       ...prev,
@@ -883,6 +1030,7 @@ export default function App() {
   };
 
   const handleSaveSettings = async (next: BusinessSettings) => {
+    assertAdminPermission('manageStoreControls', { label: 'Settings' });
     const merged: BusinessSettings = {
       ...next,
       viewPanel: next.viewPanel ?? workspace.settings.viewPanel,
@@ -890,6 +1038,7 @@ export default function App() {
       bangladeshConfig: next.bangladeshConfig ?? workspace.settings.bangladeshConfig,
       sellerHubEnabled:
         next.sellerHubEnabled ?? workspace.settings.sellerHubEnabled,
+      adminPanelControl: workspace.settings.adminPanelControl,
       googleSheetsWebhookUrl:
         next.googleSheetsWebhookUrl ?? workspace.settings.googleSheetsWebhookUrl,
       lastAdminOtpVerifiedAt:
@@ -904,7 +1053,23 @@ export default function App() {
     showToast('Settings saved.');
   };
 
+  const handleSaveAdminPanelControl = async (
+    nextControl: AdminPanelControlConfig
+  ) => {
+    assertAdminPermission(undefined, {
+      requireMaster: true,
+      label: 'Admin Panel Control',
+    });
+    const saved = await api.updateAdminPanelControl(
+      nextControl,
+      auth.currentUser?.email
+    );
+    setWorkspace((prev) => ({ ...prev, settings: saved }));
+    showToast('Admin Panel Control updated.');
+  };
+
   const handleToggleSellerHub = async (enabled: boolean) => {
+    assertAdminPermission('manageSellerHub', { label: 'Seller Hub Toggle' });
     const saved = await api.updateSellerHubEnabled(enabled);
     setWorkspace((prev) => ({ ...prev, settings: saved }));
     showToast(
@@ -915,6 +1080,7 @@ export default function App() {
   };
 
   const handleSavePaymentSettings = async (next: AdminPaymentSettings) => {
+    assertAdminPermission('manageStoreControls', { label: 'Payment System' });
     const res = await api.updatePaymentSettings(next);
     setWorkspace((prev) => ({
       ...prev,
@@ -925,6 +1091,7 @@ export default function App() {
   };
 
   const handleSaveViewPanel = async (nextViewPanel: ViewPanelConfig) => {
+    assertAdminPermission('manageStoreControls', { label: 'View Panel' });
     const merged: BusinessSettings = {
       ...workspace.settings,
       viewPanel: nextViewPanel,
@@ -935,6 +1102,7 @@ export default function App() {
   };
 
   const handleSaveBangladeshConfig = async (nextConfig: BangladeshConfig) => {
+    assertAdminPermission('manageStoreControls', { label: 'Bangladesh Control' });
     const merged = mergeBusinessSettings({
       ...workspace.settings,
       bangladeshConfig: {
@@ -948,6 +1116,7 @@ export default function App() {
   };
 
   const handleSaveHighlightConfig = async (nextConfig: HighlightConfig) => {
+    assertAdminPermission('manageSellerHub', { label: 'Highlight Plans' });
     const merged = mergeBusinessSettings({
       ...workspace.settings,
       upiId: nextConfig.upiId || workspace.settings.upiId,
@@ -970,6 +1139,7 @@ export default function App() {
     status: HighlightRequestStatus,
     adminRemarks?: string
   ) => {
+    assertAdminPermission('manageSellerHub', { label: 'Highlight Request' });
     const res = await api.updateHighlightRequestStatus(
       requestId,
       status,
@@ -992,6 +1162,10 @@ export default function App() {
   };
 
   const handleDeleteHighlightRequest = async (requestId: string) => {
+    assertAdminPermission('manageSellerHub', {
+      requireDelete: true,
+      label: 'Delete Highlight Request',
+    });
     await api.deleteHighlightRequest(requestId);
     setWorkspace((prev) => ({
       ...prev,
@@ -1007,6 +1181,7 @@ export default function App() {
     status: BoostRequestStatus,
     adminRemarks?: string
   ) => {
+    assertAdminPermission('manageSellerHub', { label: 'Boost Request' });
     const res = await api.updateBoostRequestStatus(
       requestId,
       status,
@@ -1029,6 +1204,10 @@ export default function App() {
   };
 
   const handleDeleteBoostRequest = async (requestId: string) => {
+    assertAdminPermission('manageSellerHub', {
+      requireDelete: true,
+      label: 'Delete Boost Request',
+    });
     await api.deleteBoostRequest(requestId);
     setWorkspace((prev) => ({
       ...prev,
@@ -1040,12 +1219,17 @@ export default function App() {
   };
 
   const handleRestoreBackup = async (backup: WorkspaceData) => {
+    assertAdminPermission('manageStoreControls', {
+      requireDelete: true,
+      label: 'Restore Backup',
+    });
     const restored = await api.restoreBackup(backup);
     setWorkspace(restored);
     showToast('Backup restored successfully.');
   };
 
   const handleConfirmCustomerOrder = async (orderId: string) => {
+    assertAdminPermission('manageOrders', { label: 'Confirm Order' });
     const res = await api.confirmCustomerOrder(orderId);
     setWorkspace((prev) => {
       const hasClient = prev.clients.some((c) => c.id === res.client.id);
@@ -1071,6 +1255,7 @@ export default function App() {
   };
 
   const handleCancelCustomerOrder = async (orderId: string) => {
+    assertAdminPermission('manageOrders', { label: 'Cancel Order' });
     const updated = await api.cancelCustomerOrder(orderId);
     setWorkspace((prev) => ({
       ...prev,
@@ -1080,6 +1265,10 @@ export default function App() {
   };
 
   const handleDeleteCustomerOrder = async (orderId: string) => {
+    assertAdminPermission('manageOrders', {
+      requireDelete: true,
+      label: 'Delete Order',
+    });
     await api.deleteCustomerOrder(orderId);
     setWorkspace((prev) => ({
       ...prev,
@@ -1093,6 +1282,7 @@ export default function App() {
     status: OrderExchangeRequestStatus,
     resolutionNote?: string
   ) => {
+    assertAdminPermission('manageOrders', { label: 'Order Exchange / Help' });
     const updated = await api.updateOrderExchangeRequestStatus(
       requestId,
       status,
@@ -1111,6 +1301,10 @@ export default function App() {
   };
 
   const handleDeleteOrderExchange = async (requestId: string) => {
+    assertAdminPermission('manageOrders', {
+      requireDelete: true,
+      label: 'Delete Exchange Request',
+    });
     await api.deleteOrderExchangeRequest(requestId);
     setWorkspace((prev) => ({
       ...prev,
@@ -1131,6 +1325,7 @@ export default function App() {
       password?: string;
     }
   ) => {
+    assertAdminPermission('manageSellerHub', { label: 'Seller Status' });
     const updated = await api.updateSellerApplicationStatus(
       applicationId,
       status,
@@ -1154,6 +1349,7 @@ export default function App() {
     applicationId: string,
     newPassword: string
   ) => {
+    assertAdminPermission('manageSellerHub', { label: 'Seller Password' });
     const updated = await api.setSellerPassword(applicationId, newPassword);
     setWorkspace((prev) => ({
       ...prev,
@@ -1165,6 +1361,10 @@ export default function App() {
   };
 
   const handleDeleteSellerApplication = async (applicationId: string) => {
+    assertAdminPermission('manageSellerHub', {
+      requireDelete: true,
+      label: 'Delete Seller',
+    });
     await api.deleteSellerApplication(applicationId);
     setWorkspace((prev) => ({
       ...prev,
@@ -1179,6 +1379,7 @@ export default function App() {
     productId: string,
     sellerApprovalStatus: SellerApprovalStatus
   ) => {
+    assertAdminPermission('manageSellerHub', { label: 'Product Approval' });
     const updated = await api.updateProductApproval(
       productId,
       sellerApprovalStatus
@@ -1190,15 +1391,27 @@ export default function App() {
     showToast(`Seller product marked as ${sellerApprovalStatus}.`);
   };
 
-  const handleUnlockAdmin = () => {
+  const handleUnlockAdmin = async () => {
     const email = auth.currentUser?.email;
-    if (!isAuthorizedAdminEmail(email)) {
-      void signOut(auth).catch(() => undefined);
+    const latestSettings = await api
+      .fetchPublicSettingsOnly()
+      .catch(() => workspace.settings);
+    const access = resolveAdminAccountAccess(
+      email,
+      latestSettings.adminPanelControl
+    );
+    if (!access.allowed) {
+      await signOut(auth).catch(() => undefined);
       setAdminUnlockedStored(false);
       setAdminUnlocked(false);
-      setAdminDeniedMessage('Access Denied: Unauthorized Admin Account');
+      setAdminDeniedMessage(
+        access.reason === 'disabled'
+          ? 'Access Disabled: Your Gmail access is currently turned OFF by Master Admin.'
+          : 'Access Denied: This Gmail is not in the authorized Admin Panel list.'
+      );
       return;
     }
+    setWorkspace((prev) => ({ ...prev, settings: latestSettings }));
     setAdminDeniedMessage('');
     setAdminUnlockedStored(true);
     setAdminUnlocked(true);
@@ -1500,6 +1713,13 @@ export default function App() {
       {/* ACTIVE VIEW */}
       <main className="relative z-10 flex-1 w-full max-w-full pb-20">
         <OfflineIndicator />
+        {isViewOnlyAdmin && (
+          <div className="no-print max-w-7xl mx-auto px-3 sm:px-6 pt-3">
+            <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-xs font-semibold text-[#B45309]">
+              Browse / View Only Mode (ঘুরে দেখা) — You can browse the Admin Panel, while editing, adding, deleting, sending mail/chat, or changing settings is disabled.
+            </div>
+          </div>
+        )}
         {route === 'dashboard' && (
           <DashboardView
             workspace={workspace}
@@ -1520,6 +1740,10 @@ export default function App() {
             clients={workspace.clients}
             invoices={workspace.invoices}
             supportChats={workspace.supportChats || []}
+            readOnlySupport={
+              isViewOnlyAdmin ||
+              (!isMasterAdmin && !currentAdminAccess.permissions.manageSupportAndMail)
+            }
             currencySymbol={currencySymbol}
             selectedClientId={selectedClientId}
             onSelectClient={(id) => navigateTo('client-list', { clientId: id })}
@@ -1621,9 +1845,15 @@ export default function App() {
             workspace={workspace}
             paymentSettings={workspace.paymentSettings}
             adminEmail={auth.currentUser?.email || ''}
+            isMasterAdmin={isMasterAdmin}
+            readOnly={
+              isViewOnlyAdmin ||
+              (!isMasterAdmin && !currentAdminAccess.permissions.manageStoreControls)
+            }
             onBack={goBack}
             onSaveSettings={handleSaveSettings}
             onSavePaymentSettings={handleSavePaymentSettings}
+            onSaveAdminPanelControl={handleSaveAdminPanelControl}
             onRestoreBackup={handleRestoreBackup}
             onSignOut={handleLockAdmin}
           />
@@ -1716,6 +1946,10 @@ export default function App() {
           <HelpChatAdminView
             supportChats={workspace.supportChats || []}
             clients={workspace.clients}
+            readOnly={
+              isViewOnlyAdmin ||
+              (!isMasterAdmin && !currentAdminAccess.permissions.manageSupportAndMail)
+            }
             onBack={goBack}
             onOpenCustomerProfile={(clientId) =>
               navigateTo('client-list', { clientId })
@@ -1730,6 +1964,10 @@ export default function App() {
             invoices={workspace.invoices}
             products={workspace.products}
             businessName={workspace.settings.businessName || 'Glamour Galleria'}
+            readOnly={
+              isViewOnlyAdmin ||
+              (!isMasterAdmin && !currentAdminAccess.permissions.manageSupportAndMail)
+            }
             directTarget={directMailTarget}
             onClearDirectTarget={() => setDirectMailTarget(null)}
             onBack={goBack}
@@ -1764,6 +2002,7 @@ export default function App() {
             currencySymbol={currencySymbol}
             onBack={goBack}
             onUpdateStatus={async (subscriptionId, action, adminRemarks) => {
+              assertAdminPermission('manageOrders', { label: 'Subscriptions' });
               const updated = await api.updateDeliverySubscriptionStatus(
                 subscriptionId,
                 action,
@@ -1786,6 +2025,10 @@ export default function App() {
               );
             }}
             onDelete={async (subscriptionId) => {
+              assertAdminPermission('manageOrders', {
+                requireDelete: true,
+                label: 'Delete Subscription',
+              });
               await api.deleteDeliverySubscription(subscriptionId);
               setWorkspace((prev) => ({
                 ...prev,

@@ -207,6 +207,33 @@ export interface BangladeshConfig {
   updatedAt?: string;
 }
 
+export interface AdminAccountPermissions {
+  viewOnly: boolean;
+  manageOrders: boolean;
+  manageClientsAndBilling: boolean;
+  manageProducts: boolean;
+  manageSellerHub: boolean;
+  manageSupportAndMail: boolean;
+  manageStoreControls: boolean;
+  allowDelete: boolean;
+}
+
+export interface AdminAccessAccount {
+  id: string;
+  email: string;
+  enabled: boolean;
+  isMaster?: boolean;
+  permissions: AdminAccountPermissions;
+  addedAt?: string;
+  updatedAt?: string;
+}
+
+export interface AdminPanelControlConfig {
+  accounts: AdminAccessAccount[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface BusinessSettings {
   businessName: string;
   tagline: string;
@@ -233,6 +260,7 @@ export interface BusinessSettings {
   highlightConfig?: HighlightConfig;
   bangladeshConfig?: BangladeshConfig;
   sellerHubEnabled?: boolean;
+  adminPanelControl?: AdminPanelControlConfig;
   googleSheetsWebhookUrl?: string;
   lastAdminOtpVerifiedAt?: string;
 }

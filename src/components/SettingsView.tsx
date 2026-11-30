@@ -1,18 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   CreditCard,
+  Crown,
   Download,
+  Eye,
   FileSpreadsheet,
   Image as ImageIcon,
+  Lock,
   LogOut,
+  Mail,
+  Pencil,
+  Plus,
   QrCode,
   RotateCcw,
   Save,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
+  AdminAccessAccount,
+  AdminAccountPermissions,
+  AdminPanelControlConfig,
   AdminPaymentSettings,
   BusinessSettings,
   WorkspaceData,
@@ -20,10 +31,16 @@ import {
 import {
   DEFAULT_ADMIN_PAYMENT_SETTINGS,
   DEFAULT_ADMIN_UPI_ID,
+  DEFAULT_FULL_ADMIN_PERMISSIONS,
   DEFAULT_SETTINGS,
+  DEFAULT_VIEW_ONLY_PERMISSIONS,
+  isMasterAdminEmail,
   mergeAdminPaymentSettings,
+  normalizeAdminPanelControl,
+  normalizeAdminPermissions,
   normalizeIndianPhone,
   todayIsoDate,
+  validateGmailAddress,
 } from '../utils/calculations';
 import {
   getOptimizedMediaUrl,
@@ -38,23 +55,46 @@ interface SettingsViewProps {
   workspace: WorkspaceData;
   paymentSettings?: AdminPaymentSettings;
   adminEmail?: string;
+  isMasterAdmin?: boolean;
+  readOnly?: boolean;
   onBack: () => void;
   onSaveSettings: (next: BusinessSettings) => Promise<void>;
   onSavePaymentSettings?: (next: AdminPaymentSettings) => Promise<void>;
+  onSaveAdminPanelControl?: (next: AdminPanelControlConfig) => Promise<void>;
   onRestoreBackup: (data: WorkspaceData) => Promise<void>;
   onSignOut?: () => void | Promise<void>;
 }
+
+const ADMIN_PERMISSION_OPTIONS: Array<{
+  key: Exclude<keyof AdminAccountPermissions, 'viewOnly'>;
+  label: string;
+}> = [
+  { key: 'manageOrders', label: 'Orders & Delivery' },
+  { key: 'manageClientsAndBilling', label: 'Clients & Billing' },
+  { key: 'manageProducts', label: 'Product Listing' },
+  { key: 'manageSellerHub', label: 'Seller Hub & Boosts' },
+  { key: 'manageSupportAndMail', label: 'Support Chat & GG Mail' },
+  { key: 'manageStoreControls', label: 'Storefront & Settings' },
+  { key: 'allowDelete', label: 'Allow Delete Actions' },
+];
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   workspace,
   paymentSettings,
   adminEmail,
+  isMasterAdmin: isMasterAdminProp,
+  readOnly = false,
   onBack,
   onSaveSettings,
   onSavePaymentSettings,
+  onSaveAdminPanelControl,
   onRestoreBackup,
   onSignOut,
 }) => {
+  const isMasterAdmin =
+    typeof isMasterAdminProp === 'boolean'
+      ? isMasterAdminProp
+      : isMasterAdminEmail(adminEmail);
   const [draft, setDraft] = useState<BusinessSettings>(workspace.settings);
   const [paymentDraft, setPaymentDraft] = useState<AdminPaymentSettings>(() =>
     mergeAdminPaymentSettings(
@@ -74,6 +114,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  // Admin Panel Control state
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminPerms, setNewAdminPerms] = useState<AdminAccountPermissions>({
+    ...DEFAULT_VIEW_ONLY_PERMISSIONS,
+  });
+  const [editingPermEmail, setEditingPermEmail] = useState<string | null>(null);
+  const [editingPermsDraft, setEditingPermsDraft] =
+    useState<AdminAccountPermissions>({ ...DEFAULT_FULL_ADMIN_PERMISSIONS });
+  const [savingAdminControl, setSavingAdminControl] = useState(false);
+  const [deleteAdminTarget, setDeleteAdminTarget] =
+    useState<AdminAccessAccount | null>(null);
 
   // Restore confirmation
   const [pendingRestore, setPendingRestore] = useState<WorkspaceData | null>(null);
@@ -99,6 +151,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       viewPanel: workspace.settings.viewPanel,
       highlightConfig: workspace.settings.highlightConfig,
       bangladeshConfig: workspace.settings.bangladeshConfig,
+      sellerHubEnabled: workspace.settings.sellerHubEnabled,
+      adminPanelControl: workspace.settings.adminPanelControl,
       googleSheetsWebhookUrl: workspace.settings.googleSheetsWebhookUrl || '',
     }));
   }, [
@@ -116,18 +170,150 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     workspace.settings.viewPanel,
     workspace.settings.highlightConfig,
     workspace.settings.bangladeshConfig,
+    workspace.settings.sellerHubEnabled,
+    workspace.settings.adminPanelControl,
     workspace.settings.googleSheetsWebhookUrl,
   ]);
+
+  const adminPanelControl = normalizeAdminPanelControl(
+    workspace.settings.adminPanelControl
+  );
 
   const showTempNotice = (msg: string) => {
     setNotice(msg);
     setTimeout(() => setNotice((curr) => (curr === msg ? '' : curr)), 2800);
   };
 
+  const persistAdminPanelControl = async (
+    nextControl: AdminPanelControlConfig,
+    successMsg: string
+  ) => {
+    if (!isMasterAdmin || !onSaveAdminPanelControl) {
+      setError('Only Master Admin (Rahulhaldar.in@gmail.com) can modify Admin Panel Control.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setSavingAdminControl(true);
+    try {
+      await onSaveAdminPanelControl(nextControl);
+      showTempNotice(successMsg);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update Admin Panel Control.'
+      );
+    } finally {
+      setSavingAdminControl(false);
+    }
+  };
+
+  const handleAddAdminMail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isMasterAdmin) {
+      setError('Only Master Admin can add new Admin Gmails.');
+      return;
+    }
+    const check = validateGmailAddress(newAdminEmail);
+    if (!check.valid) {
+      setError(check.error || 'Please enter a valid Gmail address.');
+      return;
+    }
+    const cleanEmail = check.email;
+    if (
+      adminPanelControl.accounts.some(
+        (acc) => acc.email.trim().toLowerCase() === cleanEmail
+      )
+    ) {
+      setError(`${cleanEmail} is already in Admin Panel Control.`);
+      return;
+    }
+    const now = new Date().toISOString();
+    const newAccount: AdminAccessAccount = {
+      id: `adm-${cleanEmail.replace(/[^a-z0-9]/g, '-')}-${Date.now().toString(36)}`,
+      email: cleanEmail,
+      enabled: true,
+      isMaster: false,
+      permissions: normalizeAdminPermissions(newAdminPerms, false),
+      addedAt: now,
+      updatedAt: now,
+    };
+    await persistAdminPanelControl(
+      {
+        ...adminPanelControl,
+        accounts: [...adminPanelControl.accounts, newAccount],
+      },
+      `Added ${cleanEmail} to Admin Panel Control.`
+    );
+    setNewAdminEmail('');
+    setNewAdminPerms({ ...DEFAULT_VIEW_ONLY_PERMISSIONS });
+  };
+
+  const handleToggleAdminAccountStatus = async (account: AdminAccessAccount) => {
+    if (!isMasterAdmin || account.isMaster || isMasterAdminEmail(account.email)) {
+      return;
+    }
+    const nextEnabled = !account.enabled;
+    const now = new Date().toISOString();
+    const nextAccounts = adminPanelControl.accounts.map((acc) =>
+      acc.email === account.email
+        ? { ...acc, enabled: nextEnabled, updatedAt: now }
+        : acc
+    );
+    await persistAdminPanelControl(
+      { ...adminPanelControl, accounts: nextAccounts },
+      `${account.email} is now ${nextEnabled ? 'ON (Enabled)' : 'OFF (Disabled)'}.`
+    );
+  };
+
+  const handleSaveEditedPermissions = async (account: AdminAccessAccount) => {
+    if (!isMasterAdmin || account.isMaster || isMasterAdminEmail(account.email)) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const normalizedPerms = normalizeAdminPermissions(editingPermsDraft, false);
+    const nextAccounts = adminPanelControl.accounts.map((acc) =>
+      acc.email === account.email
+        ? { ...acc, permissions: normalizedPerms, updatedAt: now }
+        : acc
+    );
+    await persistAdminPanelControl(
+      { ...adminPanelControl, accounts: nextAccounts },
+      `Permissions updated for ${account.email}.`
+    );
+    setEditingPermEmail(null);
+  };
+
+  const handleConfirmDeleteAdminAccount = async () => {
+    if (
+      !deleteAdminTarget ||
+      !isMasterAdmin ||
+      deleteAdminTarget.isMaster ||
+      isMasterAdminEmail(deleteAdminTarget.email)
+    ) {
+      setDeleteAdminTarget(null);
+      return;
+    }
+    const targetEmail = deleteAdminTarget.email;
+    const nextAccounts = adminPanelControl.accounts.filter(
+      (acc) => acc.email.trim().toLowerCase() !== targetEmail.trim().toLowerCase()
+    );
+    setDeleteAdminTarget(null);
+    await persistAdminPanelControl(
+      { ...adminPanelControl, accounts: nextAccounts },
+      `Removed ${targetEmail} from Admin Panel Control.`
+    );
+  };
+
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (readOnly) {
+      setError('Read-Only Access: Uploading logo is disabled for your account.');
+      return;
+    }
     setError('');
     setUploadingAsset('logo');
     setUploadProgress(1);
@@ -155,6 +341,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleResetLogo = async () => {
+    if (readOnly) {
+      setError('Read-Only Access: Resetting logo is disabled for your account.');
+      return;
+    }
     setError('');
     setUploadingAsset('logo');
     try {
@@ -173,6 +363,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (readOnly) {
+      setError('Read-Only Access: Uploading background is disabled for your account.');
+      return;
+    }
     setError('');
     setUploadingAsset('background');
     setUploadProgress(1);
@@ -200,6 +394,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleResetBackground = async () => {
+    if (readOnly) {
+      setError('Read-Only Access: Resetting background is disabled for your account.');
+      return;
+    }
     setError('');
     setUploadingAsset('background');
     try {
@@ -220,6 +418,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (readOnly) {
+      setError('Read-Only Access: Uploading QR code is disabled for your account.');
+      return;
+    }
     setError('');
     setUploadingAsset('qr');
     setUploadProgress(1);
@@ -252,6 +454,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSavePaymentSystem = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) {
+      setError('Read-Only Access: Updating Payment System is disabled for your account.');
+      return;
+    }
     setError('');
     setNotice('');
 
@@ -323,6 +529,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) {
+      setError('Read-Only Access: Saving settings is disabled for your account.');
+      return;
+    }
     setError('');
     setNotice('');
 
@@ -374,6 +584,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) {
+      setError('Read-Only Access: Updating Google Sheets Webhook is disabled for your account.');
+      return;
+    }
     setError('');
     setNotice('');
 
@@ -426,6 +640,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSelectRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (readOnly) {
+      e.target.value = '';
+      setError('Read-Only Access: Restoring backups is disabled for your account.');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       try {
@@ -481,6 +700,370 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {notice}
         </div>
       )}
+      {readOnly && (
+        <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-xs font-semibold text-[#B45309] flex items-center gap-2">
+          <Eye className="w-4 h-4 shrink-0" />
+          <span>
+            Read-Only Access: You can view settings, but editing, uploading, or restoring backups is disabled for your account.
+          </span>
+        </div>
+      )}
+
+      {/* Admin Panel Control (Master Admin Gmail Access & Granular Permissions) */}
+      <section className="rounded-2xl border border-[#D8B4FE] bg-white p-5 sm:p-6 space-y-5 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F4ECF8] pb-3.5">
+          <div>
+            <h2 className="font-display-serif text-lg font-bold text-[#1F122B] flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#7E22CE]" />
+              <span>Admin Panel Control</span>
+            </h2>
+            <p className="text-xs text-[#6B5B7B] mt-0.5">
+              Authorized Google Sign-In accounts, ON/OFF access toggles, and granular Admin permissions synced via Firestore.
+            </p>
+          </div>
+          {isMasterAdmin ? (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-1.5 text-xs font-bold text-[#6D28D9] shrink-0 self-start sm:self-center">
+              <Crown className="w-3.5 h-3.5 text-[#DB2777]" />
+              <span>Master Admin Active</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3 py-1.5 text-xs font-semibold text-[#6B5B7B] shrink-0 self-start sm:self-center">
+              <Lock className="w-3.5 h-3.5 text-[#7E22CE]" />
+              <span>Master Admin Required to Edit</span>
+            </span>
+          )}
+        </div>
+
+        {/* Add Mail Form — Strictly Master Admin Only */}
+        {isMasterAdmin ? (
+          <form
+            onSubmit={handleAddAdminMail}
+            className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-4 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+              <div className="flex-1 min-w-0">
+                <label htmlFor="admin-add-mail-input" className={labelClass}>
+                  Add Mail (Authorize New Admin Gmail)
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-[#8E7C9E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="admin-add-mail-input"
+                    type="email"
+                    required
+                    value={newAdminEmail}
+                    onChange={(e) => setNewAdminEmail(e.target.value)}
+                    placeholder="newadmin@gmail.com"
+                    className={`${inputClass} pl-10`}
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={savingAdminControl}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2.5 text-xs font-bold text-white hover:opacity-95 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{savingAdminControl ? 'Saving...' : 'Add Mail'}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#4A3B59]">
+                  Assign Permissions for New Gmail
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewAdminPerms({ ...DEFAULT_VIEW_ONLY_PERMISSIONS })
+                    }
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
+                      newAdminPerms.viewOnly
+                        ? 'border-[#DB2777] bg-[#FDF2F8] text-[#9D174D]'
+                        : 'border-[#E6D9EE] bg-white text-[#4A3B59]'
+                    }`}
+                  >
+                    Browse / View Only (ঘুরে দেখা)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewAdminPerms({ ...DEFAULT_FULL_ADMIN_PERMISSIONS })
+                    }
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
+                      !newAdminPerms.viewOnly
+                        ? 'border-[#7E22CE] bg-[#FAF5FF] text-[#6D28D9]'
+                        : 'border-[#E6D9EE] bg-white text-[#4A3B59]'
+                    }`}
+                  >
+                    Custom / Full Permissions
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 rounded-xl border border-[#F3D5E8] bg-white px-3 py-2 text-xs font-semibold text-[#1F122B] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newAdminPerms.viewOnly}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setNewAdminPerms(
+                      checked
+                        ? { ...DEFAULT_VIEW_ONLY_PERMISSIONS }
+                        : { ...DEFAULT_FULL_ADMIN_PERMISSIONS }
+                    );
+                  }}
+                  className="rounded border-[#D8B4FE] text-[#DB2777] focus:ring-[#9333EA]"
+                />
+                <span>
+                  Browse / View Only (ঘুরে দেখা) — Can open &amp; browse Admin Panel without edits, additions, or deletions
+                </span>
+              </label>
+
+              {!newAdminPerms.viewOnly && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                  {ADMIN_PERMISSION_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.key}
+                      className="flex items-center gap-2 rounded-xl border border-[#EFE2F5] bg-white px-3 py-2 text-xs font-medium text-[#4A3B59] cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(newAdminPerms[opt.key])}
+                        onChange={(e) =>
+                          setNewAdminPerms((prev) => ({
+                            ...prev,
+                            [opt.key]: e.target.checked,
+                          }))
+                        }
+                        className="rounded border-[#D8B4FE] text-[#7E22CE] focus:ring-[#9333EA]"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          </form>
+        ) : (
+          <div className="rounded-xl border border-[#EFE2F5] bg-[#FDFBFE] px-4 py-3 text-xs text-[#6B5B7B]">
+            Only the Master Admin (<strong className="text-[#1F122B]">Rahulhaldar.in@gmail.com</strong>) can add new Gmails, toggle ON/OFF access, change permissions, or delete Gmails.
+          </div>
+        )}
+
+        {/* Authorized Gmail Accounts List */}
+        <div className="space-y-3">
+          {adminPanelControl.accounts.map((account) => {
+            const master = Boolean(
+              account.isMaster || isMasterAdminEmail(account.email)
+            );
+            const isEditingPerms = editingPermEmail === account.email;
+            const activePermBadges = account.permissions.viewOnly
+              ? ['Browse / View Only (ঘুরে দেখা)']
+              : ADMIN_PERMISSION_OPTIONS.filter((opt) =>
+                  Boolean(account.permissions[opt.key])
+                ).map((opt) => opt.label);
+
+            return (
+              <div
+                key={account.email}
+                className={`rounded-2xl border p-4 space-y-3 ${
+                  master
+                    ? 'border-[#D8B4FE] bg-gradient-to-r from-[#FAF5FF] to-[#FFF5FA]'
+                    : 'border-[#EFE2F5] bg-white'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-[#1F122B] break-all">
+                        {account.email}
+                      </span>
+                      {master ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[#D8B4FE] bg-white px-2 py-0.5 text-[11px] font-bold text-[#6D28D9]">
+                            <Crown className="w-3 h-3 text-[#DB2777]" />
+                            <span>Master Admin</span>
+                          </span>
+                          <span className="inline-flex items-center rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[11px] font-bold text-[#15803D]">
+                            Always ON · Full Control
+                          </span>
+                        </>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                            account.enabled
+                              ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+                              : 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+                          }`}
+                        >
+                          {account.enabled ? 'ON · Enabled' : 'OFF · Disabled'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {master ? (
+                        <span className="rounded-md bg-[#FAF5FF] border border-[#E9D5FF] px-2 py-0.5 text-[10px] font-semibold text-[#6D28D9]">
+                          All Features &amp; Admin Panel Control (Cannot be disabled or deleted)
+                        </span>
+                      ) : activePermBadges.length > 0 ? (
+                        activePermBadges.map((label) => (
+                          <span
+                            key={label}
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                              account.permissions.viewOnly
+                                ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]'
+                                : 'border-[#EFE2F5] bg-[#FDF9FE] text-[#4A3B59]'
+                            }`}
+                          >
+                            {label}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="rounded-md border border-[#FECDD3] bg-[#FFF1F2] px-2 py-0.5 text-[10px] font-semibold text-[#BE123C]">
+                          No Action Permissions (Browse Only)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Non-master controls — Strictly Master Admin Only */}
+                  {!master && isMasterAdmin && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={account.enabled}
+                        aria-label={`Toggle access for ${account.email}`}
+                        disabled={savingAdminControl}
+                        onClick={() => void handleToggleAdminAccountStatus(account)}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                          account.enabled
+                            ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+                            : 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+                        }`}
+                      >
+                        <span
+                          className={`relative inline-flex h-4 w-8 items-center rounded-full transition-colors ${
+                            account.enabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                              account.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </span>
+                        <span>{account.enabled ? 'ON' : 'OFF'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingAdminControl}
+                        onClick={() => {
+                          if (isEditingPerms) {
+                            setEditingPermEmail(null);
+                          } else {
+                            setEditingPermEmail(account.email);
+                            setEditingPermsDraft({
+                              ...normalizeAdminPermissions(account.permissions, false),
+                            });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#E6D9EE] bg-white px-3 py-1.5 text-xs font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer disabled:opacity-60"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{isEditingPerms ? 'Close' : 'Permissions'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingAdminControl}
+                        onClick={() => setDeleteAdminTarget(account)}
+                        title={`Delete ${account.email}`}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3 py-1.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer disabled:opacity-60"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Inline Permissions Editor for Non-Master Account (Master Admin Only) */}
+                {!master && isMasterAdmin && isEditingPerms && (
+                  <div className="rounded-xl border border-[#E9D5FF] bg-[#FDF9FE] p-3.5 space-y-3">
+                    <label className="flex items-center gap-2.5 rounded-xl border border-[#F3D5E8] bg-white px-3 py-2 text-xs font-semibold text-[#1F122B] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingPermsDraft.viewOnly}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setEditingPermsDraft(
+                            checked
+                              ? { ...DEFAULT_VIEW_ONLY_PERMISSIONS }
+                              : { ...DEFAULT_FULL_ADMIN_PERMISSIONS }
+                          );
+                        }}
+                        className="rounded border-[#D8B4FE] text-[#DB2777] focus:ring-[#9333EA]"
+                      />
+                      <span>
+                        Browse / View Only (ঘুরে দেখা) — Only view &amp; browse, no edits/additions/deletions
+                      </span>
+                    </label>
+
+                    {!editingPermsDraft.viewOnly && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {ADMIN_PERMISSION_OPTIONS.map((opt) => (
+                          <label
+                            key={opt.key}
+                            className="flex items-center gap-2 rounded-xl border border-[#EFE2F5] bg-white px-3 py-2 text-xs font-medium text-[#4A3B59] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(editingPermsDraft[opt.key])}
+                              onChange={(e) =>
+                                setEditingPermsDraft((prev) => ({
+                                  ...prev,
+                                  [opt.key]: e.target.checked,
+                                }))
+                              }
+                              className="rounded border-[#D8B4FE] text-[#7E22CE] focus:ring-[#9333EA]"
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingPermEmail(null)}
+                        className="rounded-xl border border-[#E6D9EE] bg-white px-3 py-1.5 text-xs font-semibold text-[#4A3B59] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingAdminControl}
+                        onClick={() => void handleSaveEditedPermissions(account)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-3.5 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Save Permissions</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Dynamic Payment System Card (Customer Checkout & Seller Hub Highlights) */}
       <form
@@ -499,7 +1082,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <button
             type="submit"
-            disabled={savingPayment || uploadingAsset === 'qr'}
+            disabled={readOnly || savingPayment || uploadingAsset === 'qr'}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white hover:opacity-95 cursor-pointer disabled:opacity-60 shrink-0"
           >
             <Save className="w-3.5 h-3.5" />
@@ -639,17 +1222,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <input
                       type="file"
                       accept="image/*"
-                      disabled={uploadingAsset !== null}
+                      disabled={readOnly || uploadingAsset !== null}
                       onChange={handlePaymentQrUpload}
                       className="sr-only"
                     />
                   </label>
                   <button
                     type="button"
+                    disabled={readOnly}
                     onClick={() =>
                       setPaymentDraft((prev) => ({ ...prev, qrDataUrl: '' }))
                     }
-                    className="flex items-center gap-1 text-xs font-semibold text-[#BE123C] hover:underline cursor-pointer"
+                    className="flex items-center gap-1 text-xs font-semibold text-[#BE123C] hover:underline cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Remove QR</span>
@@ -670,7 +1254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <input
                   type="file"
                   accept="image/*"
-                  disabled={uploadingAsset !== null}
+                  disabled={readOnly || uploadingAsset !== null}
                   onChange={handlePaymentQrUpload}
                   className="sr-only"
                 />
@@ -685,10 +1269,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </span>
           <button
             type="button"
+            disabled={readOnly}
             onClick={() =>
               setPaymentDraft({ ...DEFAULT_ADMIN_PAYMENT_SETTINGS })
             }
-            className="font-semibold text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
+            className="font-semibold text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             Reset Payment Defaults
           </button>
@@ -728,14 +1313,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <input
                     type="file"
                     accept="image/*"
-                    disabled={uploadingAsset !== null}
+                    disabled={readOnly || uploadingAsset !== null}
                     onChange={handleLogoUpload}
                     className="sr-only"
                   />
                 </label>
                 <button
                   type="button"
-                  disabled={!draft.logoDataUrl || uploadingAsset !== null}
+                  disabled={readOnly || !draft.logoDataUrl || uploadingAsset !== null}
                   onClick={handleResetLogo}
                   className="inline-flex items-center gap-1 rounded-xl border border-[#FECDD3] bg-white px-3 py-1.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                 >
@@ -785,14 +1370,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <input
                     type="file"
                     accept="image/*"
-                    disabled={uploadingAsset !== null}
+                    disabled={readOnly || uploadingAsset !== null}
                     onChange={handleBackgroundUpload}
                     className="sr-only"
                   />
                 </label>
                 <button
                   type="button"
-                  disabled={!draft.backgroundImageDataUrl || uploadingAsset !== null}
+                  disabled={readOnly || !draft.backgroundImageDataUrl || uploadingAsset !== null}
                   onClick={handleResetBackground}
                   className="inline-flex items-center gap-1 rounded-xl border border-[#FECDD3] bg-white px-3 py-1.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                 >
@@ -913,22 +1498,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex items-center justify-between pt-2 border-t border-[#F4ECF8]">
           <button
             type="button"
+            disabled={readOnly}
             onClick={() =>
               setDraft((prev) => ({
                 ...DEFAULT_SETTINGS,
                 viewPanel: prev.viewPanel,
                 highlightConfig: prev.highlightConfig,
                 bangladeshConfig: prev.bangladeshConfig,
+                sellerHubEnabled: prev.sellerHubEnabled,
+                adminPanelControl: prev.adminPanelControl,
                 googleSheetsWebhookUrl: prev.googleSheetsWebhookUrl,
               }))
             }
-            className="text-xs font-semibold text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
+            className="text-xs font-semibold text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer disabled:opacity-50"
           >
             Reset Defaults
           </button>
           <button
             type="submit"
-            disabled={saving}
+            disabled={readOnly || saving}
             className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-5 py-2.5 text-xs font-semibold text-white hover:opacity-95 cursor-pointer disabled:opacity-60"
           >
             <Save className="w-4 h-4" />
@@ -968,7 +1556,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <button
             type="submit"
-            disabled={savingWebhook}
+            disabled={readOnly || savingWebhook}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-95 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <Save className="w-3.5 h-3.5" />
@@ -996,12 +1584,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>Download Full Backup (.json)</span>
           </button>
 
-          <label className="inline-flex items-center gap-2 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-4 py-2.5 text-xs font-semibold text-[#1F122B] hover:border-[#DB2777] cursor-pointer">
+          <label
+            className={`inline-flex items-center gap-2 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-4 py-2.5 text-xs font-semibold text-[#1F122B] ${
+              readOnly
+                ? 'opacity-50 cursor-not-allowed'
+                : 'hover:border-[#DB2777] cursor-pointer'
+            }`}
+          >
             <Upload className="w-4 h-4 text-[#DB2777]" />
             <span>Restore from Backup (.json)</span>
             <input
               type="file"
               accept="application/json,.json"
+              disabled={readOnly}
               onChange={handleSelectRestoreFile}
               className="sr-only"
             />
@@ -1029,6 +1624,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteAdminTarget)}
+        title="Delete Authorized Gmail"
+        message={`Remove ${deleteAdminTarget?.email || ''} from GG Admin Panel? They will immediately lose Admin sign-in access.`}
+        confirmLabel="Delete Gmail"
+        destructive
+        onConfirm={handleConfirmDeleteAdminAccount}
+        onCancel={() => setDeleteAdminTarget(null)}
+      />
 
       <ConfirmModal
         open={Boolean(pendingRestore)}

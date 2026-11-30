@@ -47,6 +47,7 @@ interface SmartOffersMailViewProps {
   invoices: Invoice[];
   products: Product[];
   businessName: string;
+  readOnly?: boolean;
   directTarget?: DirectMailTarget | null;
   onClearDirectTarget?: () => void;
   onBack: () => void;
@@ -139,6 +140,7 @@ export const SmartOffersMailView: React.FC<SmartOffersMailViewProps> = ({
   invoices,
   products,
   businessName,
+  readOnly = false,
   directTarget = null,
   onClearDirectTarget,
   onBack,
@@ -736,6 +738,11 @@ export const SmartOffersMailView: React.FC<SmartOffersMailViewProps> = ({
       : selectedCategory === 'ALL'
       ? 'All Categories'
       : selectedCategory;
+
+    if (readOnly) {
+      setError('View-Only Mode: Sending mail is disabled for this account.');
+      return;
+    }
 
     setSending(true);
     try {
@@ -1460,6 +1467,7 @@ export const SmartOffersMailView: React.FC<SmartOffersMailViewProps> = ({
                 <button
                   type="submit"
                   disabled={
+                    readOnly ||
                     sending ||
                     (recipients.length === 0 &&
                       !extraEmail.trim() &&
@@ -1492,7 +1500,9 @@ export const SmartOffersMailView: React.FC<SmartOffersMailViewProps> = ({
                       ? 'Send Mail (Entered Recipient)'
                       : fallbackTopCustomer && !directTarget
                       ? `Send Mail (Auto: ${fallbackTopCustomer.name})`
-                      : 'Send Mail'}
+                      : readOnly
+                        ? 'View-Only Mode (Send Disabled)'
+                        : 'Send Mail'}
                   </span>
                 </button>
               </form>

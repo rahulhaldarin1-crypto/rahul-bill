@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import { auth, signInWithGoogleWithFallback, signOut } from '../firebase';
 import { BusinessSettings } from '../types/business';
-import { isAuthorizedAdminEmail } from '../utils/calculations';
+import { api } from '../utils/api';
+import { resolveAdminAccountAccess } from '../utils/calculations';
 import { AppBackground } from './AppBackground';
 import { ADMIN_CREST_PATH, BrandLogo } from './BrandLogo';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
@@ -39,9 +40,19 @@ export const AdminLockView: React.FC<AdminLockViewProps> = ({
         return;
       }
 
-      if (!isAuthorizedAdminEmail(result.user.email)) {
+      const latestSettings = await api.fetchPublicSettingsOnly().catch(() => settings);
+      const access = resolveAdminAccountAccess(
+        result.user.email,
+        latestSettings.adminPanelControl
+      );
+
+      if (!access.allowed) {
         await signOut(auth).catch(() => undefined);
-        setError('Access Denied: Unauthorized Admin Account');
+        setError(
+          access.reason === 'disabled'
+            ? 'Access Disabled: Your Gmail access is currently disabled by the Master Admin.'
+            : 'Access Not Permitted: This Gmail is not in the authorized Admin list.'
+        );
         return;
       }
 

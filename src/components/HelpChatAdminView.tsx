@@ -6,6 +6,7 @@ import { SupportChatInbox } from './SupportChatInbox';
 interface HelpChatAdminViewProps {
   supportChats: SupportChatThread[];
   clients: Client[];
+  readOnly?: boolean;
   onBack: () => void;
   onOpenCustomerProfile: (clientId: string) => void;
 }
@@ -13,6 +14,7 @@ interface HelpChatAdminViewProps {
 export const HelpChatAdminView: React.FC<HelpChatAdminViewProps> = ({
   supportChats,
   clients,
+  readOnly = false,
   onBack,
   onOpenCustomerProfile,
 }) => {
@@ -57,6 +59,7 @@ export const HelpChatAdminView: React.FC<HelpChatAdminViewProps> = ({
       <SupportChatInbox
         supportChats={supportChats}
         clients={clients}
+        readOnly={readOnly}
         onOpenCustomerProfile={onOpenCustomerProfile}
       />
     </div>

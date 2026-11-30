@@ -27,6 +27,7 @@ interface ClientListViewProps {
   clients: Client[];
   invoices: Invoice[];
   supportChats?: SupportChatThread[];
+  readOnlySupport?: boolean;
   currencySymbol: string;
   selectedClientId: string | null;
   onSelectClient: (id: string | null) => void;
@@ -44,6 +45,7 @@ export const ClientListView: React.FC<ClientListViewProps> = ({
   clients,
   invoices,
   supportChats = [],
+  readOnlySupport = false,
   currencySymbol,
   selectedClientId,
   onSelectClient,
@@ -561,6 +563,7 @@ export const ClientListView: React.FC<ClientListViewProps> = ({
         <SupportChatInbox
           supportChats={supportChats}
           clients={clients}
+          readOnly={readOnlySupport}
           onOpenCustomerProfile={(clientId) => {
             setActiveTab('customers');
             onSelectClient(clientId);

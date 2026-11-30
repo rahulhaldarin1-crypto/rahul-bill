@@ -1,6 +1,9 @@
 import html2canvas from 'html2canvas-pro';
 import { jsPDF } from 'jspdf';
 import {
+  AdminAccessAccount,
+  AdminAccountPermissions,
+  AdminPanelControlConfig,
   AdminPaymentSettings,
   BangladeshConfig,
   BusinessSettings,
@@ -21,17 +24,215 @@ export const HIGHLIGHT_UPI_ID = DEFAULT_ADMIN_UPI_ID;
 export const WHATSAPP_SUPPORT_PHONE = '919332578394';
 export const COD_DELIVERY_CHARGE_PER_ITEM = 50;
 
+export const MASTER_ADMIN_EMAIL = 'rahulhaldar.in@gmail.com';
+
 export const ALLOWED_ADMIN_EMAILS = [
-  'rahulhaldar.in1@gmail.com',
   'rahulhaldar.in@gmail.com',
+  'rahulhaldar.in1@gmail.com',
   'mohontopuja27@gmail.com',
   'ejaddarsudip402@gmail.com',
 ] as const;
 
-export function isAuthorizedAdminEmail(email?: string | null): boolean {
+export const DEFAULT_FULL_ADMIN_PERMISSIONS: AdminAccountPermissions = {
+  viewOnly: false,
+  manageOrders: true,
+  manageClientsAndBilling: true,
+  manageProducts: true,
+  manageSellerHub: true,
+  manageSupportAndMail: true,
+  manageStoreControls: true,
+  allowDelete: true,
+};
+
+export const DEFAULT_VIEW_ONLY_PERMISSIONS: AdminAccountPermissions = {
+  viewOnly: true,
+  manageOrders: false,
+  manageClientsAndBilling: false,
+  manageProducts: false,
+  manageSellerHub: false,
+  manageSupportAndMail: false,
+  manageStoreControls: false,
+  allowDelete: false,
+};
+
+export function isMasterAdminEmail(email?: string | null): boolean {
   const normalized = String(email || '').trim().toLowerCase();
-  if (!normalized) return false;
-  return (ALLOWED_ADMIN_EMAILS as readonly string[]).includes(normalized);
+  return normalized === MASTER_ADMIN_EMAIL;
+}
+
+export function normalizeAdminPermissions(
+  raw?: Partial<AdminAccountPermissions> | null,
+  isMaster = false
+): AdminAccountPermissions {
+  if (isMaster) {
+    return { ...DEFAULT_FULL_ADMIN_PERMISSIONS };
+  }
+  const viewOnly = Boolean(raw?.viewOnly);
+  if (viewOnly) {
+    return { ...DEFAULT_VIEW_ONLY_PERMISSIONS };
+  }
+  return {
+    viewOnly: false,
+    manageOrders: raw?.manageOrders !== false,
+    manageClientsAndBilling: raw?.manageClientsAndBilling !== false,
+    manageProducts: raw?.manageProducts !== false,
+    manageSellerHub: raw?.manageSellerHub !== false,
+    manageSupportAndMail: raw?.manageSupportAndMail !== false,
+    manageStoreControls: raw?.manageStoreControls !== false,
+    allowDelete: raw?.allowDelete !== false,
+  };
+}
+
+export const DEFAULT_ADMIN_PANEL_ACCOUNTS: AdminAccessAccount[] =
+  ALLOWED_ADMIN_EMAILS.map((email) => {
+    const master = isMasterAdminEmail(email);
+    return {
+      id: `adm-${email.replace(/[^a-z0-9]/g, '-')}`,
+      email,
+      enabled: true,
+      isMaster: master,
+      permissions: { ...DEFAULT_FULL_ADMIN_PERMISSIONS },
+    };
+  });
+
+export function normalizeAdminPanelControl(
+  raw?: Partial<AdminPanelControlConfig> | null
+): AdminPanelControlConfig {
+  const hasExplicitList = Boolean(raw && Array.isArray(raw.accounts));
+  const sourceList = hasExplicitList
+    ? raw!.accounts!
+    : DEFAULT_ADMIN_PANEL_ACCOUNTS;
+
+  const byEmail = new Map<string, AdminAccessAccount>();
+  for (const item of sourceList) {
+    if (!item || typeof item !== 'object') continue;
+    const email = String(item.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) continue;
+    const master = isMasterAdminEmail(email);
+    if (byEmail.has(email) && !master) continue;
+    byEmail.set(email, {
+      id:
+        String(item.id || '').trim() ||
+        `adm-${email.replace(/[^a-z0-9]/g, '-')}`,
+      email,
+      enabled: master ? true : item.enabled !== false,
+      isMaster: master,
+      permissions: normalizeAdminPermissions(item.permissions, master),
+      addedAt: item.addedAt,
+      updatedAt: item.updatedAt,
+    });
+  }
+
+  // Always guarantee Master Admin exists, enabled, and unrestricted
+  byEmail.set(MASTER_ADMIN_EMAIL, {
+    id:
+      byEmail.get(MASTER_ADMIN_EMAIL)?.id ||
+      `adm-${MASTER_ADMIN_EMAIL.replace(/[^a-z0-9]/g, '-')}`,
+    email: MASTER_ADMIN_EMAIL,
+    enabled: true,
+    isMaster: true,
+    permissions: { ...DEFAULT_FULL_ADMIN_PERMISSIONS },
+    addedAt: byEmail.get(MASTER_ADMIN_EMAIL)?.addedAt,
+    updatedAt: byEmail.get(MASTER_ADMIN_EMAIL)?.updatedAt,
+  });
+
+  const ordered: AdminAccessAccount[] = [];
+  const masterAcc = byEmail.get(MASTER_ADMIN_EMAIL)!;
+  ordered.push(masterAcc);
+  for (const [email, acc] of byEmail.entries()) {
+    if (email !== MASTER_ADMIN_EMAIL) {
+      ordered.push(acc);
+    }
+  }
+
+  return {
+    accounts: ordered,
+    updatedAt: String(raw?.updatedAt || ''),
+    updatedBy: String(raw?.updatedBy || ''),
+  };
+}
+
+export interface ResolvedAdminAccess {
+  allowed: boolean;
+  reason: 'ok' | 'not_authorized' | 'disabled';
+  email: string;
+  isMaster: boolean;
+  account: AdminAccessAccount | null;
+  permissions: AdminAccountPermissions;
+}
+
+export function resolveAdminAccountAccess(
+  email?: string | null,
+  control?: Partial<AdminPanelControlConfig> | null
+): ResolvedAdminAccess {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const normalizedControl = normalizeAdminPanelControl(control);
+
+  if (!normalizedEmail) {
+    return {
+      allowed: false,
+      reason: 'not_authorized',
+      email: '',
+      isMaster: false,
+      account: null,
+      permissions: { ...DEFAULT_VIEW_ONLY_PERMISSIONS },
+    };
+  }
+
+  if (isMasterAdminEmail(normalizedEmail)) {
+    const masterAcc =
+      normalizedControl.accounts.find((a) => a.isMaster) ||
+      DEFAULT_ADMIN_PANEL_ACCOUNTS[0];
+    return {
+      allowed: true,
+      reason: 'ok',
+      email: normalizedEmail,
+      isMaster: true,
+      account: masterAcc,
+      permissions: { ...DEFAULT_FULL_ADMIN_PERMISSIONS },
+    };
+  }
+
+  const matched = normalizedControl.accounts.find(
+    (a) => a.email.trim().toLowerCase() === normalizedEmail
+  );
+  if (!matched) {
+    return {
+      allowed: false,
+      reason: 'not_authorized',
+      email: normalizedEmail,
+      isMaster: false,
+      account: null,
+      permissions: { ...DEFAULT_VIEW_ONLY_PERMISSIONS },
+    };
+  }
+
+  if (!matched.enabled) {
+    return {
+      allowed: false,
+      reason: 'disabled',
+      email: normalizedEmail,
+      isMaster: false,
+      account: matched,
+      permissions: { ...DEFAULT_VIEW_ONLY_PERMISSIONS },
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: 'ok',
+    email: normalizedEmail,
+    isMaster: false,
+    account: matched,
+    permissions: normalizeAdminPermissions(matched.permissions, false),
+  };
+}
+
+export function isAuthorizedAdminEmail(
+  email?: string | null,
+  control?: Partial<AdminPanelControlConfig> | null
+): boolean {
+  return resolveAdminAccountAccess(email, control).allowed;
 }
 
 export function computeCategoryScore(
@@ -1118,6 +1319,7 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   highlightConfig: DEFAULT_HIGHLIGHT_CONFIG,
   bangladeshConfig: DEFAULT_BANGLADESH_CONFIG,
   sellerHubEnabled: true,
+  adminPanelControl: normalizeAdminPanelControl(),
   googleSheetsWebhookUrl: '',
 };
 
@@ -1331,6 +1533,7 @@ export function mergeBusinessSettings(
       updatedAt: String(raw?.bangladeshConfig?.updatedAt || ''),
     },
     sellerHubEnabled: raw?.sellerHubEnabled !== false,
+    adminPanelControl: normalizeAdminPanelControl(raw?.adminPanelControl),
     googleSheetsWebhookUrl: String(raw?.googleSheetsWebhookUrl || '').trim(),
   };
 }

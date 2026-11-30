@@ -1,4 +1,5 @@
 import {
+  AdminPanelControlConfig,
   AdminPaymentSettings,
   BoostRequest,
   BoostRequestStatus,
@@ -84,6 +85,13 @@ export const api = {
 
   updateSellerHubEnabled(enabled: boolean) {
     return firestoreService.updateSellerHubEnabled(enabled);
+  },
+
+  updateAdminPanelControl(
+    control: AdminPanelControlConfig,
+    actorEmail?: string | null
+  ) {
+    return firestoreService.updateAdminPanelControl(control, actorEmail);
   },
 
   createClient(payload: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>) {
