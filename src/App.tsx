@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FilePlus2,
   Home,
   LifeBuoy,
   LogOut,
@@ -1448,7 +1447,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Offers Mail, Help Chat, New Bill & Logout */}
+          {/* Zone 3: GG Mail, Help Chat & Logout */}
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto shrink-0">
             <PWAInstallButton variant="header-chip" />
             <button
@@ -1464,8 +1463,7 @@ export default function App() {
               }`}
             >
               <Mail className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
-              <span className="hidden sm:inline">Smart Offers Mail</span>
-              <span className="sm:hidden">Offers Mail</span>
+              <span>GG Mail</span>
             </button>
 
             <button
@@ -1484,15 +1482,6 @@ export default function App() {
                   {unreadHelpChatCount}
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('client-bill')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-white hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
-              <span>New Bill</span>
             </button>
 
             <button
