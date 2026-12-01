@@ -188,6 +188,9 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
   const [copiedProductNumberKey, setCopiedProductNumberKey] = useState<string | null>(
     null
   );
+  const [copiedParcelTrackingKey, setCopiedParcelTrackingKey] = useState<string | null>(
+    null
+  );
   const [placingOrder, setPlacingOrder] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [orderNotice, setOrderNotice] = useState('');
@@ -679,6 +682,42 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
       setCopiedProductNumberKey(key);
       setTimeout(() => {
         setCopiedProductNumberKey((curr) => (curr === key ? null : curr));
+      }, 2000);
+    }
+  };
+
+  const handleCopyParcelTracking = async (orderId: string, value: string) => {
+    const text = String(value || '').trim();
+    if (!text) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.className = 'fixed -top-96 left-0 opacity-0 pointer-events-none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setCopiedParcelTrackingKey(orderId);
+      setTimeout(() => {
+        setCopiedParcelTrackingKey((curr) => (curr === orderId ? null : curr));
       }, 2000);
     }
   };
@@ -2594,7 +2633,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                       )}
 
                       {(ord.courierPartner || ord.trackingId || ord.dispatchNote) && (
-                        <div className="rounded-xl border border-[#DDD6FE] bg-white p-2.5 text-[11px] space-y-1">
+                        <div className="rounded-xl border border-[#DDD6FE] bg-white p-2.5 text-[11px] space-y-2">
                           <div className="font-bold text-[#6D28D9] uppercase tracking-wider text-[10px]">
                             Shipment &amp; Tracking
                           </div>
@@ -2604,8 +2643,38 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                             </div>
                           )}
                           {ord.trackingId && (
-                            <div className="text-[#4A3B59] font-mono-num">
-                              Tracking ID: <strong className="text-[#6D28D9]">{ord.trackingId}</strong>
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E9D5FF] bg-[#FAF5FF] px-2.5 py-2">
+                              <div className="min-w-0">
+                                <div className="text-[10px] font-bold uppercase tracking-wider text-[#6B5B7B]">
+                                  Parcel Tracking Code
+                                </div>
+                                <div className="font-mono-num text-xs font-bold text-[#6D28D9] break-all">
+                                  {ord.trackingId}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyParcelTracking(
+                                    ord.id,
+                                    ord.trackingId || ''
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#D8B4FE] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:bg-[#F3E8FF] hover:border-[#9333EA] shrink-0 cursor-pointer"
+                                title="Copy Parcel Tracking Code"
+                              >
+                                {copiedParcelTrackingKey === ord.id ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                                    <span className="text-[#15803D]">Copied!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
                             </div>
                           )}
                           {ord.dispatchNote && (

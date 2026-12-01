@@ -4093,6 +4093,17 @@ export const firestoreService = {
           }
         );
 
+        const trackingCandidates = Array.from(
+          new Set([rawOrderId, rawOrderId.toUpperCase()])
+        );
+        for (const tCand of trackingCandidates) {
+          queries.push(
+            getDocs(
+              query(collection(db, ORDERS_COL), where('trackingId', '==', tCand))
+            ).then((snap) => addMatches(snap.docs.map((d) => d.data() as CustomerOrder)))
+          );
+        }
+
         if (/^[a-zA-Z0-9_-]{4,128}$/.test(rawOrderId)) {
           queries.push(
             getDoc(doc(db, ORDERS_COL, rawOrderId)).then((snap) => {

@@ -98,6 +98,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     trackingUpdatedDate: todayDDMMYYYY(),
   });
   const [savingTrackingId, setSavingTrackingId] = useState<string | null>(null);
+  const [inlineTrackingDrafts, setInlineTrackingDrafts] = useState<
+    Record<string, string>
+  >({});
+  const [savingInlineTrackingId, setSavingInlineTrackingId] = useState<string | null>(
+    null
+  );
+  const [savedInlineTrackingId, setSavedInlineTrackingId] = useState<string | null>(
+    null
+  );
   const [deleteTarget, setDeleteTarget] = useState<CustomerOrder | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [copiedFieldKey, setCopiedFieldKey] = useState<string | null>(null);
@@ -206,6 +215,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         dispatchNote: trackingDraft.dispatchNote,
         trackingUpdatedDate: trackingDraft.trackingUpdatedDate,
       });
+      setInlineTrackingDrafts((prev) => {
+        if (!(orderId in prev)) return prev;
+        const next = { ...prev };
+        delete next[orderId];
+        return next;
+      });
       setEditingTrackingOrderId(null);
     } catch (err) {
       setError(
@@ -215,6 +230,51 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       );
     } finally {
       setSavingTrackingId(null);
+    }
+  };
+
+  const handleSaveInlineTracking = async (
+    order: CustomerOrder,
+    e?: React.FormEvent
+  ) => {
+    if (e) e.preventDefault();
+    if (!onUpdateOrderTracking) return;
+    setError('');
+    setSavingInlineTrackingId(order.id);
+    const nextTrackingId = (
+      inlineTrackingDrafts[order.id] ??
+      order.trackingId ??
+      ''
+    ).trim();
+    try {
+      await onUpdateOrderTracking(order.id, {
+        trackingStatus: resolveOrderTrackingStatus(order),
+        trackingId: nextTrackingId,
+        courierPartner: order.courierPartner || '',
+        dispatchNote: order.dispatchNote || '',
+        trackingUpdatedDate: todayDDMMYYYY(),
+      });
+      setInlineTrackingDrafts((prev) => {
+        if (!(order.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
+      if (editingTrackingOrderId === order.id) {
+        setTrackingDraft((prev) => ({ ...prev, trackingId: nextTrackingId }));
+      }
+      setSavedInlineTrackingId(order.id);
+      window.setTimeout(() => {
+        setSavedInlineTrackingId((prev) => (prev === order.id ? null : prev));
+      }, 2000);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save order / tracking number.'
+      );
+    } finally {
+      setSavingInlineTrackingId(null);
     }
   };
 
@@ -904,6 +964,55 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       </button>
                     )}
                   </div>
+
+                  {onUpdateOrderTracking && (
+                    <form
+                      onSubmit={(e) => void handleSaveInlineTracking(order, e)}
+                      className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-[#E9D5FF] bg-white p-2.5"
+                    >
+                      <label
+                        htmlFor={`inline-tracking-${order.id}`}
+                        className="text-[11px] font-bold text-[#6D28D9] whitespace-nowrap shrink-0"
+                      >
+                        Order / Tracking Code:
+                      </label>
+                      <input
+                        id={`inline-tracking-${order.id}`}
+                        type="text"
+                        value={
+                          inlineTrackingDrafts[order.id] ?? order.trackingId ?? ''
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setInlineTrackingDrafts((prev) => ({
+                            ...prev,
+                            [order.id]: val,
+                          }));
+                        }}
+                        placeholder="Enter order or parcel tracking number (e.g. AWB123456789)"
+                        className="flex-1 min-w-0 rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-xs font-mono-num text-[#1F122B] placeholder:text-[#9D8EB0] focus:border-[#9333EA] focus:bg-white focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingInlineTrackingId === order.id}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-3.5 py-1.5 text-xs font-bold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                      >
+                        {savingInlineTrackingId === order.id ? (
+                          <span>Saving...</span>
+                        ) : savedInlineTrackingId === order.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Saved!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Save className="w-3.5 h-3.5" />
+                            <span>Save</span>
+                          </>
+                        )}
+                      </button>
+                    </form>
+                  )}
 
                   {order.dispatchNote && !isEditingTracking && (
                     <div className="text-[11px] text-[#4A3B59] bg-white rounded-lg border border-[#F4ECF8] px-2.5 py-1.5">

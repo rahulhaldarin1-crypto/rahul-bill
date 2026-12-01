@@ -130,14 +130,38 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
   };
 
   const handleCopyTracking = async (id: string, value: string) => {
+    const clean = String(value || '').trim();
+    if (!clean) return;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(value);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(clean);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = clean;
+        textarea.setAttribute('readonly', '');
+        textarea.className = 'fixed -top-96 left-0 opacity-0 pointer-events-none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
       setCopiedTrackingId(id);
       window.setTimeout(() => {
         setCopiedTrackingId((prev) => (prev === id ? null : prev));
       }, 1800);
-    } catch {
-      // ignore clipboard failures
     }
   };
 
@@ -491,7 +515,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                         )}
                         {order.trackingId && (
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[#5B4B6B]">Tracking ID</span>
+                            <span className="text-[#5B4B6B]">Parcel Tracking Code</span>
                             <div className="flex items-center gap-1.5">
                               <span className="font-mono-num font-bold text-[#6D28D9]">
                                 {order.trackingId}
@@ -509,7 +533,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                                 {copiedTrackingId === order.id ? (
                                   <>
                                     <Check className="w-3 h-3 text-[#15803D]" />
-                                    <span className="text-[#15803D]">Copied</span>
+                                    <span className="text-[#15803D]">Copied!</span>
                                   </>
                                 ) : (
                                   <>
