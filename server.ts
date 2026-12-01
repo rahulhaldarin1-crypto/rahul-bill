@@ -1637,14 +1637,23 @@ async function startServer(): Promise<void> {
     html: string,
     req: Request
   ): Promise<string> => {
-    const queryProd = typeof req.query.product === 'string' ? req.query.product.trim() : '';
-    const pathMatch = req.path.match(/^\/product\/([^/?#]+)/i);
-    const pathSlug = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
-    const productKey = queryProd || pathSlug;
-    if (!productKey) return html;
-
     const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
     const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+    const reqHostLower = String(host || '').toLowerCase();
+    const runtimeAppMode = (
+      process.env.APP_MODE ||
+      process.env.VITE_APP_MODE ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const isAdminReq =
+      runtimeAppMode === 'admin' ||
+      reqHostLower.startsWith('admin.') ||
+      String(req.query.mode || '').trim().toLowerCase() === 'admin' ||
+      /^\/admin(?:\/|$)/i.test(req.path);
+    if (isAdminReq) return html;
+
     const isLocalHost = !host || /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
     const protoHeader = req.headers['x-forwarded-proto'];
     const rawProto = Array.isArray(protoHeader)
@@ -1652,10 +1661,153 @@ async function startServer(): Promise<void> {
       : protoHeader || req.protocol || (isLocalHost ? 'http' : 'https');
     const proto = !isLocalHost ? 'https' : rawProto;
     const origin = host ? `${proto}://${host}` : 'https://glamourgalleria.top';
-
     const httpsOrigin = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
       ? origin
       : origin.replace(/^http:\/\//i, 'https://');
+
+    const slugifyName = (val: string) =>
+      String(val || '')
+        .toLowerCase()
+        .replace(/['’`]/g, '')
+        .replace(/&/g, ' ')
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+
+    const clampDesc = (text: string, maxLen = 160): string => {
+      const clean = String(text || '').replace(/\s+/g, ' ').trim();
+      if (clean.length <= maxLen) return clean;
+      const sliced = clean.slice(0, maxLen - 3).trim();
+      const lastSpace = sliced.lastIndexOf(' ');
+      const cutoff = lastSpace > maxLen * 0.65 ? sliced.slice(0, lastSpace) : sliced;
+      return `${cutoff.replace(/[,.;:\-–—]+$/, '').trim()}...`;
+    };
+
+    const WOMEN_CAT_SET = new Set([
+      "Women's Clothing", 'Saree', 'Cosmetics', 'Top', 'Kurti', 'Winter Collection',
+      "Women's Jewellery", 'Cosmetics & Beauty Products', 'Perfumes & Fragrances',
+      "Women's Innerwear", 'Fashion Accessories', 'Bottom Wear', 'Nightwear & Loungewear',
+      'Activewear & Sportswear', 'Maternity & Nursing', 'Bridal & Ethnic Wear',
+      'Skincare', 'Hair Care & Styling', 'Personal Care & Hygiene', 'Bags & Wallets',
+    ]);
+    const MEN_CAT_SET = new Set([
+      'Winter Collection',
+      'Jacket',
+      'Sweater',
+      'Trouser',
+      'Half Pant',
+      'Full Pant',
+      'Shirts',
+      'T-Shirts',
+      'Jeans',
+      "Men's Ethnic / Kurta",
+      'Watches & Accessories',
+      "Men's Perfumes & Grooming",
+      'Footwear',
+    ]);
+    const UNISEX_CAT_SET = new Set([
+      'Perfumes & Fragrances',
+      'Sunglasses & Eyewear',
+      'Bags & Backpacks',
+      'Caps & Hats',
+      'Watches & Accessories',
+      'Footwear',
+      'Winter Collection',
+      'Activewear & Sportswear',
+      'Skincare',
+    ]);
+    const KNOWN_CATEGORIES = [
+      "Women's Clothing", 'Saree', 'Cosmetics', 'Top', 'Kurti', 'Winter Collection',
+      "Women's Jewellery", 'Cosmetics & Beauty Products', 'Perfumes & Fragrances',
+      "Women's Innerwear", 'Fashion Accessories', 'Bottom Wear', 'Nightwear & Loungewear',
+      'Activewear & Sportswear', 'Maternity & Nursing', 'Bridal & Ethnic Wear',
+      'Skincare', 'Hair Care & Styling', 'Personal Care & Hygiene', 'Bags & Wallets',
+      'Jacket', 'Sweater', 'Trouser', 'Half Pant', 'Full Pant', 'Shirts',
+      'T-Shirts', 'Jeans', "Men's Ethnic / Kurta", 'Watches & Accessories',
+      "Men's Perfumes & Grooming", 'Footwear', 'Sunglasses & Eyewear',
+      'Bags & Backpacks', 'Caps & Hats',
+    ];
+
+    const resolveGenderSlug = (audience?: string, category?: string): 'women' | 'men' | 'unisex' => {
+      const clean = String(audience || '').trim().toLowerCase();
+      if (clean === 'men') return 'men';
+      if (clean === 'both / unisex' || clean === 'unisex') return 'unisex';
+      if (clean === 'women') return 'women';
+      const cat = String(category || '').trim();
+      if (WOMEN_CAT_SET.has(cat)) return 'women';
+      if (MEN_CAT_SET.has(cat)) return 'men';
+      if (UNISEX_CAT_SET.has(cat)) return 'unisex';
+      return 'women';
+    };
+
+    const formatCategoryContext = (category?: string, gender?: string): string => {
+      const cleanCat = String(category || '').trim();
+      const g = String(gender || '').trim().toLowerCase();
+      if (!cleanCat) {
+        if (g === 'women') return "Women's Fashion";
+        if (g === 'men') return "Men's Fashion";
+        if (g === 'unisex' || g === 'both / unisex') return 'Unisex Lifestyle & Gifts';
+        return 'Fashion & Lifestyle';
+      }
+      const lower = cleanCat.toLowerCase();
+      if (g === 'women') {
+        return lower.includes('women') || lower.includes('bridal') || lower.includes('maternity')
+          ? cleanCat
+          : `Women's ${cleanCat}`;
+      }
+      if (g === 'men') return lower.includes('men') ? cleanCat : `Men's ${cleanCat}`;
+      if (g === 'unisex' || g === 'both / unisex') {
+        return lower.includes('unisex') ? cleanCat : `Unisex ${cleanCat}`;
+      }
+      return cleanCat;
+    };
+
+    const matchCategoryName = (rawSlugOrName: string): string => {
+      const clean = String(rawSlugOrName || '').trim();
+      if (!clean || clean.toUpperCase() === 'ALL') return 'ALL';
+      const targetSlug = slugifyName(clean);
+      for (const cat of KNOWN_CATEGORIES) {
+        if (cat.toLowerCase() === clean.toLowerCase() || slugifyName(cat) === targetSlug) {
+          return cat;
+        }
+      }
+      return clean.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) || 'ALL';
+    };
+
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    const safeDecode = (v: string) => {
+      try {
+        return decodeURIComponent(v);
+      } catch {
+        return v;
+      }
+    };
+
+    const queryProd = typeof req.query.product === 'string' ? req.query.product.trim() : '';
+    const productPathMatch = req.path.match(/^\/product\/(.+?)\/?$/i);
+    const productSegments = productPathMatch
+      ? productPathMatch[1].split('/').map((s) => safeDecode(s).trim()).filter(Boolean)
+      : [];
+    const pathSlug = productSegments.length > 0 ? productSegments[productSegments.length - 1] : '';
+    const productKey = queryProd || pathSlug;
+
+    const stripTags = (rawHtml: string) =>
+      rawHtml
+        .replace(/<title[^>]*>[\s\S]*?<\/title>\s*/gi, '')
+        .replace(/<meta[^>]+name=["']description["'][^>]*>\s*/gi, '')
+        .replace(/<meta[^>]+name=["']robots["'][^>]*>\s*/gi, '')
+        .replace(/<link[^>]+rel=["']canonical["'][^>]*>\s*/gi, '')
+        .replace(/<meta[^>]+property=["']og:[^"']+["'][^>]*>\s*/gi, '')
+        .replace(/<meta[^>]+property=["']product:[^"']+["'][^>]*>\s*/gi, '')
+        .replace(/<meta[^>]+name=["']twitter:[^"']+["'][^>]*>\s*/gi, '')
+        .replace(/<script[^>]+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi, '');
+
     const videoRegex = /\.(mp4|webm|mov|m4v|ogg|ogv|avi|mkv)(\?.*)?$/i;
     const formatSocialCloudinaryUrl = (rawUrl: string): string => {
       let url = rawUrl.trim();
@@ -1695,6 +1847,143 @@ async function startServer(): Promise<void> {
       }
       return `${prefix}${socialTransform}/${rest}`;
     };
+
+    const workspace = getActiveWorkspace();
+    const storeLogoFallback =
+      formatSocialCloudinaryUrl(String(workspace.settings?.logoDataUrl || '')) ||
+      `${httpsOrigin}/pwa-512x512.png`;
+
+    if (!productKey) {
+      // Check category / gender / home view SSR meta tags
+      const shopMatch = req.path.match(/^\/shop\/(.+?)\/?$/i);
+      let gender: 'ALL' | 'women' | 'men' | 'unisex' = 'ALL';
+      let category = 'ALL';
+      const subCategory =
+        typeof req.query.sub === 'string' && req.query.sub.trim() ? req.query.sub.trim() : 'ALL';
+
+      if (shopMatch) {
+        const segs = shopMatch[1].split('/').map((s) => safeDecode(s).trim()).filter(Boolean);
+        if (segs.length >= 1) {
+          const first = segs[0].toLowerCase();
+          if (first === 'category' && segs[1]) {
+            category = matchCategoryName(segs[1]);
+          } else if (first === 'women' || first === 'men' || first === 'unisex') {
+            gender = first;
+            if (segs[1]) category = matchCategoryName(segs[1]);
+          } else {
+            category = matchCategoryName(segs[0]);
+          }
+        }
+      } else {
+        const qGender = typeof req.query.gender === 'string' ? req.query.gender.trim().toLowerCase() : '';
+        const qCat = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+        if (qGender === 'women' || qGender === 'men' || qGender === 'unisex') gender = qGender;
+        if (qCat) category = matchCategoryName(qCat);
+      }
+
+      if (gender !== 'ALL' || category !== 'ALL') {
+        let browsePath = '/';
+        if (gender !== 'ALL' && category !== 'ALL') {
+          browsePath = `/shop/${gender}/${slugifyName(category)}`;
+        } else if (gender !== 'ALL') {
+          browsePath = `/shop/${gender}`;
+        } else {
+          browsePath = `/shop/category/${slugifyName(category)}`;
+        }
+        if (category !== 'ALL' && subCategory !== 'ALL') {
+          browsePath = `${browsePath}?sub=${encodeURIComponent(subCategory)}`;
+        }
+        const canonical = `${httpsOrigin}${browsePath}`;
+        let contextTitle = 'Shop Collection';
+        let descTarget = 'trending fashion & lifestyle products';
+        if (category !== 'ALL') {
+          const baseCat = gender !== 'ALL' ? formatCategoryContext(category, gender) : category;
+          contextTitle = subCategory !== 'ALL' ? `${subCategory} - ${baseCat}` : baseCat;
+          descTarget = subCategory !== 'ALL' ? `${subCategory} in ${baseCat}` : `${baseCat} styles`;
+        } else if (gender === 'women') {
+          contextTitle = "Women's Fashion, Ethnic Wear & Beauty";
+          descTarget = "Women's sarees, kurtis, tops, jewellery & cosmetics";
+        } else if (gender === 'men') {
+          contextTitle = "Men's Fashion, Shirts & Accessories";
+          descTarget = "Men's shirts, t-shirts, trousers, jackets & watches";
+        } else if (gender === 'unisex') {
+          contextTitle = 'Unisex Accessories, Perfumes & Gifts';
+          descTarget = 'Unisex perfumes, sunglasses, bags & skincare';
+        }
+        const pageTitle = `${contextTitle} | Glamour Galleria`;
+        const pageDesc = clampDesc(
+          `Explore ${descTarget} online at Glamour Galleria. Trendy quality fashion, affordable prices & fast doorstep delivery.`,
+          160
+        );
+        const ldJson = JSON.stringify({
+          '@context': 'https://schema.org',
+          '@type': 'CollectionPage',
+          name: pageTitle,
+          description: pageDesc,
+          url: canonical,
+          isPartOf: { '@type': 'WebSite', name: 'Glamour Galleria', url: `${httpsOrigin}/` },
+        }).replace(/</g, '\\u003c');
+
+        const metaTags = [
+          `<title>${esc(pageTitle)}</title>`,
+          `<meta name="robots" content="index, follow" />`,
+          `<meta name="description" content="${esc(pageDesc)}" />`,
+          `<link rel="canonical" href="${esc(canonical)}" />`,
+          `<meta property="og:locale" content="en_IN" />`,
+          `<meta property="og:site_name" content="Glamour Galleria" />`,
+          `<meta property="og:title" content="${esc(pageTitle)}" />`,
+          `<meta property="og:description" content="${esc(pageDesc)}" />`,
+          `<meta property="og:type" content="website" />`,
+          `<meta property="og:url" content="${esc(canonical)}" />`,
+          `<meta property="og:image" content="${esc(storeLogoFallback)}" />`,
+          `<meta property="og:image:secure_url" content="${esc(storeLogoFallback)}" />`,
+          `<meta property="og:image:alt" content="${esc(pageTitle)}" />`,
+          `<meta name="twitter:card" content="summary_large_image" />`,
+          `<meta name="twitter:url" content="${esc(canonical)}" />`,
+          `<meta name="twitter:title" content="${esc(pageTitle)}" />`,
+          `<meta name="twitter:description" content="${esc(pageDesc)}" />`,
+          `<meta name="twitter:image" content="${esc(storeLogoFallback)}" />`,
+          `<script id="gg-seo-jsonld" type="application/ld+json">${ldJson}</script>`,
+        ].join('\n    ');
+        return stripTags(html).replace('<head>', `<head>\n    ${metaTags}`);
+      }
+
+      // Home canonical & Store JSON-LD
+      const homeDesc =
+        "Shop Women's sarees, kurtis, jewellery, Men's apparel & Unisex perfumes at Glamour Galleria. Great prices, quality styles & fast delivery.";
+      const homeTitle = 'Glamour Galleria - Online Shopping';
+      const homeCanonical = `${httpsOrigin}/`;
+      const homeLd = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Store',
+        name: 'Glamour Galleria',
+        url: homeCanonical,
+        description: homeDesc,
+        priceRange: '₹₹',
+      }).replace(/</g, '\\u003c');
+      const homeTags = [
+        `<title>${esc(homeTitle)}</title>`,
+        `<meta name="robots" content="index, follow" />`,
+        `<meta name="description" content="${esc(homeDesc)}" />`,
+        `<link rel="canonical" href="${esc(homeCanonical)}" />`,
+        `<meta property="og:locale" content="en_IN" />`,
+        `<meta property="og:site_name" content="Glamour Galleria" />`,
+        `<meta property="og:title" content="${esc(homeTitle)}" />`,
+        `<meta property="og:description" content="${esc(homeDesc)}" />`,
+        `<meta property="og:type" content="website" />`,
+        `<meta property="og:url" content="${esc(homeCanonical)}" />`,
+        `<meta property="og:image" content="${esc(storeLogoFallback)}" />`,
+        `<meta property="og:image:secure_url" content="${esc(storeLogoFallback)}" />`,
+        `<meta property="og:image:alt" content="${esc(homeTitle)}" />`,
+        `<meta name="twitter:card" content="summary_large_image" />`,
+        `<meta name="twitter:url" content="${esc(homeCanonical)}" />`,
+        `<meta name="twitter:title" content="${esc(homeTitle)}" />`,
+        `<meta name="twitter:description" content="${esc(homeDesc)}" />`,
+        `<meta name="twitter:image" content="${esc(storeLogoFallback)}" />`,
+        `<script id="gg-seo-jsonld" type="application/ld+json">${homeLd}</script>`,
+      ].join('\n    ');
+      return stripTags(html).replace('<head>', `<head>\n    ${homeTags}`);
+    }
 
     const pickAllHttpImgs = (record: Record<string, unknown>, idFallback?: string): string[] => {
       const candidates: string[] = [];
@@ -1753,22 +2042,23 @@ async function startServer(): Promise<void> {
       return out;
     };
 
-    const slugifyName = (val: string) =>
-      val
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-
-    const cleanKey = productKey.startsWith('cat-') ? productKey.slice(4).trim() : productKey;
-    const targetLower = productKey.toLowerCase();
+    const sepIdx = productKey.indexOf('--');
+    const extractedId = sepIdx !== -1 ? productKey.slice(sepIdx + 2).trim() : '';
+    const extractedSlug =
+      sepIdx !== -1 ? slugifyName(productKey.slice(0, sepIdx)) : slugifyName(productKey);
+    const lookupKey = extractedId || productKey;
+    const cleanKey = lookupKey.startsWith('cat-') ? lookupKey.slice(4).trim() : lookupKey;
+    const targetLower = lookupKey.toLowerCase();
     const strippedLower = cleanKey.toLowerCase();
-    const targetSlug = slugifyName(productKey);
+    const targetSlug = extractedSlug;
 
-    const workspace = getActiveWorkspace();
+    let matchedId = '';
     let matchedName = '';
+    let matchedCategory = "Women's Clothing";
+    let matchedAudience = '';
     let matchedDesc = '';
     let matchedPrice = 0;
+    let matchedStockQty: number | undefined = undefined;
     let matchedImgs: string[] = [];
 
     const localProd = workspace.products.find((p) => {
@@ -1783,10 +2073,18 @@ async function startServer(): Promise<void> {
     }) as Record<string, unknown> | undefined;
 
     if (localProd) {
+      const rawPid = String(localProd.id || cleanKey).trim();
+      matchedId = /^cat-/i.test(rawPid) ? rawPid : `cat-${rawPid}`;
       matchedName = String(localProd.name || '');
+      matchedCategory = String(localProd.category || "Women's Clothing");
+      matchedAudience = String(localProd.audience || '');
       matchedDesc = String(localProd.description || '');
       matchedPrice = Number(localProd.sellingPrice ?? localProd.price ?? 0);
-      matchedImgs = pickAllHttpImgs(localProd, productKey);
+      if (localProd.stockQty !== undefined && localProd.stockQty !== null && localProd.stockQty !== '') {
+        const sq = Number(localProd.stockQty);
+        if (Number.isFinite(sq)) matchedStockQty = sq;
+      }
+      matchedImgs = pickAllHttpImgs(localProd, matchedId);
     } else {
       const settingsRecord = (workspace.settings || {}) as Record<string, unknown>;
       const viewPanel =
@@ -1810,10 +2108,17 @@ async function startServer(): Promise<void> {
         );
       });
       if (customMatch) {
+        matchedId = String(customMatch.id || lookupKey).trim();
         matchedName = String(customMatch.name || '');
+        matchedCategory = String(customMatch.category || "Women's Clothing");
+        matchedAudience = String(customMatch.audience || '');
         matchedDesc = String(customMatch.description || '');
         matchedPrice = Number(customMatch.sellingPrice ?? customMatch.price ?? 0);
-        matchedImgs = pickAllHttpImgs(customMatch, productKey);
+        if (customMatch.stockQty !== undefined && customMatch.stockQty !== null && customMatch.stockQty !== '') {
+          const sq = Number(customMatch.stockQty);
+          if (Number.isFinite(sq)) matchedStockQty = sq;
+        }
+        matchedImgs = pickAllHttpImgs(customMatch, matchedId);
       }
     }
 
@@ -1837,7 +2142,11 @@ async function startServer(): Promise<void> {
             !sellerStatus ||
             sellerStatus === 'approved'
           ) {
+            const rawDocId = String(fields.id?.stringValue || cleanKey).trim();
+            matchedId = /^cat-/i.test(rawDocId) ? rawDocId : `cat-${rawDocId}`;
             matchedName = fields.name?.stringValue || '';
+            matchedCategory = fields.category?.stringValue || "Women's Clothing";
+            matchedAudience = fields.audience?.stringValue || '';
             matchedDesc = fields.description?.stringValue || '';
             matchedPrice = Number(
               fields.sellingPrice?.doubleValue ??
@@ -1846,6 +2155,11 @@ async function startServer(): Promise<void> {
                 fields.price?.integerValue ??
                 0
             );
+            const rawStock = fields.stockQty?.integerValue ?? fields.stockQty?.doubleValue;
+            if (rawStock !== undefined && rawStock !== null && rawStock !== '') {
+              const sq = Number(rawStock);
+              if (Number.isFinite(sq)) matchedStockQty = sq;
+            }
             const arrUrls = [
               ...(fields.imageDataUrls?.arrayValue?.values || []),
               ...(fields.images?.arrayValue?.values || []),
@@ -1875,7 +2189,7 @@ async function startServer(): Promise<void> {
                   matchedImgs.push(formatted);
                 }
               } else if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(candidate)) {
-                const proxy = `${httpsOrigin}/api/product-image?id=${encodeURIComponent(cleanKey)}${idx > 0 ? `&idx=${idx}` : ''}`;
+                const proxy = `${httpsOrigin}/api/product-image?id=${encodeURIComponent(matchedId)}${idx > 0 ? `&idx=${idx}` : ''}`;
                 if (!seenOut.has(proxy)) {
                   seenOut.add(proxy);
                   matchedImgs.push(proxy);
@@ -1891,33 +2205,39 @@ async function startServer(): Promise<void> {
 
     if (!matchedName) return html;
 
-    const esc = (s: string) =>
-      s
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+    const genderSlug = resolveGenderSlug(matchedAudience, matchedCategory);
+    const categoryContext = formatCategoryContext(matchedCategory, genderSlug);
     const cleanDesc = matchedDesc.replace(/\s+/g, ' ').trim();
-    const formattedPrice =
-      Number.isFinite(matchedPrice) && matchedPrice > 0
-        ? `₹${new Intl.NumberFormat('en-IN', {
-            maximumFractionDigits: matchedPrice % 1 === 0 ? 0 : 2,
-          }).format(matchedPrice)}`
-        : '';
-    const rawFinalDesc =
-      formattedPrice && cleanDesc
-        ? `${formattedPrice} — ${cleanDesc}`
-        : cleanDesc ||
-          (formattedPrice
-            ? `${formattedPrice} — Shop ${matchedName} on Glamour Galleria.`
-            : `${matchedName} on Glamour Galleria.`);
-    const finalDesc =
-      rawFinalDesc.length > 180
-        ? `${rawFinalDesc.slice(0, 177).trim()}...`
-        : rawFinalDesc;
-    const storeLogoFallback =
-      formatSocialCloudinaryUrl(String(workspace.settings?.logoDataUrl || '')) ||
-      `${origin}/pwa-512x512.png`;
+    const hasPrice = Number.isFinite(matchedPrice) && matchedPrice > 0;
+    const formattedPrice = hasPrice
+      ? `₹${new Intl.NumberFormat('en-IN', {
+          maximumFractionDigits: matchedPrice % 1 === 0 ? 0 : 2,
+        }).format(matchedPrice)}`
+      : '';
+    const inStock = matchedStockQty === undefined || matchedStockQty > 0;
+    const stockPhrase = inStock ? 'In stock' : 'Currently out of stock';
+    const availabilitySchema = inStock
+      ? 'https://schema.org/InStock'
+      : 'https://schema.org/OutOfStock';
+    const availabilityOg = inStock ? 'in stock' : 'out of stock';
+
+    const finalDesc = clampDesc(
+      cleanDesc
+        ? `${matchedName} (${categoryContext}${formattedPrice ? `, ${formattedPrice}` : ''}) at Glamour Galleria. ${stockPhrase}. ${cleanDesc}`
+        : `Buy ${matchedName} in ${categoryContext}${formattedPrice ? ` for ${formattedPrice}` : ''} at Glamour Galleria. ${stockPhrase} with pan-India delivery & easy ordering.`,
+      160
+    );
+
+    const baseLabel = categoryContext ? `${matchedName} - ${categoryContext}` : matchedName;
+    const fullWithPrice = formattedPrice ? `${baseLabel} (${formattedPrice})` : baseLabel;
+    const pageTitle =
+      fullWithPrice.length <= 68
+        ? `${fullWithPrice} | Glamour Galleria`
+        : formattedPrice && `${matchedName} (${formattedPrice})`.length <= 68
+          ? `${matchedName} (${formattedPrice}) | Glamour Galleria`
+          : `${matchedName} | Glamour Galleria`;
+    const ogTitle = formattedPrice ? `${matchedName} (${formattedPrice})` : matchedName;
+
     const finalImgList = matchedImgs.length > 0 ? matchedImgs : [storeLogoFallback];
     const finalImg = finalImgList[0];
     const detectMime = (u: string) => {
@@ -1948,47 +2268,62 @@ async function startServer(): Promise<void> {
                 `<meta property="og:image:height" content="800" />`,
               ]
             : []),
-        ...(includeAlt ? [`<meta property="og:image:alt" content="${esc(matchedName)}" />`] : []),
+        ...(includeAlt ? [`<meta property="og:image:alt" content="${esc(ogTitle)}" />`] : []),
       ];
     };
-    const canonical = pathSlug
-      ? `${origin}/product/${encodeURIComponent(productKey)}`
-      : `${origin}/?product=${encodeURIComponent(productKey)}`;
 
-    const stripped = html
-      .replace(/<title[^>]*>[\s\S]*?<\/title>\s*/gi, '')
-      .replace(/<meta[^>]+name=["']description["'][^>]*>\s*/gi, '')
-      .replace(/<link[^>]+rel=["']canonical["'][^>]*>\s*/gi, '')
-      .replace(/<meta[^>]+property=["']og:[^"']+["'][^>]*>\s*/gi, '')
-      .replace(/<meta[^>]+property=["']product:[^"']+["'][^>]*>\s*/gi, '')
-      .replace(/<meta[^>]+name=["']twitter:[^"']+["'][^>]*>\s*/gi, '');
+    const canonicalSlugSegment = `${slugifyName(matchedName) || 'product'}--${matchedId || lookupKey}`;
+    const canonical = `${httpsOrigin}/product/${encodeURIComponent(genderSlug)}/${encodeURIComponent(slugifyName(matchedCategory) || 'collection')}/${encodeURIComponent(canonicalSlugSegment)}`;
+
+    const productLd = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: matchedName,
+      image: finalImgList,
+      description: finalDesc,
+      sku: matchedId || lookupKey,
+      productID: matchedId || lookupKey,
+      category: categoryContext,
+      brand: { '@type': 'Brand', name: 'Glamour Galleria' },
+      offers: {
+        '@type': 'Offer',
+        url: canonical,
+        priceCurrency: 'INR',
+        ...(hasPrice ? { price: matchedPrice.toFixed(2) } : {}),
+        itemCondition: 'https://schema.org/NewCondition',
+        availability: availabilitySchema,
+      },
+    }).replace(/</g, '\\u003c');
+
     const metaTags = [
-      `<title>${esc(`${matchedName} | Glamour Galleria`)}</title>`,
+      `<title>${esc(pageTitle)}</title>`,
+      `<meta name="robots" content="index, follow" />`,
       `<meta name="description" content="${esc(finalDesc)}" />`,
       `<link rel="canonical" href="${esc(canonical)}" />`,
       `<meta property="og:locale" content="en_IN" />`,
       `<meta property="og:site_name" content="Glamour Galleria" />`,
-      `<meta property="og:title" content="${esc(matchedName)}" />`,
+      `<meta property="og:title" content="${esc(ogTitle)}" />`,
       `<meta property="og:description" content="${esc(finalDesc)}" />`,
       `<meta property="og:type" content="product" />`,
       `<meta property="og:url" content="${esc(canonical)}" />`,
-      ...(Number.isFinite(matchedPrice) && matchedPrice > 0
+      ...(hasPrice
         ? [
             `<meta property="product:price:amount" content="${matchedPrice.toFixed(2)}" />`,
             `<meta property="product:price:currency" content="INR" />`,
-            `<meta property="product:availability" content="in stock" />`,
+            `<meta property="product:availability" content="${availabilityOg}" />`,
           ]
-        : [`<meta property="product:availability" content="in stock" />`]),
+        : [`<meta property="product:availability" content="${availabilityOg}" />`]),
       ...buildImgMeta(finalImg, true),
       ...finalImgList.slice(1).flatMap((u) => buildImgMeta(u, false)),
       `<meta name="twitter:card" content="summary_large_image" />`,
       `<meta name="twitter:url" content="${esc(canonical)}" />`,
-      `<meta name="twitter:title" content="${esc(matchedName)}" />`,
+      `<meta name="twitter:title" content="${esc(ogTitle)}" />`,
       `<meta name="twitter:description" content="${esc(finalDesc)}" />`,
       `<meta name="twitter:image" content="${esc(finalImg)}" />`,
-      `<meta name="twitter:image:alt" content="${esc(matchedName)}" />`,
+      `<meta name="twitter:image:alt" content="${esc(ogTitle)}" />`,
+      `<script id="gg-seo-jsonld" type="application/ld+json">${productLd}</script>`,
     ].join('\n    ');
-    return stripped.replace('<head>', `<head>\n    ${metaTags}`);
+    return stripTags(html).replace('<head>', `<head>\n    ${metaTags}`);
   };
 
   // App installer download handler (serves .apk from public/downloads or dist/downloads safely)
@@ -2026,7 +2361,7 @@ async function startServer(): Promise<void> {
 
   app.get('/robots.txt', (_req: Request, res: Response) => {
     const fallbackRobots =
-      'User-agent: *\nAllow: /\n\nSitemap: https://glamourgalleria.top/sitemap.xml\n';
+      'User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /*mode=admin*\n\nSitemap: https://glamourgalleria.top/sitemap.xml\n';
     const candidates = [
       path.resolve(__dirname, 'public', 'robots.txt'),
       path.resolve(DIST_DIR, 'robots.txt'),
@@ -2052,6 +2387,23 @@ async function startServer(): Promise<void> {
         'rahul-bill'
       ).trim() || 'rahul-bill';
 
+    const WOMEN_CATS = new Set([
+      "Women's Clothing", 'Saree', 'Cosmetics', 'Top', 'Kurti', 'Winter Collection',
+      "Women's Jewellery", 'Cosmetics & Beauty Products', 'Perfumes & Fragrances',
+      "Women's Innerwear", 'Fashion Accessories', 'Bottom Wear', 'Nightwear & Loungewear',
+      'Activewear & Sportswear', 'Maternity & Nursing', 'Bridal & Ethnic Wear',
+      'Skincare', 'Hair Care & Styling', 'Personal Care & Hygiene', 'Bags & Wallets',
+    ]);
+    const MEN_CATS = new Set([
+      'Winter Collection', 'Jacket', 'Sweater', 'Trouser', 'Half Pant', 'Full Pant',
+      'Shirts', 'T-Shirts', 'Jeans', "Men's Ethnic / Kurta", 'Watches & Accessories',
+      "Men's Perfumes & Grooming", 'Footwear',
+    ]);
+    const UNISEX_CATS = new Set([
+      'Perfumes & Fragrances', 'Sunglasses & Eyewear', 'Bags & Backpacks', 'Caps & Hats',
+      'Watches & Accessories', 'Footwear', 'Winter Collection', 'Activewear & Sportswear', 'Skincare',
+    ]);
+
     const escapeXml = (value: string): string =>
       String(value || '')
         .replace(/&/g, '&amp;')
@@ -2060,6 +2412,27 @@ async function startServer(): Promise<void> {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&apos;');
 
+    const slugify = (value: string): string =>
+      String(value || '')
+        .toLowerCase()
+        .replace(/['’`]/g, '')
+        .replace(/&/g, ' ')
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+
+    const resolveGenderSlug = (audience?: string, category?: string): 'women' | 'men' | 'unisex' => {
+      const clean = String(audience || '').trim().toLowerCase();
+      if (clean === 'men') return 'men';
+      if (clean === 'both / unisex' || clean === 'unisex') return 'unisex';
+      if (clean === 'women') return 'women';
+      const cat = String(category || '').trim();
+      if (WOMEN_CATS.has(cat)) return 'women';
+      if (MEN_CATS.has(cat)) return 'men';
+      if (UNISEX_CATS.has(cat)) return 'unisex';
+      return 'women';
+    };
+
     const readStrField = (fields: Record<string, unknown>, key: string): string => {
       const entry = fields[key];
       if (!entry || typeof entry !== 'object') return '';
@@ -2067,6 +2440,28 @@ async function startServer(): Promise<void> {
       if (typeof obj.stringValue === 'string') return obj.stringValue.trim();
       if (typeof obj.timestampValue === 'string') return obj.timestampValue.trim();
       return '';
+    };
+
+    const decodeFsVal = (val: unknown): unknown => {
+      if (!val || typeof val !== 'object') return undefined;
+      const v = val as Record<string, unknown>;
+      if ('stringValue' in v) return String(v.stringValue || '');
+      if ('integerValue' in v) return Number(v.integerValue);
+      if ('doubleValue' in v) return Number(v.doubleValue);
+      if ('booleanValue' in v) return Boolean(v.booleanValue);
+      if ('nullValue' in v) return null;
+      if ('timestampValue' in v) return String(v.timestampValue || '');
+      if ('arrayValue' in v) {
+        const arr = (v.arrayValue as { values?: unknown[] } | undefined)?.values;
+        return Array.isArray(arr) ? arr.map(decodeFsVal) : [];
+      }
+      if ('mapValue' in v) {
+        const f = (v.mapValue as { fields?: Record<string, unknown> } | undefined)?.fields || {};
+        const out: Record<string, unknown> = {};
+        for (const [k, fv] of Object.entries(f)) out[k] = decodeFsVal(fv);
+        return out;
+      }
+      return undefined;
     };
 
     const toDateOnly = (raw?: string): string => {
@@ -2079,85 +2474,151 @@ async function startServer(): Promise<void> {
     };
 
     const todayIso = new Date().toISOString().slice(0, 10);
-    const entries: Array<{
-      loc: string;
-      lastmod?: string;
-      changefreq: string;
-      priority: string;
-    }> = [
-      {
-        loc: `${STOREFRONT_BASE_URL}/`,
-        lastmod: todayIso,
-        changefreq: 'daily',
-        priority: '1.0',
-      },
+    const homeEntry = {
+      loc: `${STOREFRONT_BASE_URL}/`,
+      lastmod: todayIso,
+      changefreq: 'daily',
+      priority: '1.0',
+    };
+    const genderEntries = [
+      { loc: `${STOREFRONT_BASE_URL}/shop/women`, lastmod: todayIso, changefreq: 'daily', priority: '0.9' },
+      { loc: `${STOREFRONT_BASE_URL}/shop/men`, lastmod: todayIso, changefreq: 'daily', priority: '0.9' },
+      { loc: `${STOREFRONT_BASE_URL}/shop/unisex`, lastmod: todayIso, changefreq: 'daily', priority: '0.9' },
     ];
+    const categoryEntries: Array<{ loc: string; lastmod?: string; changefreq: string; priority: string }> = [];
+    const productEntries: Array<{ loc: string; lastmod?: string; changefreq: string; priority: string }> = [];
 
     try {
-      const seen = new Set<string>();
-      let pageToken = '';
-      for (let page = 0; page < 10; page += 1) {
-        const queryPath = pageToken
-          ? `products?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
-          : 'products?pageSize=300';
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        let resp: globalThis.Response;
-        try {
-          resp = await fetch(
-            `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${queryPath}`,
-            {
-              headers: { Accept: 'application/json' },
-              signal: controller.signal,
-            }
-          );
-        } finally {
-          clearTimeout(timeout);
+      const seenCategories = new Set<string>();
+      const seenProducts = new Set<string>();
+
+      const registerCat = (gSlug: 'women' | 'men' | 'unisex', cat: string, lastmod?: string) => {
+        const cSlug = slugify(cat);
+        if (!cSlug) return;
+        const gCatUrl = `${STOREFRONT_BASE_URL}/shop/${encodeURIComponent(gSlug)}/${encodeURIComponent(cSlug)}`;
+        if (!seenCategories.has(gCatUrl)) {
+          seenCategories.add(gCatUrl);
+          categoryEntries.push({ loc: gCatUrl, lastmod: lastmod || todayIso, changefreq: 'daily', priority: '0.85' });
         }
-        if (!resp.ok) break;
-        const data = (await resp.json()) as {
-          documents?: Array<{
-            name?: string;
-            updateTime?: string;
-            fields?: Record<string, unknown>;
-          }>;
-          nextPageToken?: string;
-        };
-        const docs = Array.isArray(data.documents) ? data.documents : [];
-        for (const d of docs) {
-          if (!d || typeof d !== 'object') continue;
-          const fields = d.fields && typeof d.fields === 'object' ? d.fields : {};
-          const sellerId = readStrField(fields, 'sellerId');
-          const approval = readStrField(fields, 'sellerApprovalStatus').toLowerCase();
-          if (sellerId && sellerId.toLowerCase() !== 'admin' && approval && approval !== 'approved') {
-            continue;
+        const catUrl = `${STOREFRONT_BASE_URL}/shop/category/${encodeURIComponent(cSlug)}`;
+        if (!seenCategories.has(catUrl)) {
+          seenCategories.add(catUrl);
+          categoryEntries.push({ loc: catUrl, lastmod: lastmod || todayIso, changefreq: 'daily', priority: '0.85' });
+        }
+      };
+
+      const settingsController = new AbortController();
+      const settingsTimeout = setTimeout(() => settingsController.abort(), 5000);
+      const settingsData = (await fetch(
+        `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/settings/business`,
+        { headers: { Accept: 'application/json' }, signal: settingsController.signal }
+      )
+        .then(async (r) => (r.ok ? await r.json() : null))
+        .catch(() => null)
+        .finally(() => clearTimeout(settingsTimeout))) as {
+        fields?: Record<string, unknown>;
+        updateTime?: string;
+      } | null;
+
+      let includeCatalogProducts = true;
+      if (settingsData?.fields) {
+        const viewPanel = decodeFsVal(settingsData.fields.viewPanel) as Record<string, unknown> | undefined;
+        const shopping = viewPanel?.shopping as Record<string, unknown> | undefined;
+        if (shopping && shopping.includeCatalogProducts === false) {
+          includeCatalogProducts = false;
+        }
+        const customItems = Array.isArray(shopping?.items) ? shopping.items : [];
+        for (const rawItem of customItems) {
+          if (!rawItem || typeof rawItem !== 'object') continue;
+          const item = rawItem as Record<string, unknown>;
+          const sid = String(item.sellerId || '').trim();
+          const appr = String(item.sellerApprovalStatus || '').trim().toLowerCase();
+          if (sid && sid.toLowerCase() !== 'admin' && appr && appr !== 'approved') continue;
+          const itemId = String(item.id || '').trim();
+          const itemName = String(item.name || '').trim();
+          if (!itemId || !itemName) continue;
+          const itemCat = String(item.category || '').trim() || "Women's Clothing";
+          const itemAudience = String(item.audience || '').trim();
+          const gSlug = resolveGenderSlug(itemAudience, itemCat);
+          const lastmod = toDateOnly(settingsData.updateTime) || todayIso;
+          registerCat(gSlug, itemCat, lastmod);
+          const loc = `${STOREFRONT_BASE_URL}/product/${encodeURIComponent(gSlug)}/${encodeURIComponent(slugify(itemCat) || 'collection')}/${encodeURIComponent(`${slugify(itemName) || 'product'}--${itemId}`)}`;
+          if (!seenProducts.has(loc)) {
+            seenProducts.add(loc);
+            productEntries.push({ loc, lastmod, changefreq: 'daily', priority: '0.8' });
           }
-          const docNameId =
-            typeof d.name === 'string' ? d.name.split('/').pop() || '' : '';
-          const rawId = (readStrField(fields, 'id') || docNameId).trim();
-          if (!rawId) continue;
-          const storefrontId = /^cat-/i.test(rawId) ? rawId : `cat-${rawId}`;
-          const loc = `${STOREFRONT_BASE_URL}/?product=${encodeURIComponent(storefrontId)}`;
-          if (seen.has(loc)) continue;
-          seen.add(loc);
-          const lastmod =
-            toDateOnly(readStrField(fields, 'updatedAt')) ||
-            toDateOnly(readStrField(fields, 'createdAt')) ||
-            toDateOnly(d.updateTime);
-          entries.push({
-            loc,
-            lastmod: lastmod || undefined,
-            changefreq: 'daily',
-            priority: '0.8',
-          });
         }
-        if (!data.nextPageToken) break;
-        pageToken = data.nextPageToken;
+      }
+
+      if (includeCatalogProducts) {
+        let pageToken = '';
+        for (let page = 0; page < 10; page += 1) {
+          const queryPath = pageToken
+            ? `products?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
+            : 'products?pageSize=300';
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 5000);
+          let resp: globalThis.Response;
+          try {
+            resp = await fetch(
+              `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${queryPath}`,
+              { headers: { Accept: 'application/json' }, signal: controller.signal }
+            );
+          } finally {
+            clearTimeout(timeout);
+          }
+          if (!resp.ok) break;
+          const data = (await resp.json()) as {
+            documents?: Array<{
+              name?: string;
+              updateTime?: string;
+              fields?: Record<string, unknown>;
+            }>;
+            nextPageToken?: string;
+          };
+          const docs = Array.isArray(data.documents) ? data.documents : [];
+          for (const d of docs) {
+            if (!d || typeof d !== 'object') continue;
+            const fields = d.fields && typeof d.fields === 'object' ? d.fields : {};
+            const sellerId = readStrField(fields, 'sellerId');
+            const approval = readStrField(fields, 'sellerApprovalStatus').toLowerCase();
+            if (sellerId && sellerId.toLowerCase() !== 'admin' && approval && approval !== 'approved') {
+              continue;
+            }
+            const docNameId =
+              typeof d.name === 'string' ? d.name.split('/').pop() || '' : '';
+            const rawId = (readStrField(fields, 'id') || docNameId).trim();
+            if (!rawId) continue;
+            const name = readStrField(fields, 'name') || 'Product';
+            const category = readStrField(fields, 'category') || "Women's Clothing";
+            const audience = readStrField(fields, 'audience');
+            const gSlug = resolveGenderSlug(audience, category);
+            const storefrontId = /^cat-/i.test(rawId) ? rawId : `cat-${rawId}`;
+            const lastmod =
+              toDateOnly(readStrField(fields, 'updatedAt')) ||
+              toDateOnly(readStrField(fields, 'createdAt')) ||
+              toDateOnly(d.updateTime);
+
+            registerCat(gSlug, category, lastmod);
+            const loc = `${STOREFRONT_BASE_URL}/product/${encodeURIComponent(gSlug)}/${encodeURIComponent(slugify(category) || 'collection')}/${encodeURIComponent(`${slugify(name) || 'product'}--${storefrontId}`)}`;
+            if (seenProducts.has(loc)) continue;
+            seenProducts.add(loc);
+            productEntries.push({
+              loc,
+              lastmod: lastmod || undefined,
+              changefreq: 'daily',
+              priority: '0.8',
+            });
+          }
+          if (!data.nextPageToken) break;
+          pageToken = data.nextPageToken;
+        }
       }
     } catch {
-      // Safely fall back to homepage URL only
+      // Safely fall back to base storefront URLs
     }
 
+    const entries = [homeEntry, ...genderEntries, ...categoryEntries, ...productEntries];
     const xmlLines = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
@@ -2207,8 +2668,8 @@ async function startServer(): Promise<void> {
             '<meta name="apple-mobile-web-app-title" content="GG Admin" />'
           )
           .replace(
-            '<title>Glamour Galleria - Online Shopping</title>',
-            '<title>GG Admin Panel - Glamour Galleria</title>'
+            /<title[^>]*>[\s\S]*?<\/title>/i,
+            '<title>GG Admin Panel - Glamour Galleria</title>\n    <meta name="robots" content="noindex, nofollow" />'
           );
       }
       if (runtimeAppMode === 'admin' || runtimeAppMode === 'customer') {

@@ -77,6 +77,7 @@ import {
 import { isAdminOnlyAppMode } from './utils/appMode';
 import { api } from './utils/api';
 import {
+  ALL_PRESET_PRODUCT_CATEGORIES,
   DEFAULT_ADMIN_PAYMENT_SETTINGS,
   DEFAULT_HIGHLIGHT_CONFIG,
   DEFAULT_VIEW_PANEL_CONFIG,
@@ -85,6 +86,7 @@ import {
   mergeBusinessSettings,
   resolveAdminAccountAccess,
 } from './utils/calculations';
+import { parseStorefrontUrl } from './utils/seo';
 
 interface HistoryEntry {
   route: AppRoute;
@@ -266,6 +268,21 @@ export default function App() {
     selectedClientIdRef.current = selectedClientId;
   }, [route, selectedClientId]);
 
+  // Ensure Admin Mode is never indexed by search engines
+  useEffect(() => {
+    if (!adminOnlyMode) return;
+    document.title = 'GG Admin Panel - Glamour Galleria';
+    let robotsMeta = document.head.querySelector<HTMLMetaElement>(
+      'meta[name="robots"]'
+    );
+    if (!robotsMeta) {
+      robotsMeta = document.createElement('meta');
+      robotsMeta.setAttribute('name', 'robots');
+      document.head.appendChild(robotsMeta);
+    }
+    robotsMeta.setAttribute('content', 'noindex, nofollow');
+  }, [adminOnlyMode]);
+
   // Seed { view: 'home', path: '/' } before { view: 'product', productId } immediately on direct shared link entry
   useEffect(() => {
     if (adminOnlyMode) return;
@@ -278,11 +295,11 @@ export default function App() {
       ) {
         return;
       }
-      const entryUrlObj = new URL(window.location.href);
-      const queryProdId = (entryUrlObj.searchParams.get('product') || '').trim();
-      const pathMatch = entryUrlObj.pathname.match(/^\/product\/([^/]+)/i);
-      const pathSlugOrId = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
-      const productId = queryProdId || pathSlugOrId;
+      const parsedEntry = parseStorefrontUrl(
+        window.location.href,
+        ALL_PRESET_PRODUCT_CATEGORIES
+      );
+      const productId = parsedEntry.extractedId || parsedEntry.productKey;
       if (!productId) return;
 
       const currUrl =

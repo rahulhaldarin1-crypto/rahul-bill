@@ -66,6 +66,7 @@ import {
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
 import {
+  ALL_PRESET_PRODUCT_CATEGORIES,
   COD_DELIVERY_CHARGE_PER_ITEM,
   DEFAULT_ADMIN_UPI_ID,
   DEFAULT_VIEW_PANEL_CONFIG,
@@ -88,6 +89,17 @@ import {
   validateEnglishName,
 } from '../utils/calculations';
 import { resolveApiUrl } from '../utils/appMode';
+import {
+  StorefrontGenderFilter,
+  buildBrowsePath,
+  buildCategorySeoMeta,
+  buildHomeSeoMeta,
+  buildProductPath,
+  buildProductSeoMeta,
+  matchCategoryBySlugOrName,
+  parseStorefrontUrl,
+  slugifySeoSegment,
+} from '../utils/seo';
 import {
   getOptimizedMediaUrl,
   isVideoUrl,
@@ -551,12 +563,34 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     }
   }, []);
 
+  const initialParsedUrlRef = useRef<ReturnType<typeof parseStorefrontUrl> | null>(
+    null
+  );
+  if (!initialParsedUrlRef.current) {
+    initialParsedUrlRef.current =
+      typeof window !== 'undefined'
+        ? parseStorefrontUrl(window.location.href, ALL_PRESET_PRODUCT_CATEGORIES)
+        : {
+            productKey: '',
+            extractedId: '',
+            extractedSlug: '',
+            gender: 'ALL',
+            category: 'ALL',
+            subCategory: 'ALL',
+            categorySlugRaw: '',
+          };
+  }
+
   // View Panel section filter ('all' | 'discount' | 'shopping')
   const [sectionTab, setSectionTab] = useState<'all' | 'discount' | 'shopping'>(
     'all'
   );
-  const [shoppingCategory, setShoppingCategory] = useState<string>('ALL');
-  const [shoppingSubCategory, setShoppingSubCategory] = useState<string>('ALL');
+  const [shoppingCategory, setShoppingCategory] = useState<string>(
+    () => initialParsedUrlRef.current?.category || 'ALL'
+  );
+  const [shoppingSubCategory, setShoppingSubCategory] = useState<string>(
+    () => initialParsedUrlRef.current?.subCategory || 'ALL'
+  );
   const [subCategoryMenuOpen, setSubCategoryMenuOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [visualSearch, setVisualSearch] = useState<VisualSearchState | null>(null);
@@ -570,9 +604,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const [sortBy, setSortBy] = useState<
     'featured' | 'price_asc' | 'price_desc' | 'discount_desc' | 'rating_desc'
   >('featured');
-  const [genderFilter, setGenderFilter] = useState<
-    'ALL' | 'women' | 'men' | 'unisex'
-  >('ALL');
+  const [genderFilter, setGenderFilter] = useState<StorefrontGenderFilter>(
+    () => initialParsedUrlRef.current?.gender || 'ALL'
+  );
   const [priceRangeFilter, setPriceRangeFilter] = useState<
     'ALL' | 'under_299' | '300_599' | '600_999' | '1000_plus'
   >('ALL');
@@ -866,6 +900,25 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     }
     return [...PRODUCT_CATEGORIES, ...extras];
   }, [shoppingItems]);
+
+  const handledCustomUrlCategoryRef = useRef(false);
+  useEffect(() => {
+    if (handledCustomUrlCategoryRef.current) return;
+    const rawSlug = initialParsedUrlRef.current?.categorySlugRaw;
+    if (!rawSlug) {
+      handledCustomUrlCategoryRef.current = true;
+      return;
+    }
+    if (shoppingCategory !== 'ALL') {
+      handledCustomUrlCategoryRef.current = true;
+      return;
+    }
+    const matched = matchCategoryBySlugOrName(rawSlug, storefrontCategoryOptions);
+    if (matched !== 'ALL') {
+      handledCustomUrlCategoryRef.current = true;
+      setShoppingCategory(matched);
+    }
+  }, [storefrontCategoryOptions, shoppingCategory]);
 
   const reviewsByProductId = useMemo(() => {
     const map = new Map<string, ProductReview[]>();
@@ -1499,6 +1552,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     modalStep: 'detail' | 'address' | 'checkout' | 'success';
     authModalOpen: boolean;
     activeSheet: CustomerSheetType;
+    shoppingCategory?: string;
+    shoppingSubCategory?: string;
+    genderFilter?: StorefrontGenderFilter;
   }
 
   const activeSheet: CustomerSheetType = menuSheetOpen
@@ -1514,7 +1570,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             : null;
 
   const buildCustomerSig = (s: CustomerHistorySnapshot) =>
-    `${s.portalView}|${s.viewingSellerId || ''}|${s.portalView === 'account' ? s.accountTab : ''}|${s.selectedProductId || ''}|${s.selectedProductId ? s.modalStep : ''}|${s.authModalOpen ? 'auth' : ''}|${s.activeSheet || ''}`;
+    `${s.portalView}|${s.viewingSellerId || ''}|${s.portalView === 'account' ? s.accountTab : ''}|${s.selectedProductId || ''}|${s.selectedProductId ? s.modalStep : ''}|${s.authModalOpen ? 'auth' : ''}|${s.activeSheet || ''}|${s.portalView === 'shop' && !s.viewingSellerId ? `${s.genderFilter || 'ALL'}:${s.shoppingCategory || 'ALL'}:${s.shoppingSubCategory || 'ALL'}` : ''}`;
 
   const currentCustomerSnapshot: CustomerHistorySnapshot = useMemo(
     () => ({
@@ -1524,7 +1580,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         : portalView === 'shop' &&
             !viewingSellerId &&
             !authModalOpen &&
-            !activeSheet
+            !activeSheet &&
+            shoppingCategory === 'ALL' &&
+            genderFilter === 'ALL'
           ? { view: 'home' as const, path: '/' }
           : {}),
       portalView,
@@ -1534,6 +1592,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       modalStep: selectedProduct ? modalStep : 'detail',
       authModalOpen,
       activeSheet,
+      shoppingCategory,
+      shoppingSubCategory,
+      genderFilter,
     }),
     [
       portalView,
@@ -1543,6 +1604,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       modalStep,
       authModalOpen,
       activeSheet,
+      shoppingCategory,
+      shoppingSubCategory,
+      genderFilter,
     ]
   );
 
@@ -1556,7 +1620,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const customerInitializedRef = useRef(false);
   const directProductEntryRef = useRef(false);
 
-  // Stamp initial customer-state & synchronize sub-views/modals/sheets with browser history
+  // Stamp initial customer-state & synchronize sub-views/modals/sheets/clean URLs with browser history
   useEffect(() => {
     const currUrl = window.location.pathname + window.location.search + window.location.hash;
     if (!customerInitializedRef.current) {
@@ -1568,13 +1632,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           view?: string;
           productId?: string | null;
         } | null;
-        const entryUrlObj = new URL(window.location.href);
-        const entryQueryProdId = (entryUrlObj.searchParams.get('product') || '').trim();
-        const entryPathMatch = entryUrlObj.pathname.match(/^\/product\/([^/]+)/i);
-        const entryPathProdId = entryPathMatch
-          ? decodeURIComponent(entryPathMatch[1]).trim()
-          : '';
-        const entryProductKey = entryQueryProdId || entryPathProdId;
+        const parsedEntry = parseStorefrontUrl(
+          window.location.href,
+          ALL_PRESET_PRODUCT_CATEGORIES
+        );
+        const entryProductKey = parsedEntry.extractedId || parsedEntry.productKey;
 
         if (
           existing?.ggType === 'customer-state' &&
@@ -1604,6 +1666,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               modalStep: 'detail',
               authModalOpen: false,
               activeSheet: null,
+              shoppingCategory: 'ALL',
+              shoppingSubCategory: 'ALL',
+              genderFilter: 'ALL',
             };
             const initialProductSnap: CustomerHistorySnapshot = {
               ...currentCustomerSnapshot,
@@ -1643,7 +1708,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       currentCustomerSnapshot.activeSheet === null &&
       (prev.portalView !== currentCustomerSnapshot.portalView ||
         prev.selectedProductId !== currentCustomerSnapshot.selectedProductId ||
-        prev.authModalOpen !== currentCustomerSnapshot.authModalOpen);
+        prev.authModalOpen !== currentCustomerSnapshot.authModalOpen ||
+        prev.shoppingCategory !== currentCustomerSnapshot.shoppingCategory ||
+        prev.shoppingSubCategory !== currentCustomerSnapshot.shoppingSubCategory ||
+        prev.genderFilter !== currentCustomerSnapshot.genderFilter);
     const replacingOrderSuccess =
       prev.selectedProductId === currentCustomerSnapshot.selectedProductId &&
       prev.modalStep === 'checkout' &&
@@ -1663,16 +1731,26 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     }
 
     const targetUrlObj = new URL(window.location.href);
-    if (/^\/product\//i.test(targetUrlObj.pathname)) {
-      targetUrlObj.pathname = '/';
+    targetUrlObj.searchParams.delete('product');
+    targetUrlObj.searchParams.delete('category');
+    targetUrlObj.searchParams.delete('gender');
+    targetUrlObj.searchParams.delete('sub');
+
+    let nextPath = '/';
+    if (selectedProduct) {
+      nextPath = buildProductPath(selectedProduct);
+    } else if (portalView === 'shop' && !viewingSellerId) {
+      nextPath = buildBrowsePath({
+        gender: genderFilter,
+        category: shoppingCategory,
+        subCategory: shoppingSubCategory,
+      });
     }
-    if (currentCustomerSnapshot.selectedProductId) {
-      targetUrlObj.searchParams.set(
-        'product',
-        currentCustomerSnapshot.selectedProductId
-      );
-    } else if (prev.selectedProductId !== null || handledQueryProductRef.current) {
-      targetUrlObj.searchParams.delete('product');
+    const [cleanPathname, cleanSearch = ''] = nextPath.split('?');
+    targetUrlObj.pathname = cleanPathname || '/';
+    if (cleanSearch) {
+      const cleanParams = new URLSearchParams(cleanSearch);
+      cleanParams.forEach((v, k) => targetUrlObj.searchParams.set(k, v));
     }
     const targetUrl =
       targetUrlObj.pathname + targetUrlObj.search + targetUrlObj.hash;
@@ -1694,7 +1772,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     }
 
     prevCustomerSnapRef.current = currentCustomerSnapshot;
-  }, [currentCustomerSnapshot]);
+  }, [currentCustomerSnapshot, selectedProduct, portalView, viewingSellerId, genderFilter, shoppingCategory, shoppingSubCategory]);
 
   useEffect(() => {
     const handlePopState = (e: PopStateEvent) => {
@@ -1738,6 +1816,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         setSortSheetOpen(customerState.activeSheet === 'sort');
         setGenderSheetOpen(customerState.activeSheet === 'gender');
         setFiltersSheetOpen(customerState.activeSheet === 'filters');
+        if (customerState.shoppingCategory !== undefined) {
+          setShoppingCategory(customerState.shoppingCategory);
+        }
+        if (customerState.shoppingSubCategory !== undefined) {
+          setShoppingSubCategory(customerState.shoppingSubCategory);
+        }
+        if (customerState.genderFilter !== undefined) {
+          setGenderFilter(customerState.genderFilter);
+        }
 
         if (customerState.selectedProductId) {
           const found =
@@ -1765,19 +1852,22 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         return;
       }
 
-      const rootSig = 'shop||||||';
+      const rootSnap: CustomerHistorySnapshot = {
+        ggType: 'customer-state',
+        portalView: 'shop',
+        viewingSellerId: null,
+        accountTab: 'cart',
+        selectedProductId: null,
+        modalStep: 'detail',
+        authModalOpen: false,
+        activeSheet: null,
+        shoppingCategory: 'ALL',
+        shoppingSubCategory: 'ALL',
+        genderFilter: 'ALL',
+      };
+      const rootSig = buildCustomerSig(rootSnap);
       if (buildCustomerSig(prevCustomerSnapRef.current) !== rootSig) {
         customerDepthRef.current = 0;
-        const rootSnap: CustomerHistorySnapshot = {
-          ggType: 'customer-state',
-          portalView: 'shop',
-          viewingSellerId: null,
-          accountTab: 'cart',
-          selectedProductId: null,
-          modalStep: 'detail',
-          authModalOpen: false,
-          activeSheet: null,
-        };
         skipCustomerPushRef.current = true;
         prevCustomerSnapRef.current = rootSnap;
         setPortalView('shop');
@@ -1791,6 +1881,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         setSortSheetOpen(false);
         setGenderSheetOpen(false);
         setFiltersSheetOpen(false);
+        setShoppingCategory('ALL');
+        setShoppingSubCategory('ALL');
+        setGenderFilter('ALL');
         try {
           window.history.replaceState(
             rootSnap,
@@ -2727,31 +2820,43 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
   useEffect(() => {
     if (handledQueryProductRef.current || shoppingItems.length === 0) return;
-    const params = new URLSearchParams(window.location.search);
-    const queryProdId = (params.get('product') || '').trim();
-    const pathMatch = window.location.pathname.match(/^\/product\/([^/]+)/i);
-    const pathSlugOrId = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
-    const sharedProductKey = queryProdId || pathSlugOrId;
+    const parsed = parseStorefrontUrl(
+      window.location.href,
+      storefrontCategoryOptions
+    );
+    const sharedProductKey = parsed.productKey;
     if (!sharedProductKey) return;
 
-    const toSlug = (val: string) =>
-      val
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-    const targetLower = sharedProductKey.toLowerCase();
-    const targetSlug = toSlug(sharedProductKey);
-
-    const match = shoppingItems.find(
-      (i) =>
-        i.id === sharedProductKey ||
-        i.catalogProductId === sharedProductKey ||
-        i.id.toLowerCase() === targetLower ||
-        (i.catalogProductId || '').toLowerCase() === targetLower ||
-        `cat-${sharedProductKey}`.toLowerCase() === i.id.toLowerCase() ||
-        (Boolean(targetSlug) && toSlug(i.name) === targetSlug)
+    const idCandidates = Array.from(
+      new Set(
+        [parsed.extractedId, sharedProductKey]
+          .map((v) => v.trim().toLowerCase())
+          .filter(Boolean)
+      )
     );
+
+    let match = shoppingItems.find((i) => {
+      const iId = i.id.toLowerCase();
+      const iCatId = (i.catalogProductId || '').toLowerCase();
+      const iNum = (i.productNumber || '').toLowerCase();
+      return idCandidates.some(
+        (cand) =>
+          iId === cand ||
+          iCatId === cand ||
+          `cat-${cand}` === iId ||
+          (Boolean(iNum) && iNum === cand)
+      );
+    });
+
+    if (!match) {
+      const targetSlug = parsed.extractedSlug || slugifySeoSegment(sharedProductKey);
+      if (targetSlug) {
+        match = shoppingItems.find(
+          (i) => slugifySeoSegment(i.name) === targetSlug
+        );
+      }
+    }
+
     if (match) {
       handledQueryProductRef.current = true;
       setPortalView('shop');
@@ -2769,7 +2874,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       setAddressStepError('');
       setPlacedOrder(null);
     }
-  }, [shoppingItems]);
+  }, [shoppingItems, storefrontCategoryOptions]);
 
   // Track daily storefront site visits (unique browser sessions per day, guest vs logged-in, total views)
   useEffect(() => {
@@ -2965,13 +3070,50 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       if (tag) tag.remove();
     };
 
+    const upsertCanonical = (href: string) => {
+      let link = document.head.querySelector<HTMLLinkElement>(
+        'link[rel="canonical"]'
+      );
+      if (!link) {
+        link = document.createElement('link');
+        link.setAttribute('rel', 'canonical');
+        document.head.appendChild(link);
+      }
+      link.setAttribute('href', href);
+    };
+
+    const upsertJsonLd = (payload: Record<string, unknown> | null) => {
+      document.head
+        .querySelectorAll('script[type="application/ld+json"]')
+        .forEach((node) => {
+          if (node.id !== 'gg-seo-jsonld') node.remove();
+        });
+      let script = document.getElementById(
+        'gg-seo-jsonld'
+      ) as HTMLScriptElement | null;
+      if (!payload) {
+        if (script) script.remove();
+        return;
+      }
+      if (!script) {
+        script = document.createElement('script');
+        script.id = 'gg-seo-jsonld';
+        script.type = 'application/ld+json';
+        document.head.appendChild(script);
+      }
+      script.textContent = JSON.stringify(payload);
+    };
+
     const toSocialOgImage = (rawUrl: string): string => {
       let url = rawUrl.trim();
       if (!url || isVideoUrl(url) || url.startsWith('blob:')) return '';
       if (url.startsWith('//')) url = `https:${url}`;
       else if (url.startsWith('/')) url = `${window.location.origin}${url}`;
       if (!/^https?:\/\//i.test(url)) return '';
-      if (url.toLowerCase().startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(url)) {
+      if (
+        url.toLowerCase().startsWith('http://') &&
+        !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(url)
+      ) {
         url = `https://${url.slice('http://'.length)}`;
       }
       const marker = '/image/upload/';
@@ -3003,27 +3145,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     const httpsOrigin = /^http:\/\/(localhost|127\.0\.0\.1)/i.test(origin)
       ? origin
       : origin.replace(/^http:\/\//i, 'https://');
-    const defaultTitle = 'Glamour Galleria - Online Shopping';
-    const defaultDescription =
-      'Glamour Galleria - Online Shopping. Your Style, Our Priority.';
     const defaultImage = `${httpsOrigin}/pwa-512x512.png`;
 
     if (selectedProduct) {
-      const cleanedDesc = String(selectedProduct.description || '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const priceText = formatCurrency(selectedProduct.price, sym);
-      const rawProductDesc =
-        selectedProduct.price > 0 && cleanedDesc
-          ? `${priceText} — ${cleanedDesc}`
-          : cleanedDesc ||
-            (selectedProduct.price > 0
-              ? `${priceText} — Shop ${selectedProduct.name} on Glamour Galleria.`
-              : `${selectedProduct.name} on Glamour Galleria.`);
-      const productDescription =
-        rawProductDesc.length > 180
-          ? `${rawProductDesc.slice(0, 177).trim()}...`
-          : rawProductDesc;
       const rawCandidates = [
         ...(Array.isArray(selectedProduct.imageDataUrls)
           ? selectedProduct.imageDataUrls
@@ -3053,9 +3177,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           continue;
         }
         if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(raw)) {
-          const proxy = `${httpsOrigin}/api/product-image?id=${encodeURIComponent(selectedProduct.id)}${
-            idx > 0 ? `&idx=${idx}` : ''
-          }`;
+          const proxy = `${httpsOrigin}/api/product-image?id=${encodeURIComponent(
+            selectedProduct.id
+          )}${idx > 0 ? `&idx=${idx}` : ''}`;
           if (!seenOut.has(proxy)) {
             seenOut.add(proxy);
             resolvedImages.push(proxy);
@@ -3065,17 +3189,42 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
       const primaryHttpImage = resolvedImages[0] || defaultImage;
       const extraHttpImages = resolvedImages.slice(1);
-      const shareUrl = `${httpsOrigin}/?product=${encodeURIComponent(selectedProduct.id)}`;
+      const canonicalProductId =
+        selectedProduct.catalogProductId || selectedProduct.id;
+      const ratingSummary = ratingSummaryByProductId.get(canonicalProductId);
 
-      document.title = `${selectedProduct.name} | Glamour Galleria`;
-      upsertMeta('name', 'description', productDescription);
+      const seo = buildProductSeoMeta({
+        id: selectedProduct.id,
+        name: selectedProduct.name,
+        category: selectedProduct.category,
+        audience: selectedProduct.audience,
+        price: selectedProduct.price,
+        description: selectedProduct.description,
+        stockQty: selectedProduct.stockQty,
+        images: resolvedImages.length > 0 ? resolvedImages : [defaultImage],
+        origin: httpsOrigin,
+        currencySymbol: sym,
+        ratingAvg: ratingSummary?.avg,
+        ratingCount: ratingSummary?.count,
+      });
+
+      document.title = seo.title;
+      upsertCanonical(seo.canonicalUrl);
+      upsertMeta('name', 'robots', 'index, follow');
+      upsertMeta('name', 'description', seo.description);
       upsertMeta('property', 'og:locale', 'en_IN');
-      upsertMeta('property', 'og:title', selectedProduct.name);
-      upsertMeta('property', 'og:description', productDescription);
+      upsertMeta('property', 'og:site_name', 'Glamour Galleria');
+      upsertMeta('property', 'og:title', seo.ogTitle);
+      upsertMeta('property', 'og:description', seo.description);
       upsertMeta('property', 'og:type', 'product');
-      upsertMeta('property', 'og:url', shareUrl);
+      upsertMeta('property', 'og:url', seo.canonicalUrl);
+      upsertMeta('property', 'product:availability', seo.availabilityOg);
       if (selectedProduct.price > 0) {
-        upsertMeta('property', 'product:price:amount', selectedProduct.price.toFixed(2));
+        upsertMeta(
+          'property',
+          'product:price:amount',
+          selectedProduct.price.toFixed(2)
+        );
         upsertMeta('property', 'product:price:currency', 'INR');
       } else {
         removeMeta('property', 'product:price:amount');
@@ -3107,33 +3256,148 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       }
 
       upsertMeta('name', 'twitter:card', 'summary_large_image');
-      upsertMeta('name', 'twitter:url', shareUrl);
-      upsertMeta('name', 'twitter:title', selectedProduct.name);
-      upsertMeta('name', 'twitter:description', productDescription);
+      upsertMeta('name', 'twitter:url', seo.canonicalUrl);
+      upsertMeta('name', 'twitter:title', seo.ogTitle);
+      upsertMeta('name', 'twitter:description', seo.description);
       upsertMeta('name', 'twitter:image', primaryHttpImage);
       upsertMeta('name', 'twitter:image:alt', selectedProduct.name);
-    } else {
-      document.title = defaultTitle;
-      upsertMeta('name', 'description', defaultDescription);
-      upsertMeta('property', 'og:title', defaultTitle);
-      upsertMeta('property', 'og:description', defaultDescription);
+      upsertJsonLd(seo.jsonLd);
+      return;
+    }
+
+    removeMeta('property', 'product:price:amount');
+    removeMeta('property', 'product:price:currency');
+    removeMeta('property', 'product:availability');
+
+    if (
+      portalView === 'shop' &&
+      !viewingSellerId &&
+      (shoppingCategory !== 'ALL' || genderFilter !== 'ALL')
+    ) {
+      const minPrice = filteredShoppingItems.reduce((min, item) => {
+        if (item.price > 0 && (min === 0 || item.price < min)) return item.price;
+        return min;
+      }, 0);
+      const seo = buildCategorySeoMeta({
+        gender: genderFilter,
+        category: shoppingCategory,
+        subCategory: shoppingSubCategory,
+        origin: httpsOrigin,
+        itemCount: filteredShoppingItems.length,
+        minPrice,
+        currencySymbol: sym,
+      });
+
+      document.title = seo.title;
+      upsertCanonical(seo.canonicalUrl);
+      upsertMeta('name', 'robots', 'index, follow');
+      upsertMeta('name', 'description', seo.description);
+      upsertMeta('property', 'og:locale', 'en_IN');
+      upsertMeta('property', 'og:site_name', 'Glamour Galleria');
+      upsertMeta('property', 'og:title', seo.title);
+      upsertMeta('property', 'og:description', seo.description);
       upsertMeta('property', 'og:type', 'website');
-      upsertMeta('property', 'og:url', `${httpsOrigin}/`);
+      upsertMeta('property', 'og:url', seo.canonicalUrl);
       upsertMeta('property', 'og:image', defaultImage);
       upsertMeta('property', 'og:image:secure_url', defaultImage);
       upsertMeta('property', 'og:image:width', '512');
       upsertMeta('property', 'og:image:height', '512');
-      upsertMeta('property', 'og:image:alt', defaultTitle);
+      upsertMeta('property', 'og:image:alt', seo.title);
       upsertMeta('name', 'twitter:card', 'summary_large_image');
-      upsertMeta('name', 'twitter:url', `${httpsOrigin}/`);
-      upsertMeta('name', 'twitter:title', defaultTitle);
-      upsertMeta('name', 'twitter:description', defaultDescription);
+      upsertMeta('name', 'twitter:url', seo.canonicalUrl);
+      upsertMeta('name', 'twitter:title', seo.title);
+      upsertMeta('name', 'twitter:description', seo.description);
       upsertMeta('name', 'twitter:image', defaultImage);
-      upsertMeta('name', 'twitter:image:alt', defaultTitle);
-      removeMeta('property', 'product:price:amount');
-      removeMeta('property', 'product:price:currency');
+      upsertMeta('name', 'twitter:image:alt', seo.title);
+      upsertJsonLd(seo.jsonLd);
+      return;
     }
-  }, [selectedProduct, sym]);
+
+    const homeSeo = buildHomeSeoMeta({
+      origin: httpsOrigin,
+      businessName: settings?.businessName || 'Glamour Galleria',
+    });
+
+    if (portalView !== 'shop' || viewingSellerId) {
+      const subTitle =
+        portalView === 'seller-profile' && viewingSellerProfile?.sellerName
+          ? `${viewingSellerProfile.sellerName} | Glamour Galleria`
+          : portalView === 'seller-hub'
+            ? 'Seller Hub | Glamour Galleria'
+            : portalView === 'account'
+              ? 'My Account | Glamour Galleria'
+              : portalView === 'favorites'
+                ? 'My Wishlist | Glamour Galleria'
+                : portalView === 'help-center'
+                  ? 'Help Center | Glamour Galleria'
+                  : portalView === 'refer-earn'
+                    ? 'Refer & Earn | Glamour Galleria'
+                    : homeSeo.title;
+
+      document.title = subTitle;
+      upsertCanonical(homeSeo.canonicalUrl);
+      upsertMeta(
+        'name',
+        'robots',
+        portalView === 'account' || portalView === 'favorites'
+          ? 'noindex, nofollow'
+          : 'index, follow'
+      );
+      upsertMeta('name', 'description', homeSeo.description);
+      upsertMeta('property', 'og:title', subTitle);
+      upsertMeta('property', 'og:description', homeSeo.description);
+      upsertMeta('property', 'og:type', 'website');
+      upsertMeta('property', 'og:url', homeSeo.canonicalUrl);
+      upsertMeta('property', 'og:image', defaultImage);
+      upsertMeta('property', 'og:image:secure_url', defaultImage);
+      upsertMeta('property', 'og:image:width', '512');
+      upsertMeta('property', 'og:image:height', '512');
+      upsertMeta('property', 'og:image:alt', subTitle);
+      upsertMeta('name', 'twitter:card', 'summary_large_image');
+      upsertMeta('name', 'twitter:url', homeSeo.canonicalUrl);
+      upsertMeta('name', 'twitter:title', subTitle);
+      upsertMeta('name', 'twitter:description', homeSeo.description);
+      upsertMeta('name', 'twitter:image', defaultImage);
+      upsertMeta('name', 'twitter:image:alt', subTitle);
+      upsertJsonLd(null);
+      return;
+    }
+
+    document.title = homeSeo.title;
+    upsertCanonical(homeSeo.canonicalUrl);
+    upsertMeta('name', 'robots', 'index, follow');
+    upsertMeta('name', 'description', homeSeo.description);
+    upsertMeta('property', 'og:locale', 'en_IN');
+    upsertMeta('property', 'og:site_name', 'Glamour Galleria');
+    upsertMeta('property', 'og:title', homeSeo.title);
+    upsertMeta('property', 'og:description', homeSeo.description);
+    upsertMeta('property', 'og:type', 'website');
+    upsertMeta('property', 'og:url', homeSeo.canonicalUrl);
+    upsertMeta('property', 'og:image', defaultImage);
+    upsertMeta('property', 'og:image:secure_url', defaultImage);
+    upsertMeta('property', 'og:image:width', '512');
+    upsertMeta('property', 'og:image:height', '512');
+    upsertMeta('property', 'og:image:alt', homeSeo.title);
+    upsertMeta('name', 'twitter:card', 'summary_large_image');
+    upsertMeta('name', 'twitter:url', homeSeo.canonicalUrl);
+    upsertMeta('name', 'twitter:title', homeSeo.title);
+    upsertMeta('name', 'twitter:description', homeSeo.description);
+    upsertMeta('name', 'twitter:image', defaultImage);
+    upsertMeta('name', 'twitter:image:alt', homeSeo.title);
+    upsertJsonLd(homeSeo.jsonLd);
+  }, [
+    selectedProduct,
+    shoppingCategory,
+    shoppingSubCategory,
+    genderFilter,
+    portalView,
+    viewingSellerId,
+    viewingSellerProfile?.sellerName,
+    filteredShoppingItems,
+    ratingSummaryByProductId,
+    settings?.businessName,
+    sym,
+  ]);
 
   useEffect(() => {
     const isShopFeedActive =
@@ -3197,6 +3461,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     setSelectedProduct(null);
     setOrderError('');
     setPlacedOrder(null);
+    const nextBrowseUrl = buildBrowsePath({
+      gender: genderFilter,
+      category: shoppingCategory,
+      subCategory: shoppingSubCategory,
+    });
     const nextSnap: CustomerHistorySnapshot = {
       ...prevCustomerSnapRef.current,
       selectedProductId: null,
@@ -3205,9 +3474,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     if (window.location.search.includes('product=')) {
       const url = new URL(window.location.href);
       url.searchParams.delete('product');
+      const [cleanPathname, cleanSearch = ''] = nextBrowseUrl.split('?');
+      url.pathname = cleanPathname || '/';
+      if (cleanSearch) {
+        const cleanParams = new URLSearchParams(cleanSearch);
+        cleanParams.forEach((v, k) => url.searchParams.set(k, v));
+      }
       window.history.replaceState(nextSnap, '', url.pathname + url.search + url.hash);
     } else if (/^\/product\//i.test(window.location.pathname)) {
-      window.history.replaceState(nextSnap, '', '/');
+      window.history.replaceState(nextSnap, '', nextBrowseUrl);
     }
   };
 
@@ -3216,7 +3491,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       /^http:\/\/(localhost|127\.0\.0\.1)/i.test(window.location.origin)
         ? window.location.origin
         : window.location.origin.replace(/^http:\/\//i, 'https://');
-    const shareUrl = `${shareOrigin}/?product=${encodeURIComponent(item.id)}`;
+    const shareUrl = `${shareOrigin}${buildProductPath(item)}`;
 
     const rawCandidates = [
       ...(Array.isArray(item.imageDataUrls) ? item.imageDataUrls : []),
@@ -7711,9 +7986,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         },
                       ],
                       customer: loggedInCustomer,
-                      productUrl: `${window.location.origin}/?product=${encodeURIComponent(
-                        selectedProduct.id
-                      )}`,
+                      productUrl: `${window.location.origin}${buildProductPath(selectedProduct)}`,
                     })}
                     target="_blank"
                     rel="noopener noreferrer"

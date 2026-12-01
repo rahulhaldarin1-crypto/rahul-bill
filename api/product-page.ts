@@ -12,9 +12,98 @@ const FIREBASE_PROJECT_ID =
 const DEFAULT_SITE_URL = 'https://glamourgalleria.top';
 const DEFAULT_TITLE = 'Glamour Galleria - Online Shopping';
 const DEFAULT_DESCRIPTION =
-  'Glamour Galleria - Online Shopping. Your Style, Our Priority.';
+  "Shop Women's sarees, kurtis, jewellery, Men's apparel & Unisex perfumes at Glamour Galleria. Great prices, quality styles & fast delivery.";
 const DEFAULT_IMAGE_PATH = '/pwa-512x512.png';
 const VIDEO_URL_REGEX = /\.(mp4|webm|mov|m4v|ogg|ogv|avi|mkv)(\?.*)?$/i;
+
+const KNOWN_PRODUCT_CATEGORIES = [
+  "Women's Clothing",
+  'Saree',
+  'Cosmetics',
+  'Top',
+  'Kurti',
+  'Winter Collection',
+  "Women's Jewellery",
+  'Cosmetics & Beauty Products',
+  'Perfumes & Fragrances',
+  "Women's Innerwear",
+  'Fashion Accessories',
+  'Bottom Wear',
+  'Nightwear & Loungewear',
+  'Activewear & Sportswear',
+  'Maternity & Nursing',
+  'Bridal & Ethnic Wear',
+  'Skincare',
+  'Hair Care & Styling',
+  'Personal Care & Hygiene',
+  'Bags & Wallets',
+  'Jacket',
+  'Sweater',
+  'Trouser',
+  'Half Pant',
+  'Full Pant',
+  'Shirts',
+  'T-Shirts',
+  'Jeans',
+  "Men's Ethnic / Kurta",
+  'Watches & Accessories',
+  "Men's Perfumes & Grooming",
+  'Footwear',
+  'Sunglasses & Eyewear',
+  'Bags & Backpacks',
+  'Caps & Hats',
+] as const;
+
+const WOMEN_CATEGORY_SET = new Set([
+  "Women's Clothing",
+  'Saree',
+  'Cosmetics',
+  'Top',
+  'Kurti',
+  'Winter Collection',
+  "Women's Jewellery",
+  'Cosmetics & Beauty Products',
+  'Perfumes & Fragrances',
+  "Women's Innerwear",
+  'Fashion Accessories',
+  'Bottom Wear',
+  'Nightwear & Loungewear',
+  'Activewear & Sportswear',
+  'Maternity & Nursing',
+  'Bridal & Ethnic Wear',
+  'Skincare',
+  'Hair Care & Styling',
+  'Personal Care & Hygiene',
+  'Bags & Wallets',
+]);
+
+const MEN_CATEGORY_SET = new Set([
+  'Winter Collection',
+  'Jacket',
+  'Sweater',
+  'Trouser',
+  'Half Pant',
+  'Full Pant',
+  'Shirts',
+  'T-Shirts',
+  'Jeans',
+  "Men's Ethnic / Kurta",
+  'Watches & Accessories',
+  "Men's Perfumes & Grooming",
+  'Footwear',
+]);
+
+const UNISEX_CATEGORY_SET = new Set([
+  'Perfumes & Fragrances',
+  'Sunglasses & Eyewear',
+  'Bags & Backpacks',
+  'Caps & Hats',
+  'Watches & Accessories',
+  'Footwear',
+  'Winter Collection',
+  'Activewear & Sportswear',
+  'Skincare',
+]);
 
 let cachedHtmlTemplate: { html: string; origin: string; fetchedAt: number } | null =
   null;
@@ -29,6 +118,9 @@ interface ResolvedProductImage {
 interface ResolvedProductMeta {
   id: string;
   name: string;
+  category: string;
+  audience: string;
+  stockQty?: number;
   description: string;
   price?: number;
   imageUrl: string;
@@ -36,6 +128,12 @@ interface ResolvedProductMeta {
   imageWidth?: number;
   imageHeight?: number;
   images: ResolvedProductImage[];
+}
+
+interface BrowseSeoContext {
+  gender: 'ALL' | 'women' | 'men' | 'unisex';
+  category: string;
+  subCategory: string;
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -46,12 +144,117 @@ function escapeHtmlAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function slugifyProductName(name: string): string {
+function slugifySeoSegment(name: string): string {
   return String(name || '')
     .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/&/g, ' ')
     .trim()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
+}
+
+function extractProductKeyParts(rawSegment: string): {
+  rawKey: string;
+  extractedId: string;
+  extractedSlug: string;
+} {
+  const rawKey = String(rawSegment || '').trim();
+  if (!rawKey) {
+    return { rawKey: '', extractedId: '', extractedSlug: '' };
+  }
+  const sepIdx = rawKey.indexOf('--');
+  if (sepIdx !== -1) {
+    const slugPart = rawKey.slice(0, sepIdx).trim();
+    const idPart = rawKey.slice(sepIdx + 2).trim();
+    if (idPart) {
+      return {
+        rawKey,
+        extractedId: idPart,
+        extractedSlug: slugifySeoSegment(slugPart),
+      };
+    }
+  }
+  return {
+    rawKey,
+    extractedId: '',
+    extractedSlug: slugifySeoSegment(rawKey),
+  };
+}
+
+function resolveGenderSlug(audience?: string, category?: string): 'women' | 'men' | 'unisex' {
+  const clean = String(audience || '').trim().toLowerCase();
+  if (clean === 'men') return 'men';
+  if (clean === 'both / unisex' || clean === 'unisex') return 'unisex';
+  if (clean === 'women') return 'women';
+  const cat = String(category || '').trim();
+  if (WOMEN_CATEGORY_SET.has(cat)) return 'women';
+  if (MEN_CATEGORY_SET.has(cat)) return 'men';
+  if (UNISEX_CATEGORY_SET.has(cat)) return 'unisex';
+  return 'women';
+}
+
+function formatCategoryDisplayContext(category?: string, gender?: string): string {
+  const cleanCategory = String(category || '').trim();
+  const g = String(gender || '').trim().toLowerCase();
+  if (!cleanCategory) {
+    if (g === 'women') return "Women's Fashion";
+    if (g === 'men') return "Men's Fashion";
+    if (g === 'unisex' || g === 'both / unisex') return 'Unisex Lifestyle & Gifts';
+    return 'Fashion & Lifestyle';
+  }
+  const catLower = cleanCategory.toLowerCase();
+  if (g === 'women') {
+    return catLower.includes('women') || catLower.includes('bridal') || catLower.includes('maternity')
+      ? cleanCategory
+      : `Women's ${cleanCategory}`;
+  }
+  if (g === 'men') {
+    return catLower.includes('men') ? cleanCategory : `Men's ${cleanCategory}`;
+  }
+  if (g === 'unisex' || g === 'both / unisex') {
+    return catLower.includes('unisex') ? cleanCategory : `Unisex ${cleanCategory}`;
+  }
+  return cleanCategory;
+}
+
+function clampSeoDescription(text: string, maxLen = 160): string {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen - 3).trim();
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cutoff = lastSpace > maxLen * 0.65 ? sliced.slice(0, lastSpace) : sliced;
+  return `${cutoff.replace(/[,.;:\-–—]+$/, '').trim()}...`;
+}
+
+function matchCategoryName(rawSlugOrName: string): string {
+  const clean = String(rawSlugOrName || '').trim();
+  if (!clean || clean.toUpperCase() === 'ALL') return 'ALL';
+  const targetSlug = slugifySeoSegment(clean);
+  for (const cat of KNOWN_PRODUCT_CATEGORIES) {
+    if (
+      cat.toLowerCase() === clean.toLowerCase() ||
+      slugifySeoSegment(cat) === targetSlug
+    ) {
+      return cat;
+    }
+  }
+  const pretty = clean
+    .replace(/-/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+  return pretty || 'ALL';
+}
+
+function buildCleanProductCanonical(
+  meta: ResolvedProductMeta,
+  origin: string
+): string {
+  const genderSlug = resolveGenderSlug(meta.audience, meta.category);
+  const catSlug = slugifySeoSegment(meta.category) || 'collection';
+  const prodSlug = slugifySeoSegment(meta.name) || 'product';
+  const rawId = String(meta.id || '').trim();
+  const seg = rawId ? `${prodSlug}--${rawId}` : prodSlug;
+  return `${origin}/product/${encodeURIComponent(genderSlug)}/${encodeURIComponent(catSlug)}/${encodeURIComponent(seg)}`;
 }
 
 function decodeFirestoreValue(val: unknown): unknown {
@@ -133,6 +336,40 @@ function extractRawUrlFromCandidate(candidate: unknown): string {
   return '';
 }
 
+function formatSocialOgImageUrl(url: string): string {
+  const marker = '/image/upload/';
+  if (!url.includes('res.cloudinary.com/') || !url.includes(marker)) {
+    return url;
+  }
+  const idx = url.indexOf(marker);
+  if (idx === -1) return url;
+
+  const prefix = url.slice(0, idx + marker.length);
+  let rest = url.slice(idx + marker.length);
+  if (/^s--[A-Za-z0-9_-]+--\//.test(rest)) {
+    return url;
+  }
+  const socialTransform = 'f_jpg,q_auto:good,w_1200,h_1200,c_pad,b_white';
+
+  while (true) {
+    const firstSlash = rest.indexOf('/');
+    if (firstSlash === -1) {
+      return `${prefix}${socialTransform}/${rest}`;
+    }
+    const firstSeg = rest.slice(0, firstSlash);
+    if (
+      !/^v\d+$/.test(firstSeg) &&
+      /(^|,)(?:f_|q_|w_|h_|c_|b_|dpr_|ar_)[a-z0-9_.:-]+/i.test(firstSeg)
+    ) {
+      rest = rest.slice(firstSlash + 1);
+      continue;
+    }
+    break;
+  }
+
+  return `${prefix}${socialTransform}/${rest}`;
+}
+
 function normalizeImageCandidateUrl(
   rawUrl: unknown,
   fallbackOrigin: string
@@ -161,40 +398,6 @@ function normalizeImageCandidateUrl(
   }
 
   return formatSocialOgImageUrl(trimmed);
-}
-
-function formatSocialOgImageUrl(url: string): string {
-  const marker = '/image/upload/';
-  if (!url.includes('res.cloudinary.com/') || !url.includes(marker)) {
-    return url;
-  }
-  const idx = url.indexOf(marker);
-  if (idx === -1) return url;
-
-  const prefix = url.slice(0, idx + marker.length);
-  let rest = url.slice(idx + marker.length);
-  if (/^s--[A-Za-z0-9_-]+--\//.test(rest)) {
-    return url;
-  }
-  const socialTransform = 'f_jpg,q_auto:good,w_1200,h_1200,c_pad,b_white';
-
-  while (true) {
-    const firstSlash = rest.indexOf('/');
-    if (firstSlash === -1) {
-      return `${prefix}${socialTransform}/${rest}`;
-    }
-    const firstSeg = rest.slice(0, firstSlash);
-    if (
-      !/^v\d+$/.test(firstSeg) &&
-      /(^|,)(?:f_|q_|w_|h_|c_|b_|dpr_|ar_|e_|g_|t_)[a-z0-9_.:-]+/i.test(firstSeg)
-    ) {
-      rest = rest.slice(firstSlash + 1);
-      continue;
-    }
-    break;
-  }
-
-  return `${prefix}${socialTransform}/${rest}`;
 }
 
 function detectImageMimeType(url: string): string | undefined {
@@ -343,8 +546,11 @@ function pickAllProductImages(
 
 function buildProductDescription(
   name: string,
+  category: string,
+  audience: string,
   rawDesc: unknown,
-  priceValue: unknown
+  priceValue: unknown,
+  stockQty?: number
 ): string {
   const cleanedDesc = String(rawDesc || '')
     .replace(/\s+/g, ' ')
@@ -356,29 +562,23 @@ function buildProductDescription(
         maximumFractionDigits: numericPrice % 1 === 0 ? 0 : 2,
       }).format(numericPrice)}`
     : '';
+  const genderSlug = resolveGenderSlug(audience, category);
+  const categoryContext = formatCategoryDisplayContext(category, genderSlug);
+  const inStock = stockQty === undefined || Number(stockQty) > 0;
+  const stockPhrase = inStock ? 'In stock' : 'Currently out of stock';
 
-  if (formattedPrice && cleanedDesc) {
-    const combined = `${formattedPrice} — ${cleanedDesc}`;
-    return combined.length > 180
-      ? `${combined.slice(0, 177).trim()}...`
-      : combined;
-  }
-  if (cleanedDesc) {
-    return cleanedDesc.length > 180
-      ? `${cleanedDesc.slice(0, 177).trim()}...`
-      : cleanedDesc;
-  }
-  if (formattedPrice) {
-    return `${formattedPrice} — Shop ${name} on Glamour Galleria.`;
-  }
-  return `${name} on Glamour Galleria.`;
+  const raw = cleanedDesc
+    ? `${name} (${categoryContext}${formattedPrice ? `, ${formattedPrice}` : ''}) at Glamour Galleria. ${stockPhrase}. ${cleanedDesc}`
+    : `Buy ${name} in ${categoryContext}${formattedPrice ? ` for ${formattedPrice}` : ''} at Glamour Galleria. ${stockPhrase} with pan-India delivery & easy ordering.`;
+  return clampSeoDescription(raw, 160);
 }
 
 function toResolvedProductMeta(
   record: Record<string, unknown>,
   fallbackOrigin: string,
   fallbackStoreImage: string,
-  overrideId?: string
+  overrideId?: string,
+  isCatalogRecord = true
 ): ResolvedProductMeta | null {
   const name = String(record.name || '').trim();
   if (!name) return null;
@@ -398,7 +598,20 @@ function toResolvedProductMeta(
 
   const priceRaw = record.sellingPrice ?? record.price;
   const priceNum = Number(priceRaw);
-  const resolvedId = overrideId || String(record.id || '').trim();
+  const rawRecordId = String(record.id || record._docId || '').trim();
+  const baseId = overrideId || rawRecordId;
+  const resolvedId =
+    isCatalogRecord && baseId && !/^cat-/i.test(baseId)
+      ? `cat-${baseId}`
+      : baseId;
+  const category = String(record.category || '').trim() || "Women's Clothing";
+  const audience = String(record.audience || '').trim();
+  const stockRaw = record.stockQty;
+  const stockQty =
+    stockRaw !== undefined && stockRaw !== null && stockRaw !== '' && Number.isFinite(Number(stockRaw))
+      ? Number(stockRaw)
+      : undefined;
+
   const images = pickAllProductImages(
     record,
     fallbackOrigin,
@@ -410,7 +623,17 @@ function toResolvedProductMeta(
   return {
     id: resolvedId,
     name,
-    description: buildProductDescription(name, record.description, priceNum),
+    category,
+    audience,
+    stockQty,
+    description: buildProductDescription(
+      name,
+      category,
+      audience,
+      record.description,
+      priceNum,
+      stockQty
+    ),
     price: Number.isFinite(priceNum) && priceNum > 0 ? priceNum : undefined,
     imageUrl: primary.url,
     imageType: primary.type,
@@ -459,12 +682,13 @@ async function resolveStoreLogoFallback(
 }
 
 async function resolveProductByKey(
-  rawKey: string,
+  rawSegment: string,
   fallbackOrigin: string
 ): Promise<{ product: ResolvedProductMeta | null; fallbackLogoUrl: string }> {
   const defaultLogo = `${fallbackOrigin}${DEFAULT_IMAGE_PATH}`;
   try {
-    const cleanKey = String(rawKey || '').trim();
+    const parts = extractProductKeyParts(rawSegment);
+    const cleanKey = (parts.extractedId || parts.rawKey).trim();
     if (!cleanKey) {
       return { product: null, fallbackLogoUrl: defaultLogo };
     }
@@ -473,7 +697,6 @@ async function resolveProductByKey(
       ? cleanKey.slice(4).trim()
       : cleanKey;
 
-    // Fetch settings/business in parallel with direct product lookup when ID looks like a Firestore document ID
     const directLookupPromise = /^[a-zA-Z0-9_-]{1,128}$/.test(strippedCatId)
       ? fetchFirestoreJson(`products/${encodeURIComponent(strippedCatId)}`)
       : Promise.resolve(null);
@@ -501,15 +724,15 @@ async function resolveProductByKey(
         decodedDirect,
         fallbackOrigin,
         fallbackLogoUrl,
-        cleanKey
+        cleanKey,
+        true
       );
       if (meta) return { product: meta, fallbackLogoUrl };
     }
 
-    // 2. Check custom shopping items in settings/business
     const normalizedTarget = cleanKey.toLowerCase();
     const normalizedStripped = strippedCatId.toLowerCase();
-    const normalizedSlug = slugifyProductName(cleanKey);
+    const normalizedSlug = parts.extractedSlug || slugifySeoSegment(cleanKey);
 
     const settingsDecoded = decodeFirestoreDocument(settingsJson);
     if (
@@ -529,20 +752,20 @@ async function resolveProductByKey(
           itemId.toLowerCase() === normalizedTarget ||
           itemId.toLowerCase() === normalizedStripped;
         const matchesSlug =
-          Boolean(normalizedSlug) && slugifyProductName(itemName) === normalizedSlug;
+          Boolean(normalizedSlug) && slugifySeoSegment(itemName) === normalizedSlug;
         if (matchesId || matchesSlug) {
           const meta = toResolvedProductMeta(
             item,
             fallbackOrigin,
             fallbackLogoUrl,
-            cleanKey
+            itemId || cleanKey,
+            false
           );
           if (meta) return { product: meta, fallbackLogoUrl };
         }
       }
     }
 
-    // 3. Paginated scan across products collection (supports slugs, productNumber, and >200 catalog products)
     let pageToken = '';
     for (let page = 0; page < 5; page += 1) {
       const queryPath = pageToken
@@ -578,13 +801,14 @@ async function resolveProductByKey(
             (docSlug.toLowerCase() === normalizedTarget ||
               docSlug.toLowerCase() === normalizedStripped));
         const matchesSlug =
-          Boolean(normalizedSlug) && slugifyProductName(docName) === normalizedSlug;
+          Boolean(normalizedSlug) && slugifySeoSegment(docName) === normalizedSlug;
         if (matchesId || matchesSlug) {
           const meta = toResolvedProductMeta(
             decoded,
             fallbackOrigin,
             fallbackLogoUrl,
-            cleanKey
+            fieldId || firestoreDocId || cleanKey,
+            true
           );
           if (meta) return { product: meta, fallbackLogoUrl };
         }
@@ -681,6 +905,7 @@ function stripExistingSeoMetaTags(html: string): string {
   return html
     .replace(/<title[^>]*>[\s\S]*?<\/title>\s*/gi, '')
     .replace(/<meta[^>]+name=["']description["'][^>]*>\s*/gi, '')
+    .replace(/<meta[^>]+name=["']robots["'][^>]*>\s*/gi, '')
     .replace(/<link[^>]+rel=["']canonical["'][^>]*>\s*/gi, '')
     .replace(/<meta[^>]+property=["']og:[^"']+["'][^>]*>\s*/gi, '')
     .replace(/<meta[^>]+property=["']product:[^"']+["'][^>]*>\s*/gi, '')
@@ -691,17 +916,88 @@ function stripExistingSeoMetaTags(html: string): string {
     );
 }
 
+function buildBrowseMetaFromContext(
+  browse: BrowseSeoContext,
+  origin: string
+): {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  jsonLd: Record<string, unknown>;
+} {
+  let path = '/';
+  if (browse.gender !== 'ALL' && browse.category !== 'ALL') {
+    path = `/shop/${browse.gender}/${slugifySeoSegment(browse.category)}`;
+  } else if (browse.gender !== 'ALL') {
+    path = `/shop/${browse.gender}`;
+  } else if (browse.category !== 'ALL') {
+    path = `/shop/category/${slugifySeoSegment(browse.category)}`;
+  }
+  if (browse.category !== 'ALL' && browse.subCategory !== 'ALL' && path !== '/') {
+    path = `${path}?sub=${encodeURIComponent(browse.subCategory)}`;
+  }
+  const canonicalUrl = `${origin}${path}`;
+
+  let contextTitle = 'Shop Collection';
+  let descTarget = 'trending fashion & lifestyle products';
+  if (browse.category !== 'ALL') {
+    const baseCategory =
+      browse.gender !== 'ALL'
+        ? formatCategoryDisplayContext(browse.category, browse.gender)
+        : browse.category;
+    contextTitle =
+      browse.subCategory !== 'ALL'
+        ? `${browse.subCategory} - ${baseCategory}`
+        : baseCategory;
+    descTarget =
+      browse.subCategory !== 'ALL'
+        ? `${browse.subCategory} in ${baseCategory}`
+        : `${baseCategory} styles`;
+  } else if (browse.gender === 'women') {
+    contextTitle = "Women's Fashion, Ethnic Wear & Beauty";
+    descTarget = "Women's sarees, kurtis, tops, jewellery & cosmetics";
+  } else if (browse.gender === 'men') {
+    contextTitle = "Men's Fashion, Shirts & Accessories";
+    descTarget = "Men's shirts, t-shirts, trousers, jackets & watches";
+  } else if (browse.gender === 'unisex') {
+    contextTitle = 'Unisex Accessories, Perfumes & Gifts';
+    descTarget = 'Unisex perfumes, sunglasses, bags & skincare';
+  }
+
+  const title = `${contextTitle} | Glamour Galleria`;
+  const description = clampSeoDescription(
+    `Explore ${descTarget} online at Glamour Galleria. Trendy quality fashion, affordable prices & fast doorstep delivery.`,
+    160
+  );
+
+  return {
+    title,
+    description,
+    canonicalUrl,
+    jsonLd: {
+      '@context': 'https://schema.org',
+      '@type': 'CollectionPage',
+      name: title,
+      description,
+      url: canonicalUrl,
+      isPartOf: {
+        '@type': 'WebSite',
+        name: 'Glamour Galleria',
+        url: `${origin}/`,
+      },
+    },
+  };
+}
+
 function injectMetaTags(
   baseHtml: string,
   meta: ResolvedProductMeta | null,
-  canonicalUrl: string,
+  browse: BrowseSeoContext | null,
+  origin: string,
   fallbackLogoUrl: string
 ): string {
   const cleaned = stripExistingSeoMetaTags(baseHtml);
 
-  const pageTitle = meta ? `${meta.name} | Glamour Galleria` : DEFAULT_TITLE;
-  const ogTitle = meta ? meta.name : DEFAULT_TITLE;
-  const description = meta ? meta.description : DEFAULT_DESCRIPTION;
   const fallbackDims = detectImageDimensions(fallbackLogoUrl);
   const fallbackImgObj: ResolvedProductImage = {
     url: fallbackLogoUrl,
@@ -709,36 +1005,94 @@ function injectMetaTags(
     width: fallbackDims.width,
     height: fallbackDims.height,
   };
-  const resolvedImageList =
-    meta && meta.images.length > 0 ? meta.images : [fallbackImgObj];
+
+  let pageTitle = DEFAULT_TITLE;
+  let ogTitle = DEFAULT_TITLE;
+  let description = DEFAULT_DESCRIPTION;
+  let canonicalUrl = `${origin}/`;
+  let ogType = 'website';
+  let resolvedImageList = [fallbackImgObj];
+  let jsonLdPayload: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'Store',
+    name: 'Glamour Galleria',
+    url: canonicalUrl,
+    description: DEFAULT_DESCRIPTION,
+    priceRange: '₹₹',
+  };
+
+  let availabilityOg = 'in stock';
+
+  if (meta) {
+    canonicalUrl = buildCleanProductCanonical(meta, origin);
+    const genderSlug = resolveGenderSlug(meta.audience, meta.category);
+    const categoryContext = formatCategoryDisplayContext(meta.category, genderSlug);
+    const priceText =
+      meta.price !== undefined
+        ? `₹${new Intl.NumberFormat('en-IN', {
+            maximumFractionDigits: meta.price % 1 === 0 ? 0 : 2,
+          }).format(meta.price)}`
+        : '';
+    const baseLabel = categoryContext ? `${meta.name} - ${categoryContext}` : meta.name;
+    const fullWithPrice = priceText ? `${baseLabel} (${priceText})` : baseLabel;
+    pageTitle =
+      fullWithPrice.length <= 68
+        ? `${fullWithPrice} | Glamour Galleria`
+        : priceText && `${meta.name} (${priceText})`.length <= 68
+          ? `${meta.name} (${priceText}) | Glamour Galleria`
+          : `${meta.name} | Glamour Galleria`;
+    ogTitle = priceText ? `${meta.name} (${priceText})` : meta.name;
+    description = meta.description;
+    ogType = 'product';
+    resolvedImageList = meta.images.length > 0 ? meta.images : [fallbackImgObj];
+
+    const inStock = meta.stockQty === undefined || Number(meta.stockQty) > 0;
+    const availabilitySchema = inStock
+      ? 'https://schema.org/InStock'
+      : 'https://schema.org/OutOfStock';
+    availabilityOg = inStock ? 'in stock' : 'out of stock';
+
+    jsonLdPayload = {
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: meta.name,
+      image: resolvedImageList.map((img) => img.url),
+      description,
+      sku: meta.id,
+      productID: meta.id,
+      category: categoryContext,
+      brand: {
+        '@type': 'Brand',
+        name: 'Glamour Galleria',
+      },
+      offers: {
+        '@type': 'Offer',
+        url: canonicalUrl,
+        priceCurrency: 'INR',
+        ...(meta.price !== undefined ? { price: meta.price.toFixed(2) } : {}),
+        itemCondition: 'https://schema.org/NewCondition',
+        availability: availabilitySchema,
+      },
+    };
+  } else if (browse && (browse.gender !== 'ALL' || browse.category !== 'ALL')) {
+    const browseSeo = buildBrowseMetaFromContext(browse, origin);
+    pageTitle = browseSeo.title;
+    ogTitle = browseSeo.title;
+    description = browseSeo.description;
+    canonicalUrl = browseSeo.canonicalUrl;
+    jsonLdPayload = browseSeo.jsonLd;
+  }
+
   const primaryImage = resolvedImageList[0];
   const extraImages = resolvedImageList.slice(1);
-  const ogType = meta ? 'product' : 'website';
 
   let structuredDataLine = '';
-  if (meta) {
-    try {
-      structuredDataLine = `    <script type="application/ld+json">${JSON.stringify({
-        '@context': 'https://schema.org',
-        '@type': 'Product',
-        name: meta.name,
-        image: resolvedImageList.map((img) => img.url),
-        description,
-        ...(meta.price !== undefined
-          ? {
-              offers: {
-                '@type': 'Offer',
-                url: canonicalUrl,
-                priceCurrency: 'INR',
-                price: meta.price.toFixed(2),
-                availability: 'https://schema.org/InStock',
-              },
-            }
-          : {}),
-      }).replace(/</g, '\\u003c')}</script>`;
-    } catch {
-      structuredDataLine = '';
-    }
+  try {
+    structuredDataLine = `    <script id="gg-seo-jsonld" type="application/ld+json">${JSON.stringify(
+      jsonLdPayload
+    ).replace(/</g, '\\u003c')}</script>`;
+  } catch {
+    structuredDataLine = '';
   }
 
   const buildOgImageTags = (img: ResolvedProductImage, includeAlt: boolean): string[] => [
@@ -760,6 +1114,7 @@ function injectMetaTags(
 
   const tags = [
     `    <title>${escapeHtmlAttr(pageTitle)}</title>`,
+    `    <meta name="robots" content="index, follow" />`,
     `    <meta name="description" content="${escapeHtmlAttr(description)}" />`,
     `    <link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
     `    <meta property="og:locale" content="en_IN" />`,
@@ -772,10 +1127,10 @@ function injectMetaTags(
       ? [
           `    <meta property="product:price:amount" content="${meta.price.toFixed(2)}" />`,
           `    <meta property="product:price:currency" content="INR" />`,
-          `    <meta property="product:availability" content="in stock" />`,
+          `    <meta property="product:availability" content="${availabilityOg}" />`,
         ]
       : meta
-        ? [`    <meta property="product:availability" content="in stock" />`]
+        ? [`    <meta property="product:availability" content="${availabilityOg}" />`]
         : []),
     ...buildOgImageTags(primaryImage, true),
     ...extraImages.flatMap((img) => buildOgImageTags(img, false)),
@@ -845,6 +1200,50 @@ function safeParseRequestUrl(rawUrl: string | undefined, origin: string): URL | 
   }
 }
 
+function parseBrowseContext(parsedUrl: URL | null): BrowseSeoContext | null {
+  if (!parsedUrl) return null;
+  const pathname = parsedUrl.pathname || '/';
+  const subCategory = (parsedUrl.searchParams.get('sub') || '').trim() || 'ALL';
+  const shopMatch = pathname.match(/^\/shop\/(.+?)\/?$/i);
+
+  let gender: 'ALL' | 'women' | 'men' | 'unisex' = 'ALL';
+  let category = 'ALL';
+
+  if (shopMatch) {
+    const segments = shopMatch[1]
+      .split('/')
+      .map((s) => safeDecodeURIComponent(s).trim())
+      .filter(Boolean);
+    if (segments.length >= 1) {
+      const first = segments[0].toLowerCase();
+      if (first === 'category' && segments[1]) {
+        category = matchCategoryName(segments[1]);
+      } else if (first === 'women' || first === 'men' || first === 'unisex') {
+        gender = first;
+        if (segments[1]) {
+          category = matchCategoryName(segments[1]);
+        }
+      } else {
+        category = matchCategoryName(segments[0]);
+      }
+    }
+    return { gender, category, subCategory };
+  }
+
+  const qGender = (parsedUrl.searchParams.get('gender') || '').trim().toLowerCase();
+  const qCat = (parsedUrl.searchParams.get('category') || '').trim();
+  if (qGender === 'women' || qGender === 'men' || qGender === 'unisex') {
+    gender = qGender;
+  }
+  if (qCat) {
+    category = matchCategoryName(qCat);
+  }
+  if (gender !== 'ALL' || category !== 'ALL') {
+    return { gender, category, subCategory };
+  }
+  return null;
+}
+
 export default async function handler(
   req: VercelRequest,
   res: VercelResponse
@@ -865,33 +1264,35 @@ export default async function handler(
       : queryObj.slug;
 
     const urlProduct = parsedUrl?.searchParams.get('product') || '';
-    const pathMatch = (parsedUrl?.pathname || '').match(/^\/product\/([^/?#]+)/i);
-    const pathSlug = pathMatch ? safeDecodeURIComponent(pathMatch[1]) : '';
+    const pathMatch = (parsedUrl?.pathname || '').match(/^\/product\/(.+?)\/?$/i);
+    const pathSegments = pathMatch
+      ? pathMatch[1]
+          .split('/')
+          .map((s) => safeDecodeURIComponent(s).trim())
+          .filter(Boolean)
+      : [];
+    const pathSlug = pathSegments.length > 0 ? pathSegments[pathSegments.length - 1] : '';
 
     const productKey = String(
       queryProduct || urlProduct || querySlug || pathSlug || ''
     ).trim();
-
-    const canonicalUrl = productKey
-      ? pathSlug || querySlug
-        ? `${origin}/product/${encodeURIComponent(productKey)}`
-        : `${origin}/?product=${encodeURIComponent(productKey)}`
-      : `${origin}/`;
+    const browseCtx = productKey ? null : parseBrowseContext(parsedUrl);
 
     const [baseHtml, resolved] = await Promise.all([
       getHtmlTemplate(origin),
       productKey
         ? resolveProductByKey(productKey, origin)
-        : Promise.resolve({
+        : resolveStoreLogoFallback(origin).then((fallbackLogoUrl) => ({
             product: null,
-            fallbackLogoUrl: `${origin}${DEFAULT_IMAGE_PATH}`,
-          }),
+            fallbackLogoUrl,
+          })),
     ]);
 
     const html = injectMetaTags(
       baseHtml,
       resolved.product,
-      canonicalUrl,
+      browseCtx,
+      origin,
       resolved.fallbackLogoUrl
     );
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -911,7 +1312,8 @@ export default async function handler(
       const fallbackHtml = injectMetaTags(
         baseHtml,
         null,
-        `${origin}/`,
+        null,
+        origin,
         `${origin}${DEFAULT_IMAGE_PATH}`
       );
       res.setHeader('Content-Type', 'text/html; charset=utf-8');

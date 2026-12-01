@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /admin
+Disallow: /*mode=admin*
 
 Sitemap: https://glamourgalleria.top/sitemap.xml

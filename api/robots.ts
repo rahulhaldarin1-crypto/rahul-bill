@@ -3,6 +3,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 const ROBOTS_TXT = [
   'User-agent: *',
   'Allow: /',
+  'Disallow: /admin',
+  'Disallow: /*mode=admin*',
   '',
   'Sitemap: https://glamourgalleria.top/sitemap.xml',
   '',
