@@ -26,6 +26,7 @@ import {
   MessageSquare,
   Minus,
   Package,
+  PackageSearch,
   Plus,
   QrCode,
   Search,
@@ -146,6 +147,7 @@ import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 import { ReferEarnView } from './ReferEarnView';
 import { SellerHubView } from './SellerHubView';
 import { SubscriptionPurchaseModal } from './SubscriptionPurchaseModal';
+import { TrackOrderModal } from './TrackOrderModal';
 
 interface StartPortalProps {
   settings?: BusinessSettings;
@@ -477,6 +479,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const [pendingOnboardingUser, setPendingOnboardingUser] =
     useState<GoogleOnboardingSeed | null>(null);
   const [subscriptionModalOpen, setSubscriptionModalOpen] = useState(false);
+  const [trackOrderOpen, setTrackOrderOpen] = useState(false);
   const [autoCycleShowSubscription, setAutoCycleShowSubscription] =
     useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -503,6 +506,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         setGenderSheetOpen(false);
         setFiltersSheetOpen(false);
         setSubCategoryMenuOpen(false);
+        setTrackOrderOpen(false);
         setShareImagesModal(null);
       }
     };
@@ -3875,9 +3879,24 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             </div>
           </button>
 
-          {/* Top-Right Action Icons: Install App (when available), Download App, Favorites (Heart) & Profile Avatar */}
+          {/* Top-Right Action Icons: Install App (when available), Track Order, Download App, Favorites (Heart) & Profile Avatar */}
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton variant="header-chip" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuSheetOpen(false);
+                setCategoriesSheetOpen(false);
+                setTrackOrderOpen(true);
+              }}
+              aria-label="Track Order"
+              title="Track Order"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-3 rounded-full border border-[#E6D9EE] bg-white text-xs font-bold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] hover:bg-[#FAF5FF] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <PackageSearch className="w-4 h-4 text-[#7E22CE] shrink-0" />
+              <span>Track Order</span>
+            </button>
 
             <a
               href="https://drive.google.com/uc?export=download&id=1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7"
@@ -7811,6 +7830,28 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               type="button"
               onClick={() => {
                 setMenuSheetOpen(false);
+                setTrackOrderOpen(true);
+              }}
+              className="w-full min-h-[52px] flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left transition-colors cursor-pointer hover:bg-[#FDF8FC] text-[#1F122B]"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#FAF5FF] text-[#6D28D9] flex items-center justify-center shrink-0">
+                  <PackageSearch className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-bold">Track Order</div>
+                  <div className="text-[11px] text-[#6B5B7B]">
+                    Check live order status, courier &amp; tracking ID
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#8E7C9E]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuSheetOpen(false);
                 setPortalView('help-center');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
@@ -8412,6 +8453,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             '₹99 Subscription request submitted! Admin approval will start your 28-day pass.'
           );
         }}
+      />
+
+      {/* Customer Storefront Order Lookup & Tracking Modal */}
+      <TrackOrderModal
+        open={trackOrderOpen}
+        onClose={() => setTrackOrderOpen(false)}
+        currencySymbol={sym}
+        defaultPhone={loggedInCustomer?.mobile || ''}
       />
 
       {/* Share Product Link & All Image URLs Fallback Modal */}

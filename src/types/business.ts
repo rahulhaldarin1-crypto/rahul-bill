@@ -480,7 +480,24 @@ export interface ExpenseRecord {
 }
 
 export type CustomerOrderStatus = 'Pending' | 'Confirmed' | 'Cancelled';
+export type OrderTrackingStatus =
+  | 'Placed'
+  | 'Confirmed'
+  | 'Packed'
+  | 'Shipped'
+  | 'Out for Delivery'
+  | 'Delivered'
+  | 'Cancelled';
 export type CustomerOrderPaymentMethod = 'COD' | 'UPI';
+
+export interface OrderTrackingHistoryEntry {
+  status: OrderTrackingStatus;
+  date: string; // DD/MM/YYYY
+  updatedAt: string;
+  trackingId?: string;
+  courierPartner?: string;
+  note?: string;
+}
 
 export interface CustomerOrderItem {
   id: string;
@@ -541,12 +558,50 @@ export interface CustomerOrder {
   paymentScreenshotDataUrl?: string;
   customerNote?: string;
   status: CustomerOrderStatus;
+  trackingStatus?: OrderTrackingStatus;
+  trackingId?: string;
+  courierPartner?: string;
+  dispatchNote?: string;
+  trackingUpdatedDate?: string; // DD/MM/YYYY
+  trackingUpdatedAt?: string;
+  trackingHistory?: OrderTrackingHistoryEntry[];
   invoiceId?: string;
   invoiceNumber?: string;
   confirmedAt?: string;
   categoryOrdersTracked?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PublicOrderTrackSummary {
+  id: string;
+  orderNumber: string;
+  orderDate: string; // DD/MM/YYYY
+  estimatedDeliveryDate?: string; // DD/MM/YYYY
+  productName: string;
+  quantity: number;
+  totalAmount: number;
+  paymentMethod: CustomerOrderPaymentMethod;
+  imageDataUrl?: string;
+  items: Array<{
+    id: string;
+    productName: string;
+    productSize?: string;
+    productColor?: string;
+    quantity: number;
+    lineTotal: number;
+    imageDataUrl?: string;
+  }>;
+  status: CustomerOrderStatus;
+  trackingStatus: OrderTrackingStatus;
+  trackingId?: string;
+  courierPartner?: string;
+  dispatchNote?: string;
+  trackingUpdatedDate: string; // DD/MM/YYYY
+  trackingUpdatedAt?: string;
+  trackingHistory: OrderTrackingHistoryEntry[];
+  customerFirstName?: string;
+  deliveryCityState?: string;
 }
 
 export type OrderExchangeRequestType = 'exchange' | 'help';

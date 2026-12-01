@@ -22,6 +22,7 @@ import {
   OrderExchangeRequest,
   OrderExchangeRequestStatus,
   OrderExchangeRequestType,
+  OrderTrackingStatus,
   PaymentMethod,
   Product,
   ProductReview,
@@ -321,6 +322,23 @@ export const api = {
 
   cancelCustomerOrder(orderId: string) {
     return firestoreService.cancelCustomerOrder(orderId);
+  },
+
+  updateCustomerOrderTracking(
+    orderId: string,
+    payload: {
+      trackingStatus: OrderTrackingStatus;
+      trackingId?: string;
+      courierPartner?: string;
+      dispatchNote?: string;
+      trackingUpdatedDate?: string;
+    }
+  ) {
+    return firestoreService.updateCustomerOrderTracking(orderId, payload);
+  },
+
+  trackCustomerOrders(params: { orderId?: string; phone?: string }) {
+    return firestoreService.trackCustomerOrders(params);
   },
 
   deleteCustomerOrder(orderId: string) {

@@ -41,12 +41,15 @@ import {
   OrderExchangeRequest,
   OrderExchangeRequestStatus,
   OrderExchangeRequestType,
+  OrderTrackingHistoryEntry,
+  OrderTrackingStatus,
   PaymentMethod,
   PaymentRecord,
   Product,
   ProductReview,
   ProductViewStatRecord,
   PublicCustomerLookupResult,
+  PublicOrderTrackSummary,
   SavedAddressEntry,
   SellerAccountStatus,
   SellerApplication,
@@ -74,12 +77,14 @@ import { resolveApiUrl } from './appMode';
 import {
   addDaysIsoDate,
   ADMIN_OTP_EMAIL,
+  ALL_ORDER_TRACKING_STATUSES,
   COD_DELIVERY_CHARGE_PER_ITEM,
   computeCategoryScore,
   DEFAULT_ADMIN_PAYMENT_SETTINGS,
   DEFAULT_ADMIN_UPI_ID,
   DEFAULT_HIGHLIGHT_CONFIG,
   DEFAULT_SETTINGS,
+  formatDateDDMMYYYY,
   formatPhoneWithPlus91,
   generateNextInvoiceNumber,
   generateProductNumber,
@@ -90,6 +95,7 @@ import {
   isMasterAdminEmail,
   isOrderWithinExchangeWindow,
   isProductHighlightActive,
+  isValidDDMMYYYY,
   mergeAdminPaymentSettings,
   mergeBusinessSettings,
   normalizeAdminPanelControl,
@@ -100,10 +106,12 @@ import {
   OTP_MAX_ATTEMPTS,
   parseAnalyticsDateToIso,
   phoneNumbersMatch,
+  resolveOrderTrackingStatus,
   resolveSubscriptionEffectiveStatus,
   resolveSubscriptionExpiresAtMs,
   SUBSCRIPTION_DURATION_DAYS,
   SUBSCRIPTION_PLAN_PRICE,
+  todayDDMMYYYY,
   todayIsoDate,
   validateAdultDateOfBirth,
   validateEnglishName,
@@ -3487,6 +3495,16 @@ export const firestoreService = {
             .join(' · ')
         : String(payload.customerNote || '').trim(),
       status: 'Pending',
+      trackingStatus: 'Placed',
+      trackingUpdatedDate: todayDDMMYYYY(),
+      trackingUpdatedAt: now,
+      trackingHistory: [
+        {
+          status: 'Placed',
+          date: todayDDMMYYYY(),
+          updatedAt: now,
+        },
+      ],
       invoiceId: '',
       invoiceNumber: '',
       confirmedAt: '',
@@ -3769,12 +3787,40 @@ export const firestoreService = {
       });
     }
 
+    const existingTrackingStatus = resolveOrderTrackingStatus(order);
+    const nextTrackingStatus: OrderTrackingStatus =
+      existingTrackingStatus === 'Placed' || existingTrackingStatus === 'Cancelled'
+        ? 'Confirmed'
+        : existingTrackingStatus;
+    const todayDmy = todayDDMMYYYY();
+    const baseHistory: OrderTrackingHistoryEntry[] =
+      Array.isArray(order.trackingHistory) && order.trackingHistory.length > 0
+        ? [...order.trackingHistory]
+        : [
+            {
+              status: 'Placed',
+              date: formatDateDDMMYYYY(order.orderDate || order.createdAt) || todayDmy,
+              updatedAt: order.createdAt || now,
+            },
+          ];
+    if (!baseHistory.some((h) => h.status === 'Confirmed')) {
+      baseHistory.push({
+        status: 'Confirmed',
+        date: todayDmy,
+        updatedAt: now,
+      });
+    }
+
     const updatedOrder: CustomerOrder = stripUndefinedDeep({
       ...order,
       clientId: nextClient.id,
       orderDate,
       estimatedDeliveryDate: deliveryDate,
       status: 'Confirmed',
+      trackingStatus: nextTrackingStatus,
+      trackingUpdatedDate: todayDmy,
+      trackingUpdatedAt: now,
+      trackingHistory: baseHistory,
       invoiceId: invoice.id,
       invoiceNumber: invoice.invoiceNumber,
       confirmedAt: now,
@@ -3834,10 +3880,35 @@ export const firestoreService = {
       const snap = await getDoc(orderRef);
       if (!snap.exists()) throw new Error('Order not found.');
       const existing = snap.data() as CustomerOrder;
+      const now = new Date().toISOString();
+      const todayDmy = todayDDMMYYYY();
+      const baseHistory: OrderTrackingHistoryEntry[] =
+        Array.isArray(existing.trackingHistory) && existing.trackingHistory.length > 0
+          ? [...existing.trackingHistory]
+          : [
+              {
+                status: resolveOrderTrackingStatus(existing),
+                date:
+                  formatDateDDMMYYYY(existing.orderDate || existing.createdAt) ||
+                  todayDmy,
+                updatedAt: existing.createdAt || now,
+              },
+            ];
+      if (baseHistory[baseHistory.length - 1]?.status !== 'Cancelled') {
+        baseHistory.push({
+          status: 'Cancelled',
+          date: todayDmy,
+          updatedAt: now,
+        });
+      }
       const updated: CustomerOrder = stripUndefinedDeep({
         ...existing,
         status: 'Cancelled',
-        updatedAt: new Date().toISOString(),
+        trackingStatus: 'Cancelled',
+        trackingUpdatedDate: todayDmy,
+        trackingUpdatedAt: now,
+        trackingHistory: baseHistory,
+        updatedAt: now,
       });
       await setDoc(orderRef, updated);
       syncRecordsToGoogleSheetsBackground({ order: updated });
@@ -3846,6 +3917,342 @@ export const firestoreService = {
       if (error instanceof Error && error.message === 'Order not found.') throw error;
       handleFirestoreError(error, OperationType.UPDATE, `${ORDERS_COL}/${orderId}`);
     }
+  },
+
+  async updateCustomerOrderTracking(
+    orderId: string,
+    payload: {
+      trackingStatus: OrderTrackingStatus;
+      trackingId?: string;
+      courierPartner?: string;
+      dispatchNote?: string;
+      trackingUpdatedDate?: string;
+    }
+  ): Promise<CustomerOrder> {
+    if (!ALL_ORDER_TRACKING_STATUSES.includes(payload.trackingStatus)) {
+      throw new Error('Please choose a valid order status.');
+    }
+    const cleanDateInput = String(payload.trackingUpdatedDate || '').trim();
+    const updatedDateDmy = cleanDateInput || todayDDMMYYYY();
+    if (!isValidDDMMYYYY(updatedDateDmy)) {
+      throw new Error('Please enter a valid updated date in DD/MM/YYYY format.');
+    }
+    const cleanTrackingId = String(payload.trackingId || '').trim().slice(0, 120);
+    const cleanCourier = String(payload.courierPartner || '').trim().slice(0, 120);
+    const cleanNote = String(payload.dispatchNote || '').trim().slice(0, 500);
+
+    const orderRef = doc(db, ORDERS_COL, orderId);
+    try {
+      const snap = await getDoc(orderRef);
+      if (!snap.exists()) throw new Error('Order not found.');
+      const existing = snap.data() as CustomerOrder;
+      const now = new Date().toISOString();
+
+      const nextStatus: CustomerOrder['status'] =
+        payload.trackingStatus === 'Cancelled'
+          ? 'Cancelled'
+          : existing.status === 'Cancelled'
+            ? existing.invoiceId
+              ? 'Confirmed'
+              : 'Pending'
+            : existing.status;
+
+      const baseHistory: OrderTrackingHistoryEntry[] =
+        Array.isArray(existing.trackingHistory) && existing.trackingHistory.length > 0
+          ? [...existing.trackingHistory]
+          : [
+              {
+                status: resolveOrderTrackingStatus(existing),
+                date:
+                  formatDateDDMMYYYY(
+                    existing.trackingUpdatedDate ||
+                      existing.orderDate ||
+                      existing.createdAt
+                  ) || updatedDateDmy,
+                updatedAt: existing.trackingUpdatedAt || existing.createdAt || now,
+              },
+            ];
+
+      const nextEntry: OrderTrackingHistoryEntry = stripUndefinedDeep({
+        status: payload.trackingStatus,
+        date: updatedDateDmy,
+        updatedAt: now,
+        trackingId: cleanTrackingId || undefined,
+        courierPartner: cleanCourier || undefined,
+        note: cleanNote || undefined,
+      });
+
+      const lastEntry = baseHistory[baseHistory.length - 1];
+      if (lastEntry && lastEntry.status === payload.trackingStatus) {
+        baseHistory[baseHistory.length - 1] = nextEntry;
+      } else {
+        baseHistory.push(nextEntry);
+      }
+
+      const updated: CustomerOrder = stripUndefinedDeep({
+        ...existing,
+        status: nextStatus,
+        trackingStatus: payload.trackingStatus,
+        trackingId: cleanTrackingId,
+        courierPartner: cleanCourier,
+        dispatchNote: cleanNote,
+        trackingUpdatedDate: updatedDateDmy,
+        trackingUpdatedAt: now,
+        trackingHistory: baseHistory,
+        updatedAt: now,
+      });
+
+      await setDoc(orderRef, updated);
+
+      // Best-effort sync with linked invoice delivery tracking if one exists
+      if (updated.invoiceId) {
+        try {
+          const invRef = doc(db, INVOICES_COL, updated.invoiceId);
+          const invSnap = await getDoc(invRef);
+          if (invSnap.exists()) {
+            const inv = invSnap.data() as Invoice;
+            const mappedDeliveryStatus: DeliveryStatus =
+              payload.trackingStatus === 'Delivered'
+                ? 'Delivered'
+                : payload.trackingStatus === 'Shipped' ||
+                    payload.trackingStatus === 'Out for Delivery'
+                  ? 'Shipped'
+                  : payload.trackingStatus === 'Cancelled'
+                    ? 'Returned'
+                    : payload.trackingStatus === 'Placed'
+                      ? 'Pending'
+                      : 'Processing';
+            const updatedInv = normalizeInvoice(
+              {
+                ...inv,
+                courierName: cleanCourier || inv.courierName || '',
+                trackingNumber: cleanTrackingId || inv.trackingNumber || '',
+                deliveryStatus: mappedDeliveryStatus,
+              },
+              inv
+            );
+            await setDoc(invRef, updatedInv);
+          }
+        } catch {
+          // Non-fatal if linked invoice sync fails
+        }
+      }
+
+      syncRecordsToGoogleSheetsBackground({ order: updated });
+      return updated;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Order not found.') throw error;
+      handleFirestoreError(error, OperationType.UPDATE, `${ORDERS_COL}/${orderId}`);
+    }
+  },
+
+  async trackCustomerOrders(params: {
+    orderId?: string;
+    phone?: string;
+  }): Promise<PublicOrderTrackSummary[]> {
+    const rawOrderId = String(params.orderId || '')
+      .trim()
+      .replace(/^#/, '');
+    const rawPhone = String(params.phone || '').trim();
+    const phoneDigits = normalizePhoneDigits(rawPhone);
+
+    if (!rawOrderId && phoneDigits.length < 6) {
+      throw new Error('Please enter an Order ID or a valid phone number.');
+    }
+
+    const foundMap = new Map<string, CustomerOrder>();
+    const addMatches = (docs: CustomerOrder[]) => {
+      for (const ord of docs) {
+        if (ord && ord.id) {
+          foundMap.set(ord.id, ord);
+        }
+      }
+    };
+
+    try {
+      if (rawOrderId) {
+        const orderCandidates = new Set<string>([
+          rawOrderId,
+          rawOrderId.toUpperCase(),
+        ]);
+        if (/^\d{1,6}$/.test(rawOrderId)) {
+          orderCandidates.add(`ORD-${rawOrderId.padStart(3, '0')}`);
+        } else if (/^ord[-_ ]?(\d+)$/i.test(rawOrderId)) {
+          const m = rawOrderId.match(/^ord[-_ ]?(\d+)$/i);
+          if (m) {
+            orderCandidates.add(`ORD-${m[1].padStart(3, '0')}`);
+          }
+        }
+
+        const queries: Array<Promise<void>> = Array.from(orderCandidates).map(
+          async (candidate) => {
+            const snap = await getDocs(
+              query(collection(db, ORDERS_COL), where('orderNumber', '==', candidate))
+            );
+            addMatches(snap.docs.map((d) => d.data() as CustomerOrder));
+          }
+        );
+
+        if (/^[a-zA-Z0-9_-]{4,128}$/.test(rawOrderId)) {
+          queries.push(
+            getDoc(doc(db, ORDERS_COL, rawOrderId)).then((snap) => {
+              if (snap.exists()) {
+                addMatches([snap.data() as CustomerOrder]);
+              }
+            })
+          );
+        }
+
+        await Promise.all(queries);
+      } else if (phoneDigits.length >= 6) {
+        const last10 = phoneDigits.length > 10 ? phoneDigits.slice(-10) : phoneDigits;
+        const phoneCandidates = Array.from(
+          new Set(
+            [
+              rawPhone,
+              phoneDigits,
+              last10,
+              last10.length === 10 ? `+91 ${last10.slice(0, 5)} ${last10.slice(5)}` : '',
+              last10.length === 10 ? `+91${last10}` : '',
+              formatPhoneWithPlus91(rawPhone),
+            ].filter(Boolean)
+          )
+        );
+
+        const queries: Array<Promise<void>> = [
+          getDocs(
+            query(collection(db, ORDERS_COL), where('normalizedPhone', '==', last10))
+          ).then((snap) => addMatches(snap.docs.map((d) => d.data() as CustomerOrder))),
+          ...(phoneDigits !== last10
+            ? [
+                getDocs(
+                  query(
+                    collection(db, ORDERS_COL),
+                    where('normalizedPhone', '==', phoneDigits)
+                  )
+                ).then((snap) =>
+                  addMatches(snap.docs.map((d) => d.data() as CustomerOrder))
+                ),
+              ]
+            : []),
+          ...phoneCandidates.map((cand) =>
+            getDocs(
+              query(collection(db, ORDERS_COL), where('customerPhone', '==', cand))
+            ).then((snap) => addMatches(snap.docs.map((d) => d.data() as CustomerOrder)))
+          ),
+        ];
+
+        await Promise.all(queries);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, ORDERS_COL);
+    }
+
+    let matched = Array.from(foundMap.values());
+    if (phoneDigits.length >= 6) {
+      matched = matched.filter(
+        (o) =>
+          phoneNumbersMatch(o.customerPhone, rawPhone) ||
+          phoneNumbersMatch(o.customerWhatsapp, rawPhone) ||
+          phoneNumbersMatch(o.normalizedPhone, rawPhone)
+      );
+    }
+
+    return sortDescByCreated(matched).map((ord): PublicOrderTrackSummary => {
+      const resolvedTrackingStatus = resolveOrderTrackingStatus(ord);
+      const formattedOrderDate =
+        formatDateDDMMYYYY(ord.orderDate || ord.createdAt) || todayDDMMYYYY();
+      const formattedUpdatedDate =
+        formatDateDDMMYYYY(
+          ord.trackingUpdatedDate ||
+            ord.trackingUpdatedAt ||
+            ord.updatedAt ||
+            ord.createdAt
+        ) || formattedOrderDate;
+
+      const rawItems =
+        Array.isArray(ord.items) && ord.items.length > 0
+          ? ord.items
+          : [
+              {
+                id: `${ord.id}-item-0`,
+                productName: ord.productName,
+                productSize: ord.productSize,
+                productColor: ord.productColor,
+                quantity: ord.quantity,
+                lineTotal: ord.totalAmount,
+                selectedImageUrl: ord.selectedImageUrl || ord.imageDataUrl,
+                imageDataUrl: ord.imageDataUrl,
+              },
+            ];
+
+      const rawHistory: OrderTrackingHistoryEntry[] =
+        Array.isArray(ord.trackingHistory) && ord.trackingHistory.length > 0
+          ? ord.trackingHistory.map((h) => ({
+              ...h,
+              date: formatDateDDMMYYYY(h.date || h.updatedAt) || formattedUpdatedDate,
+            }))
+          : [
+              {
+                status: 'Placed',
+                date: formattedOrderDate,
+                updatedAt: ord.createdAt || '',
+              },
+              ...(resolvedTrackingStatus !== 'Placed'
+                ? [
+                    {
+                      status: resolvedTrackingStatus,
+                      date: formattedUpdatedDate,
+                      updatedAt: ord.trackingUpdatedAt || ord.updatedAt || '',
+                      trackingId: ord.trackingId || undefined,
+                      courierPartner: ord.courierPartner || undefined,
+                      note: ord.dispatchNote || undefined,
+                    },
+                  ]
+                : []),
+            ];
+
+      const firstName = String(ord.customerName || '')
+        .trim()
+        .split(/\s+/)[0];
+      const deliveryCityState = [ord.customerCity, ord.customerState]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .join(', ');
+
+      return {
+        id: ord.id,
+        orderNumber: ord.orderNumber,
+        orderDate: formattedOrderDate,
+        estimatedDeliveryDate: ord.estimatedDeliveryDate
+          ? formatDateDDMMYYYY(ord.estimatedDeliveryDate)
+          : undefined,
+        productName: ord.productName,
+        quantity: ord.quantity,
+        totalAmount: ord.totalAmount,
+        paymentMethod: ord.paymentMethod,
+        imageDataUrl: ord.selectedImageUrl || ord.imageDataUrl || undefined,
+        items: rawItems.map((it, idx) => ({
+          id: it.id || `${ord.id}-${idx}`,
+          productName: it.productName,
+          productSize: it.productSize || undefined,
+          productColor: it.productColor || undefined,
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          lineTotal: Number(it.lineTotal) || 0,
+          imageDataUrl: it.selectedImageUrl || it.imageDataUrl || undefined,
+        })),
+        status: ord.status,
+        trackingStatus: resolvedTrackingStatus,
+        trackingId: ord.trackingId || undefined,
+        courierPartner: ord.courierPartner || undefined,
+        dispatchNote: ord.dispatchNote || undefined,
+        trackingUpdatedDate: formattedUpdatedDate,
+        trackingUpdatedAt: ord.trackingUpdatedAt || ord.updatedAt,
+        trackingHistory: rawHistory,
+        customerFirstName: firstName || undefined,
+        deliveryCityState: deliveryCityState || undefined,
+      };
+    });
   },
 
   async deleteCustomerOrder(orderId: string): Promise<{ ok: boolean }> {

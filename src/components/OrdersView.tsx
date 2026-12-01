@@ -12,9 +12,11 @@ import {
   MapPin,
   Phone,
   RefreshCw,
+  Save,
   Search,
   ShoppingBag,
   Trash2,
+  Truck,
   X,
   XCircle,
 } from 'lucide-react';
@@ -22,12 +24,17 @@ import {
   CustomerOrder,
   CustomerOrderStatus,
   Invoice,
+  OrderTrackingStatus,
   Product,
 } from '../types/business';
 import {
+  ALL_ORDER_TRACKING_STATUSES,
   DEFAULT_ADMIN_UPI_ID,
   downloadImageAsset,
   formatCurrency,
+  formatDateDDMMYYYY,
+  resolveOrderTrackingStatus,
+  todayDDMMYYYY,
 } from '../utils/calculations';
 import { getOptimizedMediaUrl } from '../utils/cloudinary';
 import { ConfirmModal } from './ConfirmModal';
@@ -42,6 +49,16 @@ interface OrdersViewProps {
   onBack: () => void;
   onConfirmOrder: (orderId: string) => Promise<void>;
   onCancelOrder: (orderId: string) => Promise<void>;
+  onUpdateOrderTracking?: (
+    orderId: string,
+    payload: {
+      trackingStatus: OrderTrackingStatus;
+      trackingId?: string;
+      courierPartner?: string;
+      dispatchNote?: string;
+      trackingUpdatedDate?: string;
+    }
+  ) => Promise<void>;
   onDeleteOrder: (orderId: string) => Promise<void>;
   onOpenInvoice: (invoice: Invoice) => void;
 }
@@ -56,6 +73,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onBack,
   onConfirmOrder,
   onCancelOrder,
+  onUpdateOrderTracking,
   onDeleteOrder,
   onOpenInvoice,
 }) => {
@@ -63,6 +81,23 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [editingTrackingOrderId, setEditingTrackingOrderId] = useState<string | null>(
+    null
+  );
+  const [trackingDraft, setTrackingDraft] = useState<{
+    trackingStatus: OrderTrackingStatus;
+    trackingId: string;
+    courierPartner: string;
+    dispatchNote: string;
+    trackingUpdatedDate: string;
+  }>({
+    trackingStatus: 'Placed',
+    trackingId: '',
+    courierPartner: '',
+    dispatchNote: '',
+    trackingUpdatedDate: todayDDMMYYYY(),
+  });
+  const [savingTrackingId, setSavingTrackingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CustomerOrder | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [copiedFieldKey, setCopiedFieldKey] = useState<string | null>(null);
@@ -115,7 +150,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         o.customerName.toLowerCase().includes(q) ||
         o.customerPhone.toLowerCase().includes(q) ||
         o.productName.toLowerCase().includes(q) ||
-        (o.invoiceNumber && o.invoiceNumber.toLowerCase().includes(q))
+        (o.invoiceNumber && o.invoiceNumber.toLowerCase().includes(q)) ||
+        (o.trackingId && o.trackingId.toLowerCase().includes(q)) ||
+        (o.courierPartner && o.courierPartner.toLowerCase().includes(q)) ||
+        resolveOrderTrackingStatus(o).toLowerCase().includes(q)
       );
     });
   }, [orders, statusFilter, searchQuery]);
@@ -141,6 +179,42 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to cancel order.');
     } finally {
       setCancellingId(null);
+    }
+  };
+
+  const openTrackingEditor = (order: CustomerOrder) => {
+    setError('');
+    setEditingTrackingOrderId(order.id);
+    setTrackingDraft({
+      trackingStatus: resolveOrderTrackingStatus(order),
+      trackingId: order.trackingId || '',
+      courierPartner: order.courierPartner || '',
+      dispatchNote: order.dispatchNote || '',
+      trackingUpdatedDate: todayDDMMYYYY(),
+    });
+  };
+
+  const handleSaveTracking = async (orderId: string) => {
+    if (!onUpdateOrderTracking) return;
+    setError('');
+    setSavingTrackingId(orderId);
+    try {
+      await onUpdateOrderTracking(orderId, {
+        trackingStatus: trackingDraft.trackingStatus,
+        trackingId: trackingDraft.trackingId,
+        courierPartner: trackingDraft.courierPartner,
+        dispatchNote: trackingDraft.dispatchNote,
+        trackingUpdatedDate: trackingDraft.trackingUpdatedDate,
+      });
+      setEditingTrackingOrderId(null);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update order status & tracking.'
+      );
+    } finally {
+      setSavingTrackingId(null);
     }
   };
 
@@ -349,6 +423,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             const isPending = order.status === 'Pending';
             const isConfirmed = order.status === 'Confirmed';
             const isCancelled = order.status === 'Cancelled';
+            const currentTrackingStatus = resolveOrderTrackingStatus(order);
+            const displayOrderDate =
+              formatDateDDMMYYYY(order.orderDate || order.createdAt) || '';
+            const displayUpdatedDate =
+              formatDateDDMMYYYY(
+                order.trackingUpdatedDate ||
+                  order.trackingUpdatedAt ||
+                  order.updatedAt ||
+                  order.createdAt
+              ) || displayOrderDate;
+            const isEditingTracking = editingTrackingOrderId === order.id;
             const resellHref = resolveOrderSourceUrl(order);
 
             const addressLine = [
@@ -372,11 +457,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       {order.orderNumber}
                     </span>
                     <span className="text-xs text-[#8E7C9E] font-mono-num">
-                      Ordered: {order.orderDate || (order.createdAt ? order.createdAt.slice(0, 10) : '')}
+                      Ordered: {displayOrderDate}
                     </span>
                     {order.estimatedDeliveryDate && (
                       <span className="text-xs text-[#5B4B6B] font-mono-num">
-                        · Est. Delivery: {order.estimatedDeliveryDate}
+                        · Est. Delivery: {formatDateDDMMYYYY(order.estimatedDeliveryDate)}
                       </span>
                     )}
                     <span
@@ -389,6 +474,24 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       }`}
                     >
                       · {order.status}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                        currentTrackingStatus === 'Delivered'
+                          ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+                          : currentTrackingStatus === 'Cancelled'
+                            ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+                            : currentTrackingStatus === 'Shipped' ||
+                                currentTrackingStatus === 'Out for Delivery'
+                              ? 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]'
+                              : currentTrackingStatus === 'Packed' ||
+                                  currentTrackingStatus === 'Confirmed'
+                                ? 'border-[#FBCFE8] bg-[#FDF2F8] text-[#9D174D]'
+                                : 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]'
+                      }`}
+                    >
+                      <Truck className="w-3 h-3" />
+                      <span>{currentTrackingStatus}</span>
                     </span>
                     {order.invoiceNumber && (
                       <span className="font-mono-num text-xs font-bold text-[#7E22CE]">
@@ -739,6 +842,198 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       )
                     )}
                   </div>
+                </div>
+
+                {/* Reselling Order Status & Tracking Panel */}
+                <div className="rounded-xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-[#6D28D9]">
+                        <Truck className="w-3.5 h-3.5 text-[#DB2777]" />
+                        <span>Reselling Status &amp; Tracking:</span>
+                      </span>
+                      <span className="font-semibold text-[#1F122B]">
+                        {currentTrackingStatus}
+                      </span>
+                      <span className="text-[#6B5B7B] font-mono-num">
+                        · Updated: {displayUpdatedDate}
+                      </span>
+                      {order.courierPartner && (
+                        <span className="text-[#4A3B59] font-semibold">
+                          · Courier: {order.courierPartner}
+                        </span>
+                      )}
+                      {order.trackingId && (
+                        <span className="inline-flex items-center gap-1 font-mono-num font-bold text-[#7E22CE]">
+                          <span>· Tracking ID: {order.trackingId}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyField(
+                                `${order.id}-trackingId`,
+                                order.trackingId || ''
+                              )
+                            }
+                            className="inline-flex items-center gap-0.5 rounded border border-[#D8B4FE] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#6D28D9] cursor-pointer"
+                            title="Copy Tracking ID"
+                          >
+                            {copiedFieldKey === `${order.id}-trackingId` ? (
+                              <Check className="w-2.5 h-2.5 text-[#15803D]" />
+                            ) : (
+                              <Copy className="w-2.5 h-2.5" />
+                            )}
+                          </button>
+                        </span>
+                      )}
+                    </div>
+
+                    {onUpdateOrderTracking && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditingTracking
+                            ? setEditingTrackingOrderId(null)
+                            : openTrackingEditor(order)
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8B4FE] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Truck className="w-3 h-3 text-[#DB2777]" />
+                        <span>
+                          {isEditingTracking ? 'Close Tracking' : 'Update Status & Tracking'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {order.dispatchNote && !isEditingTracking && (
+                    <div className="text-[11px] text-[#4A3B59] bg-white rounded-lg border border-[#F4ECF8] px-2.5 py-1.5">
+                      <strong className="text-[#6D28D9]">Dispatch Note:</strong>{' '}
+                      {order.dispatchNote}
+                    </div>
+                  )}
+
+                  {isEditingTracking && onUpdateOrderTracking && (
+                    <div className="rounded-xl border border-[#E9D5FF] bg-white p-3.5 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                            Order Status
+                          </label>
+                          <select
+                            value={trackingDraft.trackingStatus}
+                            onChange={(e) =>
+                              setTrackingDraft((prev) => ({
+                                ...prev,
+                                trackingStatus: e.target.value as OrderTrackingStatus,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-xs font-semibold text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+                          >
+                            {ALL_ORDER_TRACKING_STATUSES.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                            Updated Date (DD/MM/YYYY)
+                          </label>
+                          <input
+                            type="text"
+                            value={trackingDraft.trackingUpdatedDate}
+                            onChange={(e) =>
+                              setTrackingDraft((prev) => ({
+                                ...prev,
+                                trackingUpdatedDate: e.target.value,
+                              }))
+                            }
+                            placeholder="DD/MM/YYYY"
+                            className="w-full rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-xs font-mono-num text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                            Courier Partner (optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={trackingDraft.courierPartner}
+                            onChange={(e) =>
+                              setTrackingDraft((prev) => ({
+                                ...prev,
+                                courierPartner: e.target.value,
+                              }))
+                            }
+                            placeholder="Delhivery / Xpressbees / Ekart"
+                            className="w-full rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-xs text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                            Tracking ID / AWB (optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={trackingDraft.trackingId}
+                            onChange={(e) =>
+                              setTrackingDraft((prev) => ({
+                                ...prev,
+                                trackingId: e.target.value,
+                              }))
+                            }
+                            placeholder="e.g. AWB123456789"
+                            className="w-full rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-xs font-mono-num text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                          Reselling Dispatch Note (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={trackingDraft.dispatchNote}
+                          onChange={(e) =>
+                            setTrackingDraft((prev) => ({
+                              ...prev,
+                              dispatchNote: e.target.value,
+                            }))
+                          }
+                          placeholder="e.g. Dispatched from supplier warehouse / Expected in 3-4 days"
+                          className="w-full rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1.5 text-xs text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTrackingOrderId(null)}
+                          className="rounded-lg border border-[#E6D9EE] bg-white px-3 py-1.5 text-xs font-semibold text-[#4A3B59] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingTrackingId === order.id}
+                          onClick={() => void handleSaveTracking(order.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-3.5 py-1.5 text-xs font-bold text-white hover:opacity-95 cursor-pointer disabled:opacity-60"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>
+                            {savingTrackingId === order.id
+                              ? 'Saving...'
+                              : 'Save Status & Tracking'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Action Row */}

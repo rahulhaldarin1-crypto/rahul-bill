@@ -7,10 +7,12 @@ import {
   AdminPaymentSettings,
   BangladeshConfig,
   BusinessSettings,
+  CustomerOrder,
   DeliverySubscription,
   HighlightConfig,
   Invoice,
   InvoiceLineItem,
+  OrderTrackingStatus,
   Product,
   SellerPublicPaymentProfile,
   SubscriptionStatus,
@@ -2064,3 +2066,77 @@ export function resizeImageFileToDataUrl(
     reader.readAsDataURL(file);
   });
 }
+
+export const ORDER_TRACKING_STEPS: OrderTrackingStatus[] = [
+  'Placed',
+  'Confirmed',
+  'Packed',
+  'Shipped',
+  'Out for Delivery',
+  'Delivered',
+];
+
+export const ALL_ORDER_TRACKING_STATUSES: OrderTrackingStatus[] = [
+  ...ORDER_TRACKING_STEPS,
+  'Cancelled',
+];
+
+export function todayDDMMYYYY(now = new Date()): string {
+  return getTodayAnalyticsDateParts(now).dateKey;
+}
+
+export function formatDateDDMMYYYY(raw?: string | Date | null): string {
+  if (!raw) return '';
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? '' : getTodayAnalyticsDateParts(raw).dateKey;
+  }
+  const clean = String(raw).trim();
+  if (!clean) return '';
+  const dmyExact = clean.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (dmyExact) return clean;
+  const dmyDash = clean.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (dmyDash) return `${dmyDash[1]}/${dmyDash[2]}/${dmyDash[3]}`;
+  const isoMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  const parsed = new Date(clean);
+  if (!Number.isNaN(parsed.getTime())) {
+    return getTodayAnalyticsDateParts(parsed).dateKey;
+  }
+  return clean;
+}
+
+export function isValidDDMMYYYY(raw?: string | null): boolean {
+  const clean = String(raw || '').trim();
+  const m = clean.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) return false;
+  const dd = Number(m[1]);
+  const mm = Number(m[2]);
+  const yyyy = Number(m[3]);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || yyyy < 2000 || yyyy > 2100) {
+    return false;
+  }
+  const dt = new Date(yyyy, mm - 1, dd);
+  return (
+    dt.getFullYear() === yyyy &&
+    dt.getMonth() === mm - 1 &&
+    dt.getDate() === dd
+  );
+}
+
+export function resolveOrderTrackingStatus(
+  order?: Pick<CustomerOrder, 'status' | 'trackingStatus'> | null
+): OrderTrackingStatus {
+  if (!order) return 'Placed';
+  if (
+    order.trackingStatus &&
+    ALL_ORDER_TRACKING_STATUSES.includes(order.trackingStatus)
+  ) {
+    return order.trackingStatus;
+  }
+  if (order.status === 'Cancelled') return 'Cancelled';
+  if (order.status === 'Confirmed') return 'Confirmed';
+  return 'Placed';
+}
+

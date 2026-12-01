@@ -57,6 +57,7 @@ import {
   HighlightRequestStatus,
   Invoice,
   OrderExchangeRequestStatus,
+  OrderTrackingStatus,
   PaymentMethod,
   Product,
   ProductReview,
@@ -1264,6 +1265,27 @@ export default function App() {
     showToast(`Order ${updated.orderNumber} cancelled.`);
   };
 
+  const handleUpdateOrderTracking = async (
+    orderId: string,
+    payload: {
+      trackingStatus: OrderTrackingStatus;
+      trackingId?: string;
+      courierPartner?: string;
+      dispatchNote?: string;
+      trackingUpdatedDate?: string;
+    }
+  ) => {
+    assertAdminPermission('manageOrders', { label: 'Order Tracking' });
+    const updated = await api.updateCustomerOrderTracking(orderId, payload);
+    setWorkspace((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) => (o.id === updated.id ? updated : o)),
+    }));
+    showToast(
+      `Order ${updated.orderNumber} updated to ${updated.trackingStatus || 'Updated'}.`
+    );
+  };
+
   const handleDeleteCustomerOrder = async (orderId: string) => {
     assertAdminPermission('manageOrders', {
       requireDelete: true,
@@ -1879,6 +1901,7 @@ export default function App() {
             onBack={goBack}
             onConfirmOrder={handleConfirmCustomerOrder}
             onCancelOrder={handleCancelCustomerOrder}
+            onUpdateOrderTracking={handleUpdateOrderTracking}
             onDeleteOrder={handleDeleteCustomerOrder}
             onOpenInvoice={(inv) => navigateTo('client-bill', { editInvoice: inv })}
           />

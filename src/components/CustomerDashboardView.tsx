@@ -54,12 +54,14 @@ import {
   EffectivePaymentDetails,
   exportInvoiceElementToPdf,
   formatCurrency,
+  formatDateDDMMYYYY,
   getSubscriptionRemainingDays,
   hasActiveDeliverySubscription,
   isOrderWithinExchangeWindow,
   normalizeAsianPhone,
   pickPrimaryCustomerSubscription,
   resolveEffectivePaymentDetails,
+  resolveOrderTrackingStatus,
   resolveSubscriptionEffectiveStatus,
   resolveSubscriptionExpiresAtMs,
   stripPlus91Prefix,
@@ -2382,30 +2384,60 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                     className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FC] p-4 flex flex-col justify-between gap-3"
                   >
                     <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F4ECF8] pb-2">
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="font-mono-num font-bold text-[#6D28D9]">
-                            {ord.orderNumber}
-                          </span>
-                          <span
-                            className={`font-bold ${
-                              ord.status === 'Confirmed'
-                                ? 'text-[#15803D]'
-                                : ord.status === 'Cancelled'
-                                  ? 'text-[#BE123C]'
-                                  : 'text-[#B45309]'
-                            }`}
-                          >
-                            ·{' '}
-                            {ord.status === 'Pending'
-                              ? 'Pending Confirmation'
-                              : ord.status}
-                          </span>
-                        </div>
-                        <span className="font-mono-num text-sm font-bold text-[#1F122B]">
-                          {formatCurrency(ord.totalAmount, sym)}
-                        </span>
-                      </div>
+                      {(() => {
+                        const liveTrackingStatus = resolveOrderTrackingStatus(ord);
+                        const trackingUpdatedStr = formatDateDDMMYYYY(
+                          ord.trackingUpdatedDate ||
+                            ord.trackingUpdatedAt ||
+                            ord.updatedAt ||
+                            ord.orderDate ||
+                            ord.createdAt
+                        );
+                        return (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F4ECF8] pb-2">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-mono-num font-bold text-[#6D28D9]">
+                                  {ord.orderNumber}
+                                </span>
+                                <span
+                                  className={`font-bold ${
+                                    ord.status === 'Confirmed'
+                                      ? 'text-[#15803D]'
+                                      : ord.status === 'Cancelled'
+                                        ? 'text-[#BE123C]'
+                                        : 'text-[#B45309]'
+                                  }`}
+                                >
+                                  ·{' '}
+                                  {ord.status === 'Pending'
+                                    ? 'Pending Confirmation'
+                                    : ord.status}
+                                </span>
+                                <span className="rounded-md border border-[#DDD6FE] bg-[#FAF5FF] px-2 py-0.5 text-[10px] font-bold text-[#6D28D9]">
+                                  {liveTrackingStatus}
+                                </span>
+                              </div>
+                              <span className="font-mono-num text-sm font-bold text-[#1F122B]">
+                                {formatCurrency(ord.totalAmount, sym)}
+                              </span>
+                            </div>
+                            {trackingUpdatedStr && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B5B7B]">
+                                <span>
+                                  Tracking Status:{' '}
+                                  <strong className="text-[#1F122B]">
+                                    {liveTrackingStatus}
+                                  </strong>
+                                </span>
+                                <span className="font-mono-num">
+                                  Updated: {trackingUpdatedStr}
+                                </span>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
 
                       {/* Clickable Product Image + Name above Order Details */}
                       <div className="space-y-1.5 text-xs">
@@ -2558,6 +2590,29 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                           <span className="font-mono-num shrink-0">
                             + {formatCurrency(ord.deliveryCharge || 0, sym)}
                           </span>
+                        </div>
+                      )}
+
+                      {(ord.courierPartner || ord.trackingId || ord.dispatchNote) && (
+                        <div className="rounded-xl border border-[#DDD6FE] bg-white p-2.5 text-[11px] space-y-1">
+                          <div className="font-bold text-[#6D28D9] uppercase tracking-wider text-[10px]">
+                            Shipment &amp; Tracking
+                          </div>
+                          {ord.courierPartner && (
+                            <div className="text-[#4A3B59]">
+                              Courier: <strong className="text-[#1F122B]">{ord.courierPartner}</strong>
+                            </div>
+                          )}
+                          {ord.trackingId && (
+                            <div className="text-[#4A3B59] font-mono-num">
+                              Tracking ID: <strong className="text-[#6D28D9]">{ord.trackingId}</strong>
+                            </div>
+                          )}
+                          {ord.dispatchNote && (
+                            <div className="text-[#5B4B6B]">
+                              Note: {ord.dispatchNote}
+                            </div>
+                          )}
                         </div>
                       )}
 
