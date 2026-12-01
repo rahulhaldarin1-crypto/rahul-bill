@@ -518,3 +518,90 @@ export function buildHomeSeoMeta(params: {
     jsonLd,
   };
 }
+
+export interface SeoImageProductLike {
+  name?: string;
+  title?: string;
+  gender?: string;
+  audience?: ProductAudience | string;
+  category?: string;
+  color?: string;
+  colour?: string;
+  variant?: string;
+  size?: string;
+  image?: string;
+  images?: string[];
+  imageDataUrl?: string;
+  imageDataUrls?: string[];
+  selectedImageUrl?: string;
+}
+
+export function normalizeProductGender(gender?: string | null): string {
+  const value = String(gender || '').trim().toLowerCase();
+  if (value === 'men' || value === 'man' || value === 'male') return 'Men';
+  if (value === 'women' || value === 'woman' || value === 'female') return 'Women';
+  if (
+    value === 'both / unisex' ||
+    value === 'unisex' ||
+    value === 'both'
+  ) {
+    return 'Both / Unisex';
+  }
+  return gender ? String(gender).trim() : '';
+}
+
+/**
+ * Generates descriptive alt text for existing products that have images.
+ * Combines product name, gender ("Women", "Men", "Both / Unisex"),
+ * category, and color/variant when available.
+ */
+export function buildProductImageAlt(
+  product: SeoImageProductLike = {},
+  imageIndex = 0,
+  totalImages = 1
+): string {
+  const hasImages =
+    Boolean(product.image || product.imageDataUrl || product.selectedImageUrl) ||
+    (Array.isArray(product.images) && product.images.length > 0) ||
+    (Array.isArray(product.imageDataUrls) && product.imageDataUrls.length > 0);
+
+  if (!hasImages) {
+    return '';
+  }
+
+  const name = String(product.name || product.title || 'Product').trim();
+  const rawGender =
+    product.gender ??
+    product.audience ??
+    (product.category ? inferProductAudience({ category: product.category }) : '');
+  const gender = normalizeProductGender(rawGender);
+  const category = String(product.category || '').trim();
+  const colorOrVariant = String(
+    product.color || product.colour || product.variant || product.size || ''
+  ).trim();
+
+  const details = [gender, category, colorOrVariant].filter(Boolean);
+  const baseAlt = details.length > 0 ? `${name} - ${details.join(' ')}` : name;
+
+  return totalImages > 1 ? `${baseAlt} (View ${imageIndex + 1})` : baseAlt;
+}
+
+export function getStorefrontImageProps(
+  product: SeoImageProductLike = {},
+  src = '',
+  index = 0,
+  total = 1
+): {
+  src: string;
+  alt: string;
+  loading: 'eager' | 'lazy';
+  decoding: 'async';
+} {
+  return {
+    src,
+    alt: buildProductImageAlt(product, index, total),
+    loading: index === 0 ? 'eager' : 'lazy',
+    decoding: 'async',
+  };
+}
+

@@ -96,6 +96,7 @@ import {
   buildHomeSeoMeta,
   buildProductPath,
   buildProductSeoMeta,
+  getStorefrontImageProps,
   matchCategoryBySlugOrName,
   parseStorefrontUrl,
   slugifySeoSegment,
@@ -620,6 +621,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     productName: string;
     shareUrl: string;
     imageUrls: string[];
+    product?: PublicShopProduct;
   } | null>(null);
 
   // Product Detail & Direct Order Modal
@@ -3704,6 +3706,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       productName: item.name,
       shareUrl,
       imageUrls: httpImageUrls,
+      product: item,
     });
   };
 
@@ -4393,8 +4396,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           )}
                           {mainImg ? (
                             <img
-                              src={getOptimizedMediaUrl(mainImg, 'image')}
-                              alt={item.name}
+                              {...getStorefrontImageProps(
+                                item,
+                                getOptimizedMediaUrl(mainImg, 'image'),
+                                0,
+                                Math.max(1, item.imageDataUrls.length)
+                              )}
                               referrerPolicy="no-referrer"
                               className="w-full h-full max-w-full object-cover block group-hover:scale-105 transition-transform duration-300"
                             />
@@ -4760,8 +4767,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             )}
                             {mainImg ? (
                               <img
-                                src={getOptimizedMediaUrl(mainImg, 'image')}
-                                alt={item.name}
+                                {...getStorefrontImageProps(
+                                  item,
+                                  getOptimizedMediaUrl(mainImg, 'image'),
+                                  0,
+                                  Math.max(1, item.imageDataUrls.length)
+                                )}
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full max-w-full object-cover block group-hover:scale-105 transition-transform duration-300"
                               />
@@ -5521,8 +5532,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                           )}
                                           {mainImg ? (
                                             <img
-                                              src={getOptimizedMediaUrl(mainImg, 'image')}
-                                              alt={item.name}
+                                              {...getStorefrontImageProps(
+                                                item,
+                                                getOptimizedMediaUrl(mainImg, 'image'),
+                                                0,
+                                                Math.max(1, item.imageDataUrls.length)
+                                              )}
                                               referrerPolicy="no-referrer"
                                               className="w-full h-full object-cover"
                                             />
@@ -5622,8 +5637,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                         >
                                           {rvImg ? (
                                             <img
-                                              src={getOptimizedMediaUrl(rvImg, 'image')}
-                                              alt={rv.name}
+                                              {...getStorefrontImageProps(
+                                                rv,
+                                                getOptimizedMediaUrl(rvImg, 'image'),
+                                                0,
+                                                Math.max(1, rv.imageDataUrls.length)
+                                              )}
                                               referrerPolicy="no-referrer"
                                               className="w-full h-full object-cover"
                                             />
@@ -5659,7 +5678,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             )}
 
                           <div className="w-full max-w-full grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-3">
-                            {loopedShoppingItems.map(({ item, renderKey }) => {
+                            {loopedShoppingItems.map(({ item, renderKey }, cardIdx) => {
                             const discountPercent =
                               item.originalPrice &&
                               item.originalPrice > item.price
@@ -5708,9 +5727,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                     )}
                                     {mainImg ? (
                                       <img
-                                        src={getOptimizedMediaUrl(mainImg, 'image')}
-                                        alt={item.name}
-                                        loading="lazy"
+                                        {...getStorefrontImageProps(
+                                          item,
+                                          getOptimizedMediaUrl(mainImg, 'image'),
+                                          0,
+                                          Math.max(1, item.imageDataUrls.length)
+                                        )}
+                                        loading={cardIdx < 5 ? 'eager' : 'lazy'}
                                         referrerPolicy="no-referrer"
                                         className="w-full h-full max-w-full object-cover block group-hover:scale-105 transition-transform duration-300"
                                       />
@@ -5908,8 +5931,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                             )}
                                             {mainImg ? (
                                               <img
-                                                src={getOptimizedMediaUrl(mainImg, 'image')}
-                                                alt={item.name}
+                                                {...getStorefrontImageProps(
+                                                  item,
+                                                  getOptimizedMediaUrl(mainImg, 'image'),
+                                                  0,
+                                                  Math.max(1, item.imageDataUrls.length)
+                                                )}
                                                 referrerPolicy="no-referrer"
                                                 className="w-full h-full object-cover"
                                               />
@@ -6120,8 +6147,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               />
                             ) : (
                               <img
-                                src={getOptimizedMediaUrl(currentSlide.url, 'image')}
-                                alt={`${selectedProduct.name} photo ${safeSlideIdx + 1}`}
+                                {...getStorefrontImageProps(
+                                  selectedVariantSize
+                                    ? { ...selectedProduct, variant: selectedVariantSize }
+                                    : selectedProduct,
+                                  getOptimizedMediaUrl(currentSlide.url, 'image'),
+                                  safeSlideIdx,
+                                  Math.max(1, selectedProduct.imageDataUrls.length)
+                                )}
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full max-w-full object-cover block"
                               />
@@ -6185,8 +6218,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                 </div>
                               ) : (
                                 <img
-                                  src={getOptimizedMediaUrl(slide.url, 'image')}
-                                  alt={`Thumbnail ${idx + 1}`}
+                                  {...getStorefrontImageProps(
+                                    selectedVariantSize
+                                      ? { ...selectedProduct, variant: selectedVariantSize }
+                                      : selectedProduct,
+                                    getOptimizedMediaUrl(slide.url, 'image'),
+                                    idx,
+                                    Math.max(1, selectedProduct.imageDataUrls.length)
+                                  )}
                                   referrerPolicy="no-referrer"
                                   className="w-full h-full max-w-full object-cover block"
                                 />
@@ -6891,8 +6930,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                     )}
                                     {recImg ? (
                                       <img
-                                        src={getOptimizedMediaUrl(recImg, 'image')}
-                                        alt={rec.name}
+                                        {...getStorefrontImageProps(
+                                          rec,
+                                          getOptimizedMediaUrl(recImg, 'image'),
+                                          0,
+                                          Math.max(1, rec.imageDataUrls.length)
+                                        )}
                                         referrerPolicy="no-referrer"
                                         className="w-full h-full object-cover"
                                       />
@@ -7343,14 +7386,20 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           selectedProduct.imageDataUrls[0] ||
                           selectedProduct.imageDataUrl) ? (
                           <img
-                            src={getOptimizedMediaUrl(
-                              selectedProductImageUrl ||
-                                selectedProduct.imageDataUrls[0] ||
-                                selectedProduct.imageDataUrl ||
-                                '',
-                              'image'
+                            {...getStorefrontImageProps(
+                              selectedVariantSize
+                                ? { ...selectedProduct, variant: selectedVariantSize }
+                                : selectedProduct,
+                              getOptimizedMediaUrl(
+                                selectedProductImageUrl ||
+                                  selectedProduct.imageDataUrls[0] ||
+                                  selectedProduct.imageDataUrl ||
+                                  '',
+                                'image'
+                              ),
+                              0,
+                              1
                             )}
-                            alt={selectedProduct.name}
                             referrerPolicy="no-referrer"
                             className="w-full h-full max-w-full object-cover block"
                           />
@@ -8824,8 +8873,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   className="flex items-center gap-2.5 rounded-xl border border-[#EFE2F5] bg-white p-2"
                 >
                   <img
-                    src={imgUrl}
-                    alt={`${shareImagesModal.productName} image ${idx + 1}`}
+                    {...getStorefrontImageProps(
+                      shareImagesModal.product || {
+                        name: shareImagesModal.productName,
+                        images: shareImagesModal.imageUrls,
+                      },
+                      getOptimizedMediaUrl(imgUrl, 'image'),
+                      idx,
+                      shareImagesModal.imageUrls.length
+                    )}
                     referrerPolicy="no-referrer"
                     className="w-12 h-12 rounded-lg object-cover border border-[#EFE2F5] shrink-0"
                   />

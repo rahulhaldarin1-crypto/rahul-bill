@@ -71,6 +71,7 @@ import {
 } from '../utils/calculations';
 import { getOptimizedMediaUrl, uploadMediaToCloudinary } from '../utils/cloudinary';
 import { sanitizeNumericInput } from '../utils/numberInput';
+import { getStorefrontImageProps } from '../utils/seo';
 import {
   getCartAwareRecommendations,
   getSmartRotationSeed,
@@ -1523,8 +1524,28 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                         <div className="w-16 h-16 max-w-full rounded-xl border border-[#EFE2F5] bg-white overflow-hidden shrink-0 flex items-center justify-center">
                           {item.imageDataUrl ? (
                             <img
-                              src={getOptimizedMediaUrl(item.imageDataUrl, 'image')}
-                              alt={item.name}
+                              {...getStorefrontImageProps(
+                                {
+                                  ...(eligibleCatalogItems?.find(
+                                    (p) =>
+                                      p.id === item.productId ||
+                                      p.catalogProductId === item.productId ||
+                                      p.name.trim().toLowerCase() ===
+                                        item.name.trim().toLowerCase()
+                                  ) ||
+                                    products.find(
+                                      (p) =>
+                                        p.id === item.productId ||
+                                        p.name.trim().toLowerCase() ===
+                                          item.name.trim().toLowerCase()
+                                    ) ||
+                                    {}),
+                                  ...item,
+                                },
+                                getOptimizedMediaUrl(item.imageDataUrl, 'image'),
+                                0,
+                                1
+                              )}
                               width={64}
                               height={64}
                               referrerPolicy="no-referrer"
@@ -1663,8 +1684,17 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                             <div className="w-12 h-12 rounded-lg border border-[#EFE2F5] bg-[#FDF9FC] overflow-hidden shrink-0 flex items-center justify-center">
                               {thumb ? (
                                 <img
-                                  src={getOptimizedMediaUrl(thumb, 'image')}
-                                  alt={rec.name}
+                                  {...getStorefrontImageProps(
+                                    rec,
+                                    getOptimizedMediaUrl(thumb, 'image'),
+                                    0,
+                                    Math.max(
+                                      1,
+                                      Array.isArray(rec.imageDataUrls)
+                                        ? rec.imageDataUrls.length
+                                        : 1
+                                    )
+                                  )}
                                   width={48}
                                   height={48}
                                   referrerPolicy="no-referrer"
@@ -2525,11 +2555,19 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                                 >
                                   {itemThumb ? (
                                     <img
-                                      src={getOptimizedMediaUrl(
-                                        itemThumb,
-                                        'image'
+                                      {...getStorefrontImageProps(
+                                        {
+                                          ...(matchedCatalogProd || {}),
+                                          name: it.productName,
+                                          size:
+                                            resolvedSize ||
+                                            matchedCatalogProd?.size,
+                                          imageDataUrl: itemThumb,
+                                        },
+                                        getOptimizedMediaUrl(itemThumb, 'image'),
+                                        0,
+                                        1
                                       )}
-                                      alt={it.productName}
                                       referrerPolicy="no-referrer"
                                       className="w-full h-full object-cover block"
                                     />
