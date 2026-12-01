@@ -93,6 +93,7 @@ import {
 import { CustomerAvatar } from './CustomerAvatar';
 import { ScaledInvoicePreview } from './ScaledInvoicePreview';
 import { SubscriptionPurchaseModal } from './SubscriptionPurchaseModal';
+import { useAppLanguage } from '../i18n/appLanguage';
 
 export type CustomerDashboardTab = 'cart' | 'orders' | 'bills';
 
@@ -140,6 +141,8 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
   onSubscriptionCreated,
   onOpenProductFromOrder,
 }) => {
+  const { t } = useAppLanguage();
+  const ca = t.customerAccount;
   const { isBangladesh: geoBangladesh } = useBangladeshDetection();
   const bdConfig = resolveBangladeshConfig(settings);
   const bdFeatureEnabled = bdConfig.enabled !== false;
@@ -924,7 +927,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Account</span>
+              <span>{ca.backToAccount}</span>
             </button>
             <span className="text-xs font-semibold text-[#1F122B] bg-white/90 rounded-lg px-2.5 py-1">
               Invoice{' '}
@@ -941,7 +944,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print Bill</span>
+              <span>{ca.printBill}</span>
             </button>
             <button
               type="button"
@@ -950,7 +953,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2 text-xs font-semibold text-white hover:opacity-95 cursor-pointer disabled:opacity-60"
             >
               <Download className="w-4 h-4" />
-              <span>{exportingPdf ? 'Creating PDF...' : 'Download PDF'}</span>
+              <span>{exportingPdf ? ca.creatingPdf : ca.downloadPdf}</span>
             </button>
           </div>
         </div>
@@ -1013,10 +1016,10 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                   <Camera className="w-3 h-3" />
                   <span>
                     {photoUploading
-                      ? 'Saving...'
+                      ? t.common.saving
                       : client.profilePhotoDataUrl
-                        ? 'Change Photo'
-                        : 'Upload Photo'}
+                        ? ca.changePhoto
+                        : ca.uploadPhoto}
                   </span>
                   <input
                     type="file"
@@ -1033,7 +1036,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                     onClick={handleRemoveProfilePhoto}
                     className="text-[11px] font-semibold text-[#BE123C] hover:underline cursor-pointer"
                   >
-                    Remove Photo
+                    {ca.removePhoto}
                   </button>
                 )}
                 <button
@@ -1048,10 +1051,10 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                   <MapPin className="w-3 h-3" />
                   <span>
                     {editingAddress
-                      ? 'Cancel Address Edit'
+                      ? ca.cancelAddressEdit
                       : client.address
-                        ? 'Edit Delivery Address'
-                        : 'Add Delivery Address'}
+                        ? ca.editDeliveryAddress
+                        : ca.addDeliveryAddress}
                   </span>
                 </button>
               </div>
@@ -1065,7 +1068,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Continue Shopping</span>
+              <span>{t.storefront.continueShopping}</span>
             </button>
             <button
               type="button"
@@ -1073,7 +1076,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
+              <span>{ca.signOut}</span>
             </button>
           </div>
         </div>
@@ -1091,7 +1094,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FC] p-4 space-y-3"
           >
             <div className="text-xs font-bold text-[#1F122B]">
-              Saved Delivery Address (for Faster Checkout)
+              {ca.savedDeliveryAddressTitle}
             </div>
             {addressError && (
               <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3 py-2 text-xs font-medium text-[#BE123C]">
@@ -1154,7 +1157,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white hover:opacity-95 cursor-pointer disabled:opacity-60"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>{savingAddress ? 'Saving...' : 'Save Address'}</span>
+                <span>{savingAddress ? t.common.saving : ca.saveAddress}</span>
               </button>
             </div>
           </form>
@@ -1194,7 +1197,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             }`}
           >
             <ShoppingCart className="w-3.5 h-3.5" />
-            <span>Cart ({cartItemCount})</span>
+            <span>{ca.cart} ({cartItemCount})</span>
           </button>
           <button
             type="button"
@@ -1206,7 +1209,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             }`}
           >
             <Package className="w-3.5 h-3.5" />
-            <span>Orders ({orders.length})</span>
+            <span>{ca.orders} ({orders.length})</span>
           </button>
           <button
             type="button"
@@ -1218,7 +1221,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>Bills ({bills.length})</span>
+            <span>{ca.bills} ({bills.length})</span>
           </button>
         </div>
       </section>
@@ -1272,28 +1275,28 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 rounded-md border border-white/25 bg-white/15 backdrop-blur-xs px-2 py-0.5 text-[10px] font-bold text-white">
               <Sparkles className="w-3 h-3 text-[#FDE68A]" />
-              <span>₹{SUBSCRIPTION_PLAN_PRICE} Free Delivery Pass</span>
+              <span>₹{SUBSCRIPTION_PLAN_PRICE} {ca.freeDeliveryPass}</span>
             </span>
             {subscriptionStatus === 'active' && (
               <span className="inline-flex items-center gap-1 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
                 <CheckCircle2 className="w-3 h-3" />
-                <span>Active Pass</span>
+                <span>{ca.activePass}</span>
               </span>
             )}
             {subscriptionStatus === 'pending' && (
               <span className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-[10px] font-bold text-[#B45309]">
                 <Clock className="w-3 h-3" />
-                <span>Verification Pending</span>
+                <span>{ca.verificationPending}</span>
               </span>
             )}
             {subscriptionStatus === 'expired' && (
               <span className="rounded-md border border-white/30 bg-white/15 px-2 py-0.5 text-[10px] font-bold text-white">
-                Expired
+                {ca.expired}
               </span>
             )}
             {subscriptionStatus === 'rejected' && (
               <span className="rounded-md border border-[#FECDD3] bg-[#FFF1F2] px-2 py-0.5 text-[10px] font-bold text-[#BE123C]">
-                Rejected — Re-apply
+                {ca.rejectedReapply}
               </span>
             )}
           </div>
@@ -1305,7 +1308,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             {subscriptionStatus === 'active' ? (
               <div className="space-y-0.5">
                 <h2 className="font-display-serif text-sm sm:text-base font-bold text-white leading-snug">
-                  Free Delivery Pass Active!
+                  {ca.freeDeliveryPassActive}
                 </h2>
                 <p className="text-[11px] text-white/90 leading-snug">
                   Enjoy ₹0 delivery fee on all eligible orders.

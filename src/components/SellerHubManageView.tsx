@@ -58,6 +58,7 @@ import { getOptimizedMediaUrl } from '../utils/cloudinary';
 import { decryptRunningPassword } from '../utils/adminAuth';
 import { formatNumericFieldValue, sanitizeNumericInput } from '../utils/numberInput';
 import { ConfirmModal } from './ConfirmModal';
+import { useAppLanguage } from '../i18n/appLanguage';
 
 interface SellerHubManageViewProps {
   sellerApplications: SellerApplication[];
@@ -170,6 +171,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
   onUpdateHighlightRequestStatus,
   onDeleteHighlightRequest,
 }) => {
+  const { t } = useAppLanguage();
   const [activeTab, setActiveTab] = useState<
     'applications' | 'products' | 'highlights'
   >(initialTab || 'applications');
@@ -692,15 +694,15 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back</span>
+            <span>{t.common.back}</span>
           </button>
           <div>
             <h1 className="font-display-serif text-2xl font-bold text-[#1F122B] flex items-center gap-2">
               <Store className="w-6 h-6 text-[#DB2777]" />
-              <span>Seller Hub Manage</span>
+              <span>{t.adminDash.sellerHubManage}</span>
             </h1>
             <p className="text-xs text-[#6B5B7B] mt-0.5">
-              Inspect KYC &amp; bank payout documents, approve or suspend seller accounts, and approve seller-listed products.
+              {t.adminPages.sellerHubManageSub}
             </p>
           </div>
         </div>
@@ -718,7 +720,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
           >
             <Store className="w-3.5 h-3.5" />
             <span>
-              Seller Applications ({appCounts.pending} pending / {appCounts.all})
+              {t.adminPages.sellerApplicationsTab} ({appCounts.pending} / {appCounts.all})
             </span>
           </button>
           <button
@@ -732,7 +734,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
           >
             <Package className="w-3.5 h-3.5" />
             <span>
-              Seller Products ({prodCounts.pending} pending / {prodCounts.all})
+              {t.adminPages.sellerProductsTab} ({prodCounts.pending} / {prodCounts.all})
             </span>
           </button>
           <button
@@ -746,7 +748,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
           >
             <Star className="w-3.5 h-3.5" />
             <span>
-              Highlight &amp; Offer Seats ({highlightCounts.pending_approval} pending /{' '}
+              {t.adminPages.highlightSeatsTab} ({highlightCounts.pending_approval} /{' '}
               {highlightCounts.all})
             </span>
           </button>
@@ -758,7 +760,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold text-[#1F122B]">
-              Customer Storefront Seller Hub
+              {t.adminPages.customerStorefrontSellerHub}
             </span>
             <span
               className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${

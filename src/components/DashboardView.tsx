@@ -34,6 +34,7 @@ import {
 } from '../utils/calculations';
 import { isProductBoostActive } from '../utils/smartDiscovery';
 import { ADMIN_CREST_PATH, BrandLogo } from './BrandLogo';
+import { useAppLanguage } from '../i18n/appLanguage';
 
 interface DashboardViewProps {
   workspace: WorkspaceData;
@@ -55,6 +56,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   workspace,
   onNavigate,
 }) => {
+  const { t } = useAppLanguage();
+  const d = t.adminDash;
+  const dm = d.menu;
   const {
     settings,
     clients,
@@ -187,9 +191,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const menuCards: MenuCard[] = [
     {
       route: 'new-client',
-      title: 'New Client',
-      subtitle: 'Add customer profile, WhatsApp & delivery address',
-      metric: 'Quick Entry',
+      title: dm.newClientTitle,
+      subtitle: dm.newClientSub,
+      metric: dm.quickEntry,
       icon: UserPlus,
       accentBg: 'from-[#EC4899] to-[#DB2777]',
       accentText: 'text-[#BE185D]',
@@ -197,12 +201,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'client-list',
-      title: 'Client List & Support',
-      subtitle: 'Search customers, order history & live Help Center Support Chat Reply',
+      title: dm.clientListTitle,
+      subtitle: dm.clientListSub,
       metric:
         unreadSupportCount > 0
-          ? `${unreadSupportCount} Chat Unread`
-          : `${clients.length} Saved`,
+          ? `${unreadSupportCount} ${dm.chatUnread}`
+          : `${clients.length} ${dm.saved}`,
       icon: Users,
       accentBg: 'from-[#9333EA] to-[#7E22CE]',
       accentText: unreadSupportCount > 0 ? 'text-[#DB2777]' : 'text-[#7E22CE]',
@@ -210,12 +214,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'seller-hub-manage',
-      title: 'Seller Hub Manage',
-      subtitle: 'Approve/reject/suspend sellers, manage credentials, KYC/bank docs & seller products',
+      title: dm.sellerHubManageTitle,
+      subtitle: dm.sellerHubManageSub,
       metric:
         pendingSellerTotal > 0
-          ? `${pendingSellerTotal} Pending`
-          : `${sellerApplications.length} Sellers`,
+          ? `${pendingSellerTotal} ${d.pending}`
+          : `${sellerApplications.length} ${dm.sellers}`,
       icon: Store,
       accentBg: 'from-[#DB2777] to-[#9333EA]',
       accentText: pendingSellerTotal > 0 ? 'text-[#BE123C]' : 'text-[#7E22CE]',
@@ -223,12 +227,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'help-chat',
-      title: 'Help Chat',
-      subtitle: 'Live customer support chat inbox synced with Help Center',
+      title: dm.helpChatTitle,
+      subtitle: dm.helpChatSub,
       metric:
         unreadSupportCount > 0
-          ? `${unreadSupportCount} Unread`
-          : `${supportChats.length} Chats`,
+          ? `${unreadSupportCount} ${dm.unread}`
+          : `${supportChats.length} ${dm.chats}`,
       icon: LifeBuoy,
       accentBg: 'from-[#7E22CE] to-[#DB2777]',
       accentText: unreadSupportCount > 0 ? 'text-[#DB2777]' : 'text-[#7E22CE]',
@@ -236,9 +240,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'client-bill',
-      title: 'Client Bill',
-      subtitle: 'Auto invoices, PDF download & WhatsApp share',
-      metric: `${invoices.length} Bills`,
+      title: dm.clientBillTitle,
+      subtitle: dm.clientBillSub,
+      metric: `${invoices.length} ${dm.bills}`,
       icon: FilePlus2,
       accentBg: 'from-[#D946EF] to-[#A21CAF]',
       accentText: 'text-[#A21CAF]',
@@ -246,8 +250,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'sales-report',
-      title: 'Sales Report',
-      subtitle: 'Daily, weekly, monthly & yearly analytics charts',
+      title: dm.salesReportTitle,
+      subtitle: dm.salesReportSub,
       metric: formatCurrency(summary.totalRevenue, sym),
       icon: BarChart3,
       accentBg: 'from-[#8B5CF6] to-[#6D28D9]',
@@ -256,12 +260,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'orders',
-      title: 'Orders',
-      subtitle: 'Review COD & UPI orders, payment screenshots & confirm to generate bills',
+      title: dm.ordersTitle,
+      subtitle: dm.ordersSub,
       metric:
         pendingOrdersCount > 0
-          ? `${pendingOrdersCount} Pending`
-          : `${orders.length} Orders`,
+          ? `${pendingOrdersCount} ${d.pending}`
+          : `${orders.length} ${d.ordersLabel}`,
       icon: ShoppingBag,
       accentBg: 'from-[#DB2777] to-[#E11D48]',
       accentText: pendingOrdersCount > 0 ? 'text-[#BE123C]' : 'text-[#7E22CE]',
@@ -269,12 +273,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'order-exchanges',
-      title: 'Order Exchange & Help',
-      subtitle: 'Review 8-day exchange photos, customer WhatsApp numbers & help tickets',
+      title: dm.orderExchangesTitle,
+      subtitle: dm.orderExchangesSub,
       metric:
         openOrderExchangesCount > 0
-          ? `${openOrderExchangesCount} Open`
-          : `${orderExchanges.length} Requests`,
+          ? `${openOrderExchangesCount} ${dm.open}`
+          : `${orderExchanges.length} ${dm.requests}`,
       icon: RefreshCw,
       accentBg: 'from-[#9333EA] to-[#DB2777]',
       accentText:
@@ -283,9 +287,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'products',
-      title: 'Product Listing',
-      subtitle: 'Add & edit listed products with multiple compressed photos & categories',
-      metric: `${products.length} Items`,
+      title: dm.productListingTitle,
+      subtitle: dm.productListingSub,
+      metric: `${products.length} ${dm.items}`,
       icon: Package,
       accentBg: 'from-[#F43F5E] to-[#E11D48]',
       accentText: 'text-[#BE123C]',
@@ -293,12 +297,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'payment-history',
-      title: 'Payment History',
-      subtitle: 'Track paid bills, pending dues & UPI/Cash logs',
+      title: dm.paymentHistoryTitle,
+      subtitle: dm.paymentHistorySub,
       metric:
         summary.pendingDues > 0
-          ? `${formatCurrency(summary.pendingDues, sym)} Due`
-          : 'All Settled',
+          ? `${formatCurrency(summary.pendingDues, sym)} ${dm.due}`
+          : dm.allSettled,
       icon: CreditCard,
       accentBg: 'from-[#A855F7] to-[#7E22CE]',
       accentText: 'text-[#7E22CE]',
@@ -306,9 +310,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'delivery-tracking',
-      title: 'Delivery Tracking',
-      subtitle: 'Manage courier AWB & update order statuses',
-      metric: `${summary.pendingDeliveries} In Progress`,
+      title: dm.deliveryTrackingTitle,
+      subtitle: dm.deliveryTrackingSub,
+      metric: `${summary.pendingDeliveries} ${dm.inProgress}`,
       icon: Truck,
       accentBg: 'from-[#EC4899] to-[#9333EA]',
       accentText: 'text-[#9D174D]',
@@ -316,8 +320,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'profit-loss',
-      title: 'Profit & Loss',
-      subtitle: 'Product margins, expenses & monthly net profit',
+      title: dm.profitLossTitle,
+      subtitle: dm.profitLossSub,
       metric: formatCurrency(summary.netProfit, sym),
       icon: TrendingUp,
       accentBg: 'from-[#7E22CE] to-[#581C87]',
@@ -326,8 +330,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'settings',
-      title: 'Settings',
-      subtitle: 'Logo, background photo, business details & backup',
+      title: dm.settingsTitle,
+      subtitle: dm.settingsSub,
       metric: settings.currencyCode,
       icon: Settings,
       accentBg: 'from-[#6B5B7B] to-[#4A3B59]',
@@ -336,8 +340,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'view-panel-control',
-      title: 'View Panel Control',
-      subtitle: 'Manage top advertisement banner, discount offers & shopping showcase',
+      title: dm.viewPanelTitle,
+      subtitle: dm.viewPanelSub,
       metric: `${
         [
           settings.viewPanel?.advertisement?.enabled &&
@@ -351,7 +355,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           settings.viewPanel?.discount?.enabled,
           settings.viewPanel?.shopping?.enabled,
         ].filter(Boolean).length
-      } Active`,
+      } ${dm.active}`,
       icon: Megaphone,
       accentBg: 'from-[#DB2777] to-[#7E22CE]',
       accentText: 'text-[#9D174D]',
@@ -359,12 +363,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'subscriptions',
-      title: 'Subscriptions (₹99 Pass)',
-      subtitle: 'Verify online ₹99 payment proofs & manage 28-day Free Delivery subscribers',
+      title: dm.subscriptionsTitle,
+      subtitle: dm.subscriptionsSub,
       metric:
         pendingSubscriptionsCount > 0
-          ? `${pendingSubscriptionsCount} Pending`
-          : `${activeSubscriptionsCount} Active`,
+          ? `${pendingSubscriptionsCount} ${d.pending}`
+          : `${activeSubscriptionsCount} ${dm.active}`,
       icon: Sparkles,
       accentBg: 'from-[#9333EA] to-[#DB2777]',
       accentText:
@@ -373,9 +377,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'smart-offers-mail',
-      title: 'Smart Offers Mail',
-      subtitle: 'Target top-ordering & interested category shoppers with custom offer emails',
-      metric: 'Top 20 Mail',
+      title: dm.smartOffersMailTitle,
+      subtitle: dm.smartOffersMailSub,
+      metric: dm.top20Mail,
       icon: Mail,
       accentBg: 'from-[#EC4899] to-[#7E22CE]',
       accentText: 'text-[#7E22CE]',
@@ -383,14 +387,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     {
       route: 'boost-controller',
-      title: 'Boost Controller',
-      subtitle: 'Control 1%–100% product boost power, review seller boost payments & durations',
+      title: dm.boostControllerTitle,
+      subtitle: dm.boostControllerSub,
       metric:
         pendingBoostRequestsCount > 0
-          ? `${pendingBoostRequestsCount} Pending · ${activeBoostedCount} Active`
+          ? `${pendingBoostRequestsCount} ${d.pending} · ${activeBoostedCount} ${dm.active}`
           : activeBoostedCount > 0
-            ? `${activeBoostedCount} Boosted`
-            : 'Standard Feed',
+            ? `${activeBoostedCount} ${dm.boosted}`
+            : dm.standardFeed,
       icon: Rocket,
       accentBg: 'from-[#DB2777] to-[#7E22CE]',
       accentText:
@@ -437,7 +441,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               <Store className="w-4 h-4 text-[#DB2777]" />
               <span>
-                Seller Hub Manage
+                {d.sellerHubManage}
                 {pendingSellerTotal > 0 ? ` (${pendingSellerTotal})` : ''}
               </span>
               <span
@@ -447,7 +451,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     : 'bg-[#FFF1F2] text-[#BE123C] border border-[#FECDD3]'
                 }`}
               >
-                {sellerHubEnabled ? 'ON' : 'OFF'}
+                {sellerHubEnabled ? d.on : d.off}
               </span>
             </button>
             <button
@@ -457,7 +461,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               <Package className="w-4 h-4" />
               <span>
-                Seller Products
+                {d.sellerProducts}
                 {pendingSellerProductsCount > 0
                   ? ` (${pendingSellerProductsCount})`
                   : ''}
@@ -470,7 +474,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             className="inline-flex items-center gap-2 rounded-xl border border-[#F3D5E8] bg-[#FFF5FA] px-4 py-3 text-sm font-semibold text-[#9D174D] hover:border-[#DB2777] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Megaphone className="w-4 h-4 text-[#DB2777]" />
-            <span>ADD Panel Control</span>
+            <span>{d.addPanelControl}</span>
           </button>
           <button
             type="button"
@@ -478,7 +482,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             className="inline-flex items-center gap-2 rounded-xl border border-[#E6D9EE] bg-white px-4 py-3 text-sm font-semibold text-[#1F122B] hover:border-[#7E22CE] hover:text-[#7E22CE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Users className="w-4 h-4 text-[#7E22CE]" />
-            <span>Customer Seller Contact</span>
+            <span>{d.customerSellerContact}</span>
           </button>
           <button
             type="button"
@@ -486,7 +490,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             className="inline-flex items-center gap-2 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] px-4 py-3 text-sm font-semibold text-[#0F766E] hover:border-[#0F766E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Globe className="w-4 h-4 text-[#0F766E]" />
-            <span>Bangladesh</span>
+            <span>{d.bangladesh}</span>
           </button>
           <button
             type="button"
@@ -495,7 +499,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             <Sparkles className="w-4 h-4 text-[#7E22CE]" />
             <span>
-              Subscriptions
+              {d.subscriptions}
               {pendingSubscriptionsCount > 0
                 ? ` (${pendingSubscriptionsCount})`
                 : ''}
@@ -508,9 +512,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             <Rocket className="w-4 h-4 text-[#DB2777]" />
             <span>
-              Boost Controller
+              {d.boostController}
               {pendingBoostRequestsCount > 0
-                ? ` (${pendingBoostRequestsCount} Pending)`
+                ? ` (${pendingBoostRequestsCount} ${d.pending})`
                 : activeBoostedCount > 0
                   ? ` (${activeBoostedCount})`
                   : ''}
@@ -525,8 +529,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex items-center gap-2.5 text-sm text-[#9D174D] font-medium">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
-              Low stock alert: <strong className="font-mono-num">{summary.lowStockCount}</strong>{' '}
-              {summary.lowStockCount === 1 ? 'product needs' : 'products need'} restocking.
+              {d.lowStockAlert} <strong className="font-mono-num">{summary.lowStockCount}</strong>{' '}
+              {summary.lowStockCount === 1 ? d.productNeeds : d.productsNeed} {d.restocking}
             </span>
           </div>
           <button
@@ -534,7 +538,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             onClick={() => onNavigate('products')}
             className="text-xs font-semibold text-[#7E22CE] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer"
           >
-            View Product Listing
+            {d.viewProductListing}
           </button>
         </div>
       )}
@@ -542,25 +546,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* 4 Live KPI Metrics */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-2xl border border-[#EFE2F5] bg-white p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B5B7B]">Today&apos;s Sales</div>
+          <div className="text-xs font-medium text-[#6B5B7B]">{d.todaysSales}</div>
           <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#1F122B] mt-1">
             {formatCurrency(summary.todaySales, sym)}
           </div>
         </div>
         <div className="rounded-2xl border border-[#EFE2F5] bg-white p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B5B7B]">Total Revenue</div>
+          <div className="text-xs font-medium text-[#6B5B7B]">{d.totalRevenue}</div>
           <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#7E22CE] mt-1">
             {formatCurrency(summary.totalRevenue, sym)}
           </div>
         </div>
         <div className="rounded-2xl border border-[#EFE2F5] bg-white p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B5B7B]">Pending Payments</div>
+          <div className="text-xs font-medium text-[#6B5B7B]">{d.pendingPayments}</div>
           <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#DB2777] mt-1">
             {formatCurrency(summary.pendingDues, sym)}
           </div>
         </div>
         <div className="rounded-2xl border border-[#EFE2F5] bg-white p-4 sm:p-5">
-          <div className="text-xs font-medium text-[#6B5B7B]">Net Profit</div>
+          <div className="text-xs font-medium text-[#6B5B7B]">{d.netProfit}</div>
           <div
             className={`font-mono-num text-xl sm:text-2xl font-bold mt-1 ${
               summary.netProfit >= 0 ? 'text-[#15803D]' : 'text-[#BE123C]'
@@ -580,16 +584,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-[#1F122B]">
-                Visitor &amp; Product Views
+                {d.visitorAndProductViews}
               </h2>
               <p className="text-xs text-[#6B5B7B]">
-                Live storefront traffic &amp; product engagement ({visitorAnalytics.todayDateKey})
+                {d.liveStorefrontTraffic} ({visitorAnalytics.todayDateKey})
               </p>
             </div>
           </div>
           <span className="text-[11px] font-semibold text-[#7E22CE] bg-[#FAF5FF] border border-[#E9D5FF] rounded-lg px-2.5 py-1 font-mono-num">
             {visitorAnalytics.dailyRows.length}{' '}
-            {visitorAnalytics.dailyRows.length === 1 ? 'Day Tracked' : 'Days Tracked'}
+            {visitorAnalytics.dailyRows.length === 1 ? d.dayTracked : d.daysTracked}
           </span>
         </div>
 
@@ -597,7 +601,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
             <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
-              <span>Today&apos;s Guest Visitors</span>
+              <span>{d.todaysGuestVisitors}</span>
               <Users className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
             </div>
             <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#1F122B] mt-1">
@@ -607,7 +611,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
             <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
-              <span>Today&apos;s Total Visitors</span>
+              <span>{d.todaysTotalVisitors}</span>
               <UserCheck className="w-3.5 h-3.5 text-[#7E22CE] shrink-0" />
             </div>
             <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#7E22CE] mt-1">
@@ -617,7 +621,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
             <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
-              <span>Today&apos;s Product Views</span>
+              <span>{d.todaysProductViews}</span>
               <Eye className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
             </div>
             <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#DB2777] mt-1">
@@ -627,7 +631,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FE] p-3.5 sm:p-4">
             <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#6B5B7B]">
-              <span>All-Time Total Visitors</span>
+              <span>{d.allTimeTotalVisitors}</span>
               <Globe className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
             </div>
             <div className="font-mono-num text-xl sm:text-2xl font-bold text-[#15803D] mt-1">
@@ -644,23 +648,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-[#7E22CE]" />
                 <h3 className="text-sm font-bold text-[#1F122B]">
-                  Total Daily View List
+                  {d.totalDailyViewList}
                 </h3>
               </div>
-              <span className="text-[11px] text-[#6B5B7B]">Newest First</span>
+              <span className="text-[11px] text-[#6B5B7B]">{d.newestFirst}</span>
             </div>
 
             {visitorAnalytics.dailyRows.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#6B5B7B]">
-                No daily storefront visits recorded yet. Visits will appear here automatically.
+                {d.noDailyVisits}
               </div>
             ) : (
               <div className="max-h-64 overflow-y-auto divide-y divide-[#F2E6F7]">
                 <div className="grid grid-cols-4 gap-2 px-4 py-2 text-[11px] font-semibold text-[#6B5B7B] bg-[#FAF5FF] sticky top-0">
-                  <span>Date</span>
-                  <span className="text-right">Guest</span>
-                  <span className="text-right">Total Visitors</span>
-                  <span className="text-right">Product Views</span>
+                  <span>{d.date}</span>
+                  <span className="text-right">{d.guest}</span>
+                  <span className="text-right">{d.totalVisitors}</span>
+                  <span className="text-right">{d.productViews}</span>
                 </div>
                 {visitorAnalytics.dailyRows.map((row) => {
                   const isToday = row.dateKey === visitorAnalytics.todayDateKey;
@@ -675,7 +679,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <span className="truncate">{row.dateKey}</span>
                         {isToday && (
                           <span className="text-[9px] font-bold uppercase text-[#DB2777] bg-[#FCE7F3] px-1.5 py-0.5 rounded shrink-0">
-                            Today
+                            {d.today}
                           </span>
                         )}
                       </div>
@@ -701,17 +705,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="flex items-center gap-2">
                 <TrendingUp className="w-4 h-4 text-[#DB2777]" />
                 <h3 className="text-sm font-bold text-[#1F122B]">
-                  Most Viewed Products
+                  {d.mostViewedProducts}
                 </h3>
               </div>
               <span className="text-[11px] text-[#6B5B7B] font-mono-num">
-                {visitorAnalytics.mostViewedProducts.length} Products
+                {visitorAnalytics.mostViewedProducts.length} {d.productsCount}
               </span>
             </div>
 
             {visitorAnalytics.mostViewedProducts.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#6B5B7B]">
-                No product views recorded yet. Product modal views will rank here automatically.
+                {d.noProductViews}
               </div>
             ) : (
               <div className="max-h-64 overflow-y-auto divide-y divide-[#F2E6F7] bg-white">
@@ -749,7 +753,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <div className="font-mono-num text-sm font-bold text-[#DB2777]">
                         {item.safeViews.toLocaleString('en-IN')}
                       </div>
-                      <div className="text-[10px] text-[#6B5B7B]">views</div>
+                      <div className="text-[10px] text-[#6B5B7B]">{d.views}</div>
                     </div>
                   </div>
                 ))}
@@ -762,9 +766,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* 9 Colorful Feature Cards */}
       <section>
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold text-[#1F122B]">Business Menu</h2>
+          <h2 className="text-lg font-bold text-[#1F122B]">{d.businessMenu}</h2>
           <span className="text-xs text-[#6B5B7B] font-mono-num">
-            {clients.length} Clients · {products.length} Products · {invoices.length} Orders
+            {clients.length} {d.clientsLabel} · {products.length} {d.productsLabel} · {invoices.length} {d.ordersLabel}
           </span>
         </div>
 
