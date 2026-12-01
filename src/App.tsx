@@ -40,14 +40,6 @@ import { StartPortal } from './components/StartPortal';
 import { SubscriptionsAdminView } from './components/SubscriptionsAdminView';
 import { ViewPanelControlView } from './components/ViewPanelControlView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { LanguageSwitcher } from './components/LanguageSwitcher';
-import {
-  AppLanguage,
-  AppLanguageProvider,
-  getAppTranslations,
-  getStoredAppLanguage,
-  setStoredAppLanguage,
-} from './i18n/appLanguage';
 import {
   AdminAccountPermissions,
   AdminPanelControlConfig,
@@ -268,14 +260,6 @@ export default function App() {
   } | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
-  const [adminLang, setAdminLang] = useState<AppLanguage>(() =>
-    getStoredAppLanguage('admin')
-  );
-  const handleChangeAdminLang = useCallback((next: AppLanguage) => {
-    setAdminLang(next);
-    setStoredAppLanguage('admin', next);
-  }, []);
-  const adminT = getAppTranslations(adminLang);
 
   useEffect(() => {
     routeRef.current = route;
@@ -1646,47 +1630,38 @@ export default function App() {
   ).length;
 
   return (
-    <AppLanguageProvider lang={adminLang} setLang={handleChangeAdminLang}>
     <div className="relative min-h-screen w-full max-w-full overflow-x-clip flex flex-col text-[#1F122B]">
       <AppBackground backgroundImageDataUrl={workspace.settings.backgroundImageDataUrl} />
 
       {/* TOP NAVIGATION BAR (Strict 3-zone contract) */}
       <header className="no-print sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-[#EFE2F5]">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
-          {/* Zone 1: Brand Logo, Wordmark & Admin Language Switcher */}
-          <div className="flex items-center gap-2 min-w-0 shrink">
-            <button
-              type="button"
-              onClick={() => navigateTo('dashboard')}
-              className="flex items-center gap-2 min-w-0 shrink cursor-pointer"
-            >
-              <BrandLogo
-                businessName={workspace.settings.businessName}
-                fallbackSrc={ADMIN_CREST_PATH}
-                size={32}
-              />
-              <span className="font-display-serif text-base sm:text-lg font-bold tracking-tight text-[#6D28D9] whitespace-nowrap truncate max-w-[82px] sm:max-w-none">
-                {workspace.settings.businessName || 'Glamour Galleria'}
-              </span>
-            </button>
-            <LanguageSwitcher
-              value={adminLang}
-              onChange={handleChangeAdminLang}
-              compact
-              ariaLabel="Admin Panel Language"
+          {/* Zone 1: Brand Logo & Wordmark */}
+          <button
+            type="button"
+            onClick={() => navigateTo('dashboard')}
+            className="flex items-center gap-2 min-w-0 shrink cursor-pointer"
+          >
+            <BrandLogo
+              businessName={workspace.settings.businessName}
+              fallbackSrc={ADMIN_CREST_PATH}
+              size={32}
             />
-          </div>
+            <span className="font-display-serif text-base sm:text-lg font-bold tracking-tight text-[#6D28D9] whitespace-nowrap truncate max-w-[115px] sm:max-w-none">
+              {workspace.settings.businessName || 'Glamour Galleria'}
+            </span>
+          </button>
 
           {/* Zone 2: Concise single-line nav links */}
           <nav className="hidden lg:flex items-center gap-4 xl:gap-5 overflow-x-auto">
             {(
               [
-                { id: 'dashboard', label: adminT.adminNav.dashboard },
-                { id: 'orders', label: adminT.adminNav.orders },
-                { id: 'client-list', label: adminT.adminNav.clients },
-                { id: 'products', label: adminT.adminNav.productListing },
-                { id: 'sales-report', label: adminT.adminNav.reports },
-                { id: 'settings', label: adminT.adminNav.settings },
+                { id: 'dashboard', label: 'Dashboard' },
+                { id: 'orders', label: 'Orders' },
+                { id: 'client-list', label: 'Clients' },
+                { id: 'products', label: 'Product Listing' },
+                { id: 'sales-report', label: 'Reports' },
+                { id: 'settings', label: 'Settings' },
               ] as const
             ).map((nav) => {
               const active = route === nav.id;
@@ -1723,7 +1698,7 @@ export default function App() {
               }`}
             >
               <Mail className="w-3.5 h-3.5 text-[#DB2777] shrink-0" />
-              <span>{adminT.adminNav.ggMail}</span>
+              <span>GG Mail</span>
             </button>
 
             <button
@@ -1736,7 +1711,7 @@ export default function App() {
               }`}
             >
               <LifeBuoy className="w-3.5 h-3.5 text-[#7E22CE] shrink-0" />
-              <span>{adminT.adminNav.helpChat}</span>
+              <span>Help Chat</span>
               {unreadHelpChatCount > 0 && (
                 <span className="rounded-md bg-[#7E22CE] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num leading-none">
                   {unreadHelpChatCount}
@@ -1751,7 +1726,7 @@ export default function App() {
               title="Logout Admin Session"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span>{adminT.adminNav.logout}</span>
+              <span>Logout</span>
             </button>
           </div>
         </div>
@@ -2106,11 +2081,11 @@ export default function App() {
       <nav className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-50 w-full max-w-full overflow-hidden overscroll-none bg-white/95 backdrop-blur-md border-t border-[#EFE2F5] shadow-[0_-4px_20px_rgba(31,18,43,0.06)] grid grid-cols-5 items-center min-h-14 px-1 pb-[env(safe-area-inset-bottom)]">
         {(
           [
-            { id: 'dashboard', label: adminT.adminNav.home, icon: Home },
-            { id: 'orders', label: adminT.adminNav.orders, icon: ShoppingBag },
-            { id: 'client-list', label: adminT.adminNav.clients, icon: Users },
-            { id: 'products', label: adminT.adminNav.products, icon: Package },
-            { id: 'settings', label: adminT.adminNav.settings, icon: Settings },
+            { id: 'dashboard', label: 'Home', icon: Home },
+            { id: 'orders', label: 'Orders', icon: ShoppingBag },
+            { id: 'client-list', label: 'Clients', icon: Users },
+            { id: 'products', label: 'Products', icon: Package },
+            { id: 'settings', label: 'Settings', icon: Settings },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -2138,6 +2113,5 @@ export default function App() {
         </div>
       )}
     </div>
-    </AppLanguageProvider>
   );
 }

@@ -50,7 +50,6 @@ import { isValidSheetsWebhookUrl } from '../utils/sheetsSync';
 import { DEFAULT_BACKGROUND_IMAGE_PATH } from './AppBackground';
 import { BrandLogo } from './BrandLogo';
 import { ConfirmModal } from './ConfirmModal';
-import { useAppLanguage } from '../i18n/appLanguage';
 
 interface SettingsViewProps {
   workspace: WorkspaceData;
@@ -92,7 +91,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRestoreBackup,
   onSignOut,
 }) => {
-  const { t } = useAppLanguage();
   const isMasterAdmin =
     typeof isMasterAdminProp === 'boolean'
       ? isMasterAdminProp
@@ -679,14 +677,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{t.common.back}</span>
+            <span>Back</span>
           </button>
           <div>
             <h1 className="font-display-serif text-2xl font-bold text-[#1F122B]">
-              {t.adminPages.settingsBackupTitle}
+              Settings &amp; Backup
             </h1>
             <p className="text-xs text-[#6B5B7B] mt-0.5">
-              {t.adminPages.settingsBackupSub}
+              Customize branding, invoice defaults, UPI/bank details, currency, and backup/restore.
             </p>
           </div>
         </div>
@@ -705,7 +703,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {readOnly && (
         <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-xs font-semibold text-[#B45309] flex items-center gap-2">
           <Eye className="w-4 h-4 shrink-0" />
-          <span>{t.adminPages.readOnlySettingsNotice}</span>
+          <span>
+            Read-Only Access: You can view settings, but editing, uploading, or restoring backups is disabled for your account.
+          </span>
         </div>
       )}
 

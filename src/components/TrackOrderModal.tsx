@@ -29,7 +29,6 @@ import {
   suggestTrackingUrl,
 } from '../utils/calculations';
 import { getOptimizedMediaUrl } from '../utils/cloudinary';
-import { useAppLanguage } from '../i18n/appLanguage';
 
 interface TrackOrderModalProps {
   open: boolean;
@@ -64,8 +63,6 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
   currencySymbol = '₹',
   defaultPhone = '',
 }) => {
-  const { t } = useAppLanguage();
-  const to = t.trackOrder;
   const [orderIdInput, setOrderIdInput] = useState('');
   const [phoneInput, setPhoneInput] = useState(defaultPhone);
   const [searching, setSearching] = useState(false);
@@ -164,17 +161,17 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="font-display-serif text-base sm:text-lg font-bold text-[#1F122B] truncate">
-                {to.title}
+                Track Your Order
               </h2>
               <p className="text-[11px] text-[#6B5B7B] truncate">
-                {to.subtitle}
+                Enter your Order ID and/or checkout phone number
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label={t.common.close}
+            aria-label="Close"
             className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
@@ -190,7 +187,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#6B5B7B] mb-1">
-                  {to.orderIdLabel}
+                  Order ID
                 </label>
                 <div className="relative">
                   <Package className="w-4 h-4 text-[#9333EA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -198,14 +195,14 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                     type="text"
                     value={orderIdInput}
                     onChange={(e) => setOrderIdInput(e.target.value)}
-                    placeholder={to.orderIdPlaceholder}
+                    placeholder="e.g. ORD-001"
                     className="w-full rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] pl-9 pr-3 py-2.5 text-sm font-mono-num text-[#1F122B] placeholder:text-[#9D8EB0] focus:border-[#9333EA] focus:outline-none"
                   />
                 </div>
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#6B5B7B] mb-1">
-                  {to.phoneLabel}
+                  Phone Number
                 </label>
                 <div className="relative">
                   <Phone className="w-4 h-4 text-[#DB2777] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -213,7 +210,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                     type="tel"
                     value={phoneInput}
                     onChange={(e) => setPhoneInput(e.target.value)}
-                    placeholder={to.phonePlaceholder}
+                    placeholder="e.g. 9876543210"
                     className="w-full rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] pl-9 pr-3 py-2.5 text-sm font-mono-num text-[#1F122B] placeholder:text-[#9D8EB0] focus:border-[#9333EA] focus:outline-none"
                   />
                 </div>
@@ -235,12 +232,12 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                 {searching ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{to.checkingBtn}</span>
+                    <span>Checking Order...</span>
                   </>
                 ) : (
                   <>
                     <Search className="w-4 h-4" />
-                    <span>{to.trackBtn}</span>
+                    <span>Track Order</span>
                   </>
                 )}
               </button>
@@ -250,7 +247,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                   onClick={handleReset}
                   className="inline-flex items-center justify-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3.5 py-2.5 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] cursor-pointer"
                 >
-                  {t.common.clear}
+                  Clear
                 </button>
               )}
             </div>
@@ -263,10 +260,10 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                 <PackageSearch className="w-6 h-6" />
               </div>
               <h3 className="text-sm font-bold text-[#1F122B]">
-                {to.notFoundTitle}
+                Order not found
               </h3>
               <p className="text-xs text-[#6B5B7B] max-w-sm mx-auto leading-relaxed">
-                {to.notFoundDesc}
+                We couldn&apos;t find a matching order. Please double-check your Order ID (like ORD-001) or the phone number used while placing the order.
               </p>
             </div>
           )}
@@ -319,7 +316,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6B5B7B]">
                           {order.customerFirstName && (
-                            <span>{to.customer} {order.customerFirstName}</span>
+                            <span>Customer: {order.customerFirstName}</span>
                           )}
                           {order.deliveryCityState && (
                             <span className="inline-flex items-center gap-1">
@@ -327,7 +324,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                               {order.deliveryCityState}
                             </span>
                           )}
-                          <span>{to.payment} {order.paymentMethod}</span>
+                          <span>Payment: {order.paymentMethod}</span>
                         </div>
                       </div>
                       <div className="text-right">
@@ -335,7 +332,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                           {formatCurrency(order.totalAmount, currencySymbol)}
                         </div>
                         <div className="text-[11px] font-mono-num text-[#6B5B7B]">
-                          {to.updated} {formatDateDDMMYYYY(order.trackingUpdatedDate || order.orderDate)}
+                          Updated: {formatDateDDMMYYYY(order.trackingUpdatedDate || order.orderDate)}
                         </div>
                       </div>
                     </div>
@@ -345,7 +342,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                       <div className="rounded-xl border border-[#F4ECF8] bg-[#FDF9FC] px-3 py-2">
                         <div className="text-[10px] text-[#6B5B7B] flex items-center gap-1">
                           <Calendar className="w-3 h-3 text-[#7E22CE]" />
-                          <span>{to.orderDate}</span>
+                          <span>Order Date</span>
                         </div>
                         <div className="font-mono-num font-bold text-[#1F122B] mt-0.5">
                           {formatDateDDMMYYYY(order.orderDate) || '—'}
@@ -354,7 +351,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                       <div className="rounded-xl border border-[#F4ECF8] bg-[#FDF9FC] px-3 py-2">
                         <div className="text-[10px] text-[#6B5B7B] flex items-center gap-1">
                           <CheckCircle2 className="w-3 h-3 text-[#15803D]" />
-                          <span>{to.lastUpdated}</span>
+                          <span>Last Updated</span>
                         </div>
                         <div className="font-mono-num font-bold text-[#1F122B] mt-0.5">
                           {formatDateDDMMYYYY(order.trackingUpdatedDate) || '—'}
@@ -363,11 +360,11 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                       <div className="col-span-2 sm:col-span-1 rounded-xl border border-[#F4ECF8] bg-[#FDF9FC] px-3 py-2">
                         <div className="text-[10px] text-[#6B5B7B] flex items-center gap-1">
                           <Truck className="w-3 h-3 text-[#DB2777]" />
-                          <span>{to.estDelivery}</span>
+                          <span>Est. Delivery</span>
                         </div>
                         <div className="font-mono-num font-bold text-[#1F122B] mt-0.5">
                           {isCancelled
-                            ? to.cancelled
+                            ? 'Cancelled'
                             : formatDateDDMMYYYY(order.estimatedDeliveryDate) || '—'}
                         </div>
                       </div>
@@ -376,16 +373,16 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                     {/* Step-by-Step Status Timeline */}
                     <div className="rounded-2xl border border-[#EFE2F5] bg-[#FDFBFE] p-3.5 space-y-2.5">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-[#6D28D9]">
-                        {to.timelineTitle}
+                        Order Status Timeline
                       </div>
 
                       {isCancelled ? (
                         <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] p-3 flex items-start gap-2.5 text-xs text-[#BE123C]">
                           <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
                           <div className="space-y-0.5">
-                            <div className="font-bold">{to.orderCancelled}</div>
+                            <div className="font-bold">Order Cancelled</div>
                             <div className="text-[11px] font-mono-num">
-                              {to.updatedOn}{' '}
+                              Updated on{' '}
                               {formatDateDDMMYYYY(
                                 historyByStatus.get('Cancelled')?.date ||
                                   order.trackingUpdatedDate
@@ -459,7 +456,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                                     {step}
                                     {isCurrent && (
                                       <span className="ml-1.5 text-[10px] font-bold text-[#DB2777]">
-                                        {to.current}
+                                        (Current)
                                       </span>
                                     )}
                                   </span>
@@ -482,11 +479,11 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                       order.dispatchNote) && (
                       <div className="rounded-2xl border border-[#DDD6FE] bg-[#FAF5FF] p-3.5 space-y-2 text-xs">
                         <div className="text-[11px] font-bold uppercase tracking-wider text-[#6D28D9]">
-                          {to.shipmentTitle}
+                          Shipment &amp; Dispatch Details
                         </div>
                         {order.courierPartner && (
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[#5B4B6B]">{to.courierPartner}</span>
+                            <span className="text-[#5B4B6B]">Courier Partner</span>
                             <span className="font-bold text-[#1F122B]">
                               {order.courierPartner}
                             </span>
@@ -494,7 +491,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                         )}
                         {order.trackingId && (
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[#5B4B6B]">{to.trackingId}</span>
+                            <span className="text-[#5B4B6B]">Tracking ID</span>
                             <div className="flex items-center gap-1.5">
                               <span className="font-mono-num font-bold text-[#6D28D9]">
                                 {order.trackingId}
@@ -512,12 +509,12 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                                 {copiedTrackingId === order.id ? (
                                   <>
                                     <Check className="w-3 h-3 text-[#15803D]" />
-                                    <span className="text-[#15803D]">{t.common.copied}</span>
+                                    <span className="text-[#15803D]">Copied</span>
                                   </>
                                 ) : (
                                   <>
                                     <Copy className="w-3 h-3" />
-                                    <span>{t.common.copy}</span>
+                                    <span>Copy</span>
                                   </>
                                 )}
                               </button>
@@ -529,7 +526,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                                   className="inline-flex items-center gap-1 rounded-md border border-[#D8B4FE] bg-white px-2 py-0.5 text-[10px] font-bold text-[#7E22CE] hover:bg-[#F3E8FF]"
                                 >
                                   <ExternalLink className="w-3 h-3" />
-                                  <span>{to.courier}</span>
+                                  <span>Courier</span>
                                 </a>
                               )}
                             </div>
@@ -537,7 +534,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                         )}
                         {order.dispatchNote && (
                           <div className="rounded-xl border border-[#EFE2F5] bg-white px-3 py-2 text-[11px] text-[#4A3B59]">
-                            <span className="font-bold text-[#6D28D9]">{to.note} </span>
+                            <span className="font-bold text-[#6D28D9]">Note: </span>
                             {order.dispatchNote}
                           </div>
                         )}
@@ -547,7 +544,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                     {/* Product / Order Items Summary */}
                     <div className="space-y-2">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-[#6B5B7B]">
-                        {to.itemsTitle} ({order.items.length})
+                        Items ({order.items.length})
                       </div>
                       <div className="space-y-1.5">
                         {order.items.map((item) => (
@@ -575,8 +572,8 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                                 {item.productName}
                               </div>
                               <div className="text-[11px] text-[#5B4B6B] font-mono-num">
-                                {to.qty} {item.quantity}
-                                {item.productSize ? ` · ${to.size} ${item.productSize}` : ''}
+                                Qty: {item.quantity}
+                                {item.productSize ? ` · Size: ${item.productSize}` : ''}
                                 {item.productColor ? ` · ${item.productColor}` : ''}
                               </div>
                             </div>

@@ -38,7 +38,6 @@ import {
 } from '../utils/calculations';
 import { getOptimizedMediaUrl } from '../utils/cloudinary';
 import { ConfirmModal } from './ConfirmModal';
-import { useAppLanguage } from '../i18n/appLanguage';
 
 interface OrdersViewProps {
   orders: CustomerOrder[];
@@ -78,7 +77,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onDeleteOrder,
   onOpenInvoice,
 }) => {
-  const { t } = useAppLanguage();
   const [statusFilter, setStatusFilter] = useState<'ALL' | CustomerOrderStatus>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -319,14 +317,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{t.common.back}</span>
+            <span>Back</span>
           </button>
           <div>
             <h1 className="font-display-serif text-2xl font-bold text-[#1F122B]">
-              {t.adminPages.customerOrders} ({orders.length})
+              Customer Orders ({orders.length})
             </h1>
             <p className="text-xs text-[#6B5B7B] mt-0.5">
-              {t.adminPages.customerOrdersSub}
+              Review incoming COD &amp; UPI orders, inspect screenshots, and confirm to auto-generate bills.
             </p>
           </div>
         </div>
@@ -339,7 +337,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-1.5 text-xs font-semibold text-[#6D28D9] hover:border-[#9333EA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5 text-[#DB2777]" />
-              <span>{t.adminPages.orderExchangeHelp}</span>
+              <span>Order Exchange &amp; Help</span>
               {pendingExchangeHelpCount > 0 && (
                 <span className="rounded-md bg-[#DB2777] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num leading-none">
                   {pendingExchangeHelpCount}
@@ -348,10 +346,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             </button>
           )}
           <span className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-1.5 text-[#B45309] font-mono-num">
-            {counts.pending} {t.adminPages.pending}
+            {counts.pending} Pending
           </span>
           <span className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-1.5 text-[#15803D] font-mono-num">
-            {counts.confirmed} {t.adminPages.confirmed}
+            {counts.confirmed} Confirmed
           </span>
         </div>
       </div>

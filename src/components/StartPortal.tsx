@@ -142,15 +142,7 @@ import {
   CustomerDashboardTab,
   CustomerDashboardView,
 } from './CustomerDashboardView';
-import {
-  AppLanguage,
-  AppLanguageProvider,
-  getAppTranslations,
-  getStoredAppLanguage,
-  setStoredAppLanguage,
-} from '../i18n/appLanguage';
 import { HelpCenterChatView } from './HelpCenterChatView';
-import { LanguageSwitcher } from './LanguageSwitcher';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 import { ReferEarnView } from './ReferEarnView';
 import { SellerHubView } from './SellerHubView';
@@ -438,16 +430,6 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     | 'seller-profile'
     | 'favorites'
   >('shop');
-  const [storefrontLang, setStorefrontLang] = useState<AppLanguage>(() =>
-    getStoredAppLanguage('storefront')
-  );
-  const handleChangeStorefrontLang = (next: AppLanguage) => {
-    setStorefrontLang(next);
-    setStoredAppLanguage('storefront', next);
-  };
-  const appT = getAppTranslations(storefrontLang);
-  const tc = appT.common;
-  const st = appT.storefront;
   const isSellerHubEnabled = settings?.sellerHubEnabled !== false;
   const [viewingSellerId, setViewingSellerId] = useState<string | null>(null);
   const [accountTab, setAccountTab] = useState<CustomerDashboardTab>('cart');
@@ -3892,15 +3874,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     : '';
 
   return (
-    <AppLanguageProvider lang={storefrontLang} setLang={handleChangeStorefrontLang}>
     <div className="relative min-h-screen w-full max-w-full overflow-x-clip text-[#1F122B] flex flex-col">
       <AppBackground
         backgroundImageDataUrl={settings?.backgroundImageDataUrl}
       />
 
-      {/* Top Portal Header: Brand Logo + Top-Right Language Switcher, Track Order, Download App, Favorites Heart & Profile Avatar */}
+      {/* Top Portal Header: Brand Logo + Top-Right Track Order, Download App, Favorites Heart & Profile Avatar */}
       <header className="no-print sticky top-0 z-30 w-full max-w-full overflow-x-clip bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
-        <div className="w-full max-w-6xl mx-auto px-2.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-3 min-w-0">
+        <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => {
@@ -3909,15 +3890,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               setCategoriesSheetOpen(false);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="flex-1 flex items-center gap-2 sm:gap-2.5 min-w-0 overflow-hidden text-left cursor-pointer"
+            className="flex-1 flex items-center gap-2.5 min-w-0 overflow-hidden text-left cursor-pointer"
           >
             <BrandLogo
               logoDataUrl={settings?.logoDataUrl}
               businessName={settings?.businessName}
-              size={34}
+              size={36}
             />
             <div className="min-w-0 flex-1">
-              <div className="font-display-serif text-sm sm:text-lg font-bold text-[#6D28D9] truncate">
+              <div className="font-display-serif text-base sm:text-lg font-bold text-[#6D28D9] truncate">
                 {settings?.businessName || 'Glamour Galleria'}
               </div>
               <div className="text-[11px] font-medium text-[#9D174D] truncate hidden sm:block">
@@ -3926,15 +3907,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             </div>
           </button>
 
-          {/* Top-Right Action Icons: Language, Install App (when available), Track Order, Download App, Favorites (Heart) & Profile Avatar */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <LanguageSwitcher
-              value={storefrontLang}
-              onChange={handleChangeStorefrontLang}
-              compact
-              ariaLabel={tc.languageLabel}
-            />
-
+          {/* Top-Right Action Icons: Install App (when available), Track Order, Download App, Favorites (Heart) & Profile Avatar */}
+          <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton variant="header-chip" />
 
             <button
@@ -3944,12 +3918,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 setCategoriesSheetOpen(false);
                 setTrackOrderOpen(true);
               }}
-              aria-label={st.trackOrder}
-              title={st.trackOrder}
+              aria-label="Track Order"
+              title="Track Order"
               className="hidden sm:inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-3 rounded-full border border-[#E6D9EE] bg-white text-xs font-bold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] hover:bg-[#FAF5FF] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             >
               <PackageSearch className="w-4 h-4 text-[#7E22CE] shrink-0" />
-              <span>{st.trackOrder}</span>
+              <span>Track Order</span>
             </button>
 
             <a
@@ -3957,12 +3931,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               download
-              aria-label={st.downloadApp}
-              title={st.downloadApp}
-              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-8 sm:h-10 px-2 sm:px-3.5 rounded-full border border-[#D8B4FE] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[10px] sm:text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:from-[#F3E8FF] hover:to-[#FCE7F3] transition-colors shrink-0 whitespace-nowrap"
+              aria-label="Download App"
+              title="Download App"
+              className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full border border-[#D8B4FE] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[11px] sm:text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:from-[#F3E8FF] hover:to-[#FCE7F3] transition-colors shrink-0 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#DB2777] shrink-0" />
-              <span>{st.downloadApp}</span>
+              <span>Download App</span>
             </a>
 
             <button
@@ -3975,16 +3949,16 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 );
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              aria-label={st.favorites}
-              title={st.savedFavorites}
-              className={`relative inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-full border transition-colors cursor-pointer shrink-0 ${
+              aria-label="Favorites"
+              title="Saved Favorites"
+              className={`relative inline-flex items-center justify-center w-10 h-10 rounded-full border transition-colors cursor-pointer shrink-0 ${
                 portalView === 'favorites'
                   ? 'border-[#DB2777] bg-[#FDF2F8] text-[#DB2777]'
                   : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#DB2777] hover:text-[#DB2777]'
               }`}
             >
               <Heart
-                className={`w-4 h-4 sm:w-5 sm:h-5 ${
+                className={`w-5 h-5 ${
                   portalView === 'favorites' || favoriteItems.length > 0
                     ? 'fill-[#DB2777] text-[#DB2777]'
                     : ''
@@ -4015,12 +3989,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               aria-label={
                 loggedInCustomer
                   ? `Profile (${loggedInCustomer.name})`
-                  : st.signIn
+                  : 'Sign in or create account'
               }
               title={
                 loggedInCustomer
                   ? loggedInCustomer.name
-                  : st.signIn
+                  : 'Sign in or create account'
               }
               className={`inline-flex items-center justify-center rounded-full border transition-all cursor-pointer shrink-0 ${
                 loggedInCustomer
@@ -4029,18 +4003,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         ? 'border-[#7E22CE] ring-2 ring-[#7E22CE]/25'
                         : 'border-[#E6D9EE] hover:border-[#9333EA]'
                     }`
-                  : 'w-9 h-9 sm:w-10 sm:h-10 border-[#E6D9EE] bg-white text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF]'
+                  : 'w-10 h-10 border-[#E6D9EE] bg-white text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF]'
               }`}
             >
               {loggedInCustomer ? (
                 <CustomerAvatar
                   photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
                   name={loggedInCustomer.name}
-                  size={34}
+                  size={36}
                   className="border-0"
                 />
               ) : (
-                <User className="w-4 h-4 sm:w-5 sm:h-5" />
+                <User className="w-5 h-5" />
               )}
             </button>
           </div>
@@ -4055,18 +4029,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setPortalView('shop')}
-                  aria-label={st.backToHome}
+                  aria-label="Back to home"
                   className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#9333EA] cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
                 </button>
                 <div>
                   <h1 className="font-display-serif text-xl sm:text-2xl font-bold text-[#1F122B]">
-                    {st.savedFavorites}
+                    Saved Favorites
                   </h1>
                   <p className="text-xs text-[#6B5B7B] font-mono-num">
                     {favoriteItems.length}{' '}
-                    {favoriteItems.length === 1 ? st.itemSaved : st.itemsSaved}
+                    {favoriteItems.length === 1 ? 'item saved' : 'items saved'}
                   </p>
                 </div>
               </div>
@@ -4075,7 +4049,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 onClick={() => setPortalView('shop')}
                 className="rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#6D28D9] hover:border-[#9333EA] whitespace-nowrap cursor-pointer"
               >
-                {st.continueShopping}
+                Continue Shopping
               </button>
             </div>
 
@@ -4085,10 +4059,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   <Heart className="w-7 h-7" />
                 </div>
                 <h2 className="font-display-serif text-lg font-bold text-[#1F122B]">
-                  {st.favoritesEmptyTitle}
+                  Your Favorites list is empty
                 </h2>
                 <p className="text-xs sm:text-sm text-[#6B5B7B] max-w-sm mx-auto">
-                  {st.favoritesEmptySub}
+                  Tap the heart icon on any product to save items here for quick access later.
                 </p>
                 <button
                   type="button"
@@ -4096,7 +4070,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-5 py-2.5 text-xs font-bold text-white hover:opacity-95 cursor-pointer"
                 >
                   <ShoppingBag className="w-4 h-4" />
-                  <span>{st.exploreProducts}</span>
+                  <span>Explore Products</span>
                 </button>
               </div>
             ) : (
@@ -4226,7 +4200,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#7E22CE] bg-white py-2 px-2 text-[11px] font-bold text-[#6D28D9] hover:bg-[#FAF5FF] cursor-pointer whitespace-nowrap"
                         >
                           <ShoppingCart className="w-3.5 h-3.5" />
-                          <span>{st.addToCart}</span>
+                          <span>Add to Cart</span>
                         </button>
                       </div>
                     </div>
@@ -4330,10 +4304,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 </div>
                 <div className="space-y-2">
                   <h2 className="font-display-serif text-2xl sm:text-3xl font-bold text-[#1F122B]">
-                    {st.notAvailable}
+                    Not Available
                   </h2>
                   <p className="text-sm text-[#6B5B7B] max-w-md mx-auto leading-relaxed">
-                    {st.sellerHubDisabledNotice}
+                    Seller Hub is currently not available. Please check back later or return to the store.
                   </p>
                 </div>
                 <div className="pt-2">
@@ -4346,7 +4320,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-6 py-3 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
-                    <span>{st.backToStore}</span>
+                    <span>Back to Store</span>
                   </button>
                 </div>
               </div>
@@ -4361,7 +4335,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>{st.backToShop}</span>
+                <span>Back to Shop</span>
               </button>
             </div>
 
@@ -4404,7 +4378,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-[#15803D]">
-                      {st.verifiedSellerStore}
+                      Verified Seller Store
                     </div>
                     <h1 className="font-display-serif text-xl sm:text-2xl font-bold text-[#1F122B] truncate">
                       {viewingSellerProfile?.sellerName ||
@@ -4417,11 +4391,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         <strong>
                           {followerCountsBySeller[viewingSellerId] || 0}
                         </strong>{' '}
-                        {st.followers}
+                        Followers
                       </span>
                       <span>·</span>
                       <span>
-                        <strong>{viewingSellerProducts.length}</strong> {st.products}
+                        <strong>{viewingSellerProducts.length}</strong> products
                       </span>
                     </div>
                   </div>
@@ -4440,12 +4414,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   {followedSellerIdsSet.has(viewingSellerId) ? (
                     <>
                       <UserCheck className="w-4 h-4" />
-                      <span>{st.following}</span>
+                      <span>Following</span>
                     </>
                   ) : (
                     <>
                       <UserPlus className="w-4 h-4" />
-                      <span>{st.followStore}</span>
+                      <span>Follow Store</span>
                     </>
                   )}
                 </button>
@@ -4456,19 +4430,19 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <section className="rounded-3xl border border-[#EFE2F5] bg-white/92 backdrop-blur-md p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between gap-2 border-b border-[#F4ECF8] pb-3">
                 <h2 className="font-display-serif text-lg sm:text-xl font-bold text-[#1F122B]">
-                  {st.productsBy}{' '}
+                  Products by{' '}
                   {viewingSellerProfile?.sellerName ||
                     viewingSellerProducts[0]?.sellerName ||
                     'Seller'}
                 </h2>
                 <span className="text-xs font-mono-num text-[#6B5B7B]">
-                  {viewingSellerProducts.length} {st.products}
+                  {viewingSellerProducts.length} items
                 </span>
               </div>
 
               {viewingSellerProducts.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[#6B5B7B]">
-                  {st.sellerNoProducts}
+                  This seller currently has no live approved products listed.
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
@@ -4662,8 +4636,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           dismissSearchKeyboard();
                         }
                       }}
-                      placeholder={st.searchPlaceholder}
-                      aria-label={st.searchPlaceholder}
+                      placeholder="Search by Keyword, Product ID or Photo"
+                      aria-label="Search by Keyword, Product ID or Photo"
                       className="w-full rounded-full border border-[#E6D9EE] bg-[#FDFBFE] pl-10 pr-20 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
                     />
                     <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
@@ -4671,7 +4645,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         <button
                           type="button"
                           onClick={() => setSearchQuery('')}
-                          aria-label={tc.clear}
+                          aria-label="Clear search"
                           className="p-1 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
                         >
                           <X className="w-4 h-4" />
@@ -4680,8 +4654,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                       <button
                         type="button"
                         onClick={() => visualSearchInputRef.current?.click()}
-                        aria-label={st.searchByPhoto}
-                        title={st.searchByPhoto}
+                        aria-label="Search by Photo"
+                        title="Search by Photo"
                         className={`inline-flex items-center justify-center w-8 h-8 rounded-full transition-colors cursor-pointer ${
                           visualSearch
                             ? 'bg-[#DB2777] text-white'
@@ -4715,8 +4689,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         <div className="min-w-0">
                           <div className="font-bold text-[#9D174D] truncate">
                             {visualSearch.loading
-                              ? st.searchingPhotos
-                              : visualSearch.summary || st.photoSearchActive}
+                              ? 'Searching matching products...'
+                              : visualSearch.summary || 'Photo Search Active'}
                           </div>
                           {!visualSearch.loading &&
                             (visualSearch.category ||
@@ -4740,7 +4714,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         className="inline-flex items-center gap-1 rounded-lg border border-[#F9A8D4] bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE185D] hover:bg-[#FCE7F3] shrink-0 cursor-pointer"
                       >
                         <X className="w-3 h-3" />
-                        <span>{tc.clear}</span>
+                        <span>Clear</span>
                       </button>
                     </div>
                   )}
@@ -4763,7 +4737,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     }`}
                   >
                     <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{st.sort}</span>
+                    <span className="truncate">Sort</span>
                   </button>
 
                   <button
@@ -4781,7 +4755,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     }`}
                   >
                     <span className="truncate">
-                      {shoppingCategory === 'ALL' ? st.category : shoppingCategory.split('&')[0].trim()}
+                      {shoppingCategory === 'ALL' ? 'Category' : shoppingCategory.split('&')[0].trim()}
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                   </button>
@@ -4802,12 +4776,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   >
                     <span className="truncate">
                       {genderFilter === 'ALL'
-                        ? st.gender
+                        ? 'Gender'
                         : genderFilter === 'women'
-                          ? st.women
+                          ? 'Women'
                           : genderFilter === 'men'
-                            ? st.men
-                            : st.unisex}
+                            ? 'Men'
+                            : 'Unisex'}
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                   </button>
@@ -4828,7 +4802,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">
-                      {st.filters}{activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ''}
+                      Filters{activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ''}
                     </span>
                   </button>
                 </div>
@@ -4845,7 +4819,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     size={26}
                   />
                   <span>
-                    {st.welcome} <strong>{loggedInCustomer.name}</strong>
+                    Welcome, <strong>{loggedInCustomer.name}</strong>
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -4854,7 +4828,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     onClick={() => handleOpenAccount('orders')}
                     className="font-bold text-[#7E22CE] hover:underline cursor-pointer"
                   >
-                    {st.orders} ({customerOrders.length})
+                    Orders ({customerOrders.length})
                   </button>
                   <span>·</span>
                   <button
@@ -4862,7 +4836,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     onClick={() => handleOpenAccount('bills')}
                     className="font-bold text-[#DB2777] hover:underline cursor-pointer"
                   >
-                    {st.bills} ({customerBills.length})
+                    Bills ({customerBills.length})
                   </button>
                 </div>
               </div>
@@ -4903,7 +4877,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             : 'text-[#5B4B6B] hover:text-[#1F122B]'
                         }`}
                       >
-                        {st.allOffersAndShop}
+                        All Offers & Shop
                       </button>
                       <button
                         type="button"
@@ -4915,7 +4889,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         }`}
                       >
                         <Tag className="w-3.5 h-3.5" />
-                        <span>{st.discount}</span>
+                        <span>Discount</span>
                       </button>
                       <button
                         type="button"
@@ -4927,7 +4901,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         }`}
                       >
                         <ShoppingBag className="w-3.5 h-3.5" />
-                        <span>{st.shopping}</span>
+                        <span>Shopping</span>
                       </button>
                     </div>
                   </div>
@@ -4946,7 +4920,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             <Tag className="w-4 h-4 text-[#DB2777] shrink-0" />
                             <span>
                               {viewPanel.discount.sectionTitle ||
-                                st.specialDiscountsDefault}
+                                'Special Discounts & Offers'}
                             </span>
                           </h2>
                           {viewPanel.discount.headline && (
@@ -4983,7 +4957,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               {(offer.promoCode || offer.validTill) && (
                                 <div className="pt-2.5 border-t border-[#EFE2F5] flex flex-wrap items-center justify-between gap-2 text-xs">
                                   <span className="text-[#6B5B7B]">
-                                    {offer.validTill || st.limitedTimeOffer}
+                                    {offer.validTill || 'Limited time offer'}
                                   </span>
                                   {offer.promoCode && (
                                     <button
@@ -5000,7 +4974,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                         <>
                                           <Check className="w-3.5 h-3.5 text-[#15803D]" />
                                           <span className="text-[#15803D]">
-                                            {tc.copied}
+                                            Copied
                                           </span>
                                         </>
                                       ) : (
@@ -5042,8 +5016,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             }`}
                           >
                             {isCatalogLoading && shoppingItems.length === 0
-                              ? `${st.all} (...)`
-                              : `${st.all} (${shoppingItems.length})`}
+                              ? 'All (...)'
+                              : `All (${shoppingItems.length})`}
                           </button>
                           {storefrontCategoryOptions.map((cat) => {
                             const hasSubs = getSubCategoriesForCategory(cat).length > 0;
@@ -5078,14 +5052,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             <div className="rounded-2xl border border-[#FBCFE8] bg-white/95 shadow-sm p-2.5 space-y-2">
                               <div className="flex items-center justify-between gap-2 px-1">
                                 <span className="text-[11px] font-bold text-[#9D174D]">
-                                  {shoppingCategory} {st.subCategories}
+                                  {shoppingCategory} Sub-Categories
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => setSubCategoryMenuOpen(false)}
                                   className="text-[11px] font-semibold text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
                                 >
-                                  {tc.close}
+                                  Close
                                 </button>
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -5101,7 +5075,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                       : 'border-[#EFE2F5] bg-[#FDFBFE] text-[#4A3B59] hover:border-[#9333EA]'
                                   }`}
                                 >
-                                  {st.all} {shoppingCategory}
+                                  All {shoppingCategory}
                                 </button>
                                 {getSubCategoriesForCategory(shoppingCategory).map((sub) => (
                                   <button
@@ -5133,8 +5107,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           activeFiltersCount > 0) && (
                           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/95 border border-[#EFE2F5] px-3 py-1.5 text-xs">
                             <span className="text-[#5B4B6B] font-mono-num">
-                              {st.showing} <strong>{filteredShoppingItems.length}</strong>{' '}
-                              {filteredShoppingItems.length === 1 ? st.product : st.products}
+                              Showing <strong>{filteredShoppingItems.length}</strong>{' '}
+                              {filteredShoppingItems.length === 1 ? 'product' : 'products'}
                               {shoppingSubCategory !== 'ALL' ? (
                                 <span className="ml-1.5 font-sans text-[#DB2777] font-semibold">
                                   · {shoppingSubCategory}
@@ -5142,7 +5116,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               ) : null}
                               {searchRescuedWithFuzzy && searchQuery.trim() ? (
                                 <span className="ml-1.5 font-sans text-[#7E22CE] font-semibold">
-                                  · {st.smartTypoMatch}
+                                  · Smart typo match active
                                 </span>
                               ) : null}
                             </span>
@@ -5151,7 +5125,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               onClick={resetAllShoppingFilters}
                               className="font-bold text-[#DB2777] hover:underline cursor-pointer"
                             >
-                              {st.resetFilters}
+                              Reset Filters
                             </button>
                           </div>
                         )}
@@ -5177,7 +5151,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F766E] to-[#15803D] px-3 py-1.5 text-[11px] font-bold text-white hover:opacity-95 shrink-0 whitespace-nowrap"
                             >
                               <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span>{st.whatsappOrder}</span>
+                              <span>WhatsApp Order</span>
                             </a>
                           </div>
                         )}
@@ -5203,8 +5177,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         <div className="rounded-2xl border border-[#EFE2F5] bg-white/95 py-12 px-4 text-center space-y-3">
                           <div className="text-xs sm:text-sm font-semibold text-[#5B4B6B]">
                             {catalogLoadError
-                              ? st.loadProductsError
-                              : st.noProductsInCatalog}
+                              ? 'Could not load products right now. Please check your connection and try again.'
+                              : 'No products are currently available in the catalog.'}
                           </div>
                           {onRetryCatalog && (
                             <button
@@ -5212,7 +5186,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               onClick={onRetryCatalog}
                               className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#D8B4FE] px-4 py-2 text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
                             >
-                              {st.retryLoadingProducts}
+                              Retry Loading Products
                             </button>
                           )}
                         </div>
@@ -5220,14 +5194,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         <div className="space-y-4">
                           <div className="rounded-2xl border border-[#EFE2F5] bg-white/95 py-10 px-4 text-center space-y-2.5">
                             <div className="text-xs sm:text-sm font-semibold text-[#5B4B6B]">
-                              {st.noProductsMatch}
+                              No products match your current search or filter selection.
                             </div>
                             <button
                               type="button"
                               onClick={resetAllShoppingFilters}
                               className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#D8B4FE] px-4 py-2 text-xs font-bold text-[#6D28D9] cursor-pointer"
                             >
-                              {st.resetAllFilters}
+                              Reset All Filters
                             </button>
                           </div>
 
@@ -5236,10 +5210,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               <div className="flex items-center justify-between gap-2 px-1">
                                 <div className="text-xs sm:text-sm font-bold text-[#1F122B] flex items-center gap-1.5">
                                   <Sparkles className="w-4 h-4 text-[#DB2777]" />
-                                  <span>{st.trendingPicks}</span>
+                                  <span>Trending / Picks for You</span>
                                 </div>
                                 <span className="text-[11px] text-[#6B5B7B]">
-                                  {st.keepExploring}
+                                  Keep exploring top picks
                                 </span>
                               </div>
                               <div className="w-full max-w-full grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-3">
@@ -5324,7 +5298,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                           }
                                           className="w-full rounded-xl border border-[#E6D9EE] bg-[#FAF5FF] py-1.5 text-[11px] font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
                                         >
-                                          {st.addToCartShort}
+                                          + Add to Cart
                                         </button>
                                       </div>
                                     </div>
@@ -5343,10 +5317,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="text-xs font-bold text-[#1F122B] flex items-center gap-1.5">
                                     <Sparkles className="w-3.5 h-3.5 text-[#7E22CE]" />
-                                    <span>{st.recentlyViewed}</span>
+                                    <span>Recently Viewed</span>
                                   </div>
                                   <span className="text-[10px] font-semibold text-[#6B5B7B]">
-                                    {st.jumpBackIn}
+                                    Jump back in
                                   </span>
                                 </div>
                                 <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
@@ -5477,12 +5451,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                         )}
                                         {item.highlighted && (
                                           <span className="rounded-md bg-[#DB2777] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                            {st.featured}
+                                            Featured
                                           </span>
                                         )}
                                         {discountPercent > 0 && (
                                           <span className="rounded-md bg-[#15803D] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num">
-                                            {discountPercent}% {st.off}
+                                            {discountPercent}% OFF
                                           </span>
                                         )}
                                       </div>
@@ -5491,13 +5465,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                         onClick={(e) => toggleFavoriteProduct(item, e)}
                                         title={
                                           isFav
-                                            ? st.removeFromFavorites
-                                            : st.saveToFavorites
+                                            ? 'Remove from Favorites'
+                                            : 'Save to Favorites'
                                         }
                                         aria-label={
                                           isFav
-                                            ? `${st.removeFromFavorites}: ${item.name}`
-                                            : `${st.saveToFavorites}: ${item.name}`
+                                            ? `Remove ${item.name} from Favorites`
+                                            : `Save ${item.name} to Favorites`
                                         }
                                         className="absolute top-1.5 right-1.5 w-8 h-8 rounded-full bg-white/95 border border-[#E6D9EE] flex items-center justify-center shadow-xs hover:scale-105 transition-transform cursor-pointer"
                                       >
@@ -5514,12 +5488,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                           {item.videoUrl && (
                                             <span className="inline-flex items-center gap-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                                               <Video className="w-3 h-3" />
-                                              <span>{st.video}</span>
+                                              <span>Video</span>
                                             </span>
                                           )}
                                           {item.imageDataUrls.length > 1 && (
                                             <span className="rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold text-white font-mono-num">
-                                              {item.imageDataUrls.length} {st.photos}
+                                              {item.imageDataUrls.length} photos
                                             </span>
                                           )}
                                         </div>
@@ -5560,7 +5534,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                     {(item.size || item.color) && (
                                       <div className="text-[10px] text-[#6B5B7B] truncate">
                                         {[
-                                          item.size ? `${st.size} ${item.size}` : '',
+                                          item.size ? `Size ${item.size}` : '',
                                           item.color,
                                         ]
                                           .filter(Boolean)
@@ -5601,7 +5575,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                     {hasActiveSubscription && !isBangladesh && (
                                       <div className="inline-flex items-center gap-1 text-[10px] font-bold text-[#15803D]">
                                         <Truck className="w-3 h-3 shrink-0" />
-                                        <span>{st.freeDeliveryEligible}</span>
+                                        <span>Free Delivery Eligible</span>
                                       </div>
                                     )}
                                   </div>
@@ -5623,10 +5597,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                 <div className="flex items-center justify-between gap-2 px-1">
                                   <div className="text-xs sm:text-sm font-bold text-[#1F122B] flex items-center gap-1.5">
                                     <Sparkles className="w-4 h-4 text-[#DB2777]" />
-                                    <span>{st.trendingPicks}</span>
+                                    <span>Trending / Picks for You</span>
                                   </div>
                                   <span className="text-[11px] text-[#6B5B7B]">
-                                    {st.morePicks}
+                                    More picks you may like
                                   </span>
                                 </div>
                                 <div className="w-full max-w-full grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-3">
@@ -5711,7 +5685,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                                             }
                                             className="w-full rounded-xl border border-[#E6D9EE] bg-[#FAF5FF] py-1.5 text-[11px] font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
                                           >
-                                            {st.addToCartShort}
+                                            + Add to Cart
                                           </button>
                                         </div>
                                       </div>
@@ -5986,13 +5960,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           onClick={(e) => toggleFavoriteProduct(selectedProduct, e)}
                           aria-label={
                             isProductFavorited(selectedProduct)
-                              ? st.removeFromFavorites
-                              : st.saveToFavorites
+                              ? 'Remove from Favorites'
+                              : 'Save to Favorites'
                           }
                           title={
                             isProductFavorited(selectedProduct)
-                              ? st.savedInFavorites
-                              : st.saveToFavorites
+                              ? 'Saved in Favorites'
+                              : 'Save to Favorites'
                           }
                           className={`inline-flex items-center justify-center w-10 h-10 rounded-full border transition-colors cursor-pointer ${
                             isProductFavorited(selectedProduct)
@@ -7713,7 +7687,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   className="w-full min-w-0 h-12 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl border-2 border-[#7E22CE] bg-white px-2.5 sm:px-4 text-xs sm:text-sm font-bold text-[#6D28D9] hover:bg-[#FAF5FF] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
                 >
                   <ShoppingCart className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{addingToCart ? st.adding : st.addToCart}</span>
+                  <span className="truncate">{addingToCart ? 'Adding...' : 'Add to Cart'}</span>
                 </button>
 
                 {isBangladesh ? (
@@ -7746,7 +7720,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     className="w-full min-w-0 h-12 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-[#0F766E] to-[#15803D] px-2.5 sm:px-4 text-xs sm:text-sm font-bold text-white shadow-sm hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{st.orderOnWhatsapp}</span>
+                    <span className="truncate">Order on WhatsApp</span>
                   </a>
                 ) : (
                   <button
@@ -7755,7 +7729,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     className="w-full min-w-0 h-12 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-2.5 sm:px-4 text-xs sm:text-sm font-bold text-white shadow-sm hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <ShoppingBag className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{st.buyNow}</span>
+                    <span className="truncate">Buy Now</span>
                   </button>
                 )}
               </div>
@@ -7836,7 +7810,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="w-10 h-1 rounded-full bg-[#D6C9E0] mx-auto mb-2 sm:hidden" />
             <div className="flex items-center justify-between px-1 pb-2 border-b border-[#F4ECF8]">
               <h2 className="font-display-serif text-base font-bold text-[#1F122B]">
-                {st.menu}
+                Menu
               </h2>
               <button
                 type="button"
@@ -7846,7 +7820,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     () => setMenuSheetOpen(false)
                   )
                 }
-                aria-label={tc.close}
+                aria-label="Close menu"
                 className="p-1.5 rounded-full text-[#6B5B7B] hover:bg-[#FAF5FF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -7871,9 +7845,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   <Store className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="text-sm font-bold">{st.sellerHub}</div>
+                  <div className="text-sm font-bold">Seller Hub</div>
                   <div className="text-[11px] text-[#6B5B7B]">
-                    {st.sellerHubDesc}
+                    Become a seller or manage your storefront products
                   </div>
                 </div>
               </div>
@@ -7893,9 +7867,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   <PackageSearch className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="text-sm font-bold">{st.trackOrder}</div>
+                  <div className="text-sm font-bold">Track Order</div>
                   <div className="text-[11px] text-[#6B5B7B]">
-                    {st.trackOrderDesc}
+                    Check live order status, courier & tracking ID
                   </div>
                 </div>
               </div>
@@ -7920,9 +7894,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   <LifeBuoy className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="text-sm font-bold">{st.helpCenter}</div>
+                  <div className="text-sm font-bold">Help Center</div>
                   <div className="text-[11px] text-[#6B5B7B]">
-                    {st.helpCenterDesc}
+                    Chat with customer support & track inquiries
                   </div>
                 </div>
               </div>
@@ -7947,9 +7921,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   <Gift className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="text-sm font-bold">{st.referEarn}</div>
+                  <div className="text-sm font-bold">Refer & Earn</div>
                   <div className="text-[11px] text-[#6B5B7B]">
-                    {st.referEarnDesc}
+                    Share your personal referral code and earn rewards
                   </div>
                 </div>
               </div>
@@ -7970,7 +7944,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           className="no-print fixed inset-0 z-[45] flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-label={st.productCategories}
+          aria-label="Product Categories"
           onClick={() =>
             popCustomerOverlayOrReset(
               prevCustomerSnapRef.current.activeSheet === 'categories',
@@ -7985,7 +7959,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="w-10 h-1 rounded-full bg-[#D6C9E0] mx-auto sm:hidden" />
             <div className="flex items-center justify-between px-1 pb-2 border-b border-[#F4ECF8]">
               <h2 className="font-display-serif text-base font-bold text-[#1F122B]">
-                {st.productCategories}
+                Product Categories
               </h2>
               <button
                 type="button"
@@ -7995,7 +7969,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     () => setCategoriesSheetOpen(false)
                   )
                 }
-                aria-label={tc.close}
+                aria-label="Close categories"
                 className="p-1.5 rounded-full text-[#6B5B7B] hover:bg-[#FAF5FF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -8016,7 +7990,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     : 'border-[#EFE2F5] bg-[#FDFBFE] text-[#1F122B] hover:border-[#9333EA]'
                 }`}
               >
-                <span className="text-xs font-bold truncate">{st.allCategories}</span>
+                <span className="text-xs font-bold truncate">All Categories</span>
                 <span className="text-[11px] font-mono-num text-[#6B5B7B]">
                   {shoppingItems.length}
                 </span>
@@ -8061,7 +8035,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               : 'border-[#EFE2F5] bg-white text-[#4A3B59]'
                           }`}
                         >
-                          {st.all} {cat}
+                          All {cat}
                         </button>
                         {subs.map((sub) => (
                           <button
@@ -8097,7 +8071,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           className="no-print fixed inset-0 z-[45] flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-label={st.sortBy}
+          aria-label="Sort Products"
           onClick={() =>
             popCustomerOverlayOrReset(
               prevCustomerSnapRef.current.activeSheet === 'sort',
@@ -8112,7 +8086,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="w-10 h-1 rounded-full bg-[#D6C9E0] mx-auto sm:hidden" />
             <div className="flex items-center justify-between px-1 pb-2 border-b border-[#F4ECF8]">
               <h2 className="font-display-serif text-base font-bold text-[#1F122B]">
-                {st.sortBy}
+                Sort By
               </h2>
               <button
                 type="button"
@@ -8122,7 +8096,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     () => setSortSheetOpen(false)
                   )
                 }
-                aria-label={tc.close}
+                aria-label="Close sort"
                 className="p-1.5 rounded-full text-[#6B5B7B] hover:bg-[#FAF5FF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -8130,11 +8104,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             </div>
             {(
               [
-                { id: 'featured', label: st.sortFeatured },
-                { id: 'price_asc', label: st.sortPriceAsc },
-                { id: 'price_desc', label: st.sortPriceDesc },
-                { id: 'discount_desc', label: st.sortDiscountDesc },
-                { id: 'rating_desc', label: st.sortRatingDesc },
+                { id: 'featured', label: 'For You · Smart Mix' },
+                { id: 'price_asc', label: 'Price: Low to High' },
+                { id: 'price_desc', label: 'Price: High to Low' },
+                { id: 'discount_desc', label: 'Highest Discount' },
+                { id: 'rating_desc', label: 'Customer Rating' },
               ] as const
             ).map((opt) => (
               <button
@@ -8164,7 +8138,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           className="no-print fixed inset-0 z-[45] flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-label={st.gender}
+          aria-label="Filter by Gender"
           onClick={() =>
             popCustomerOverlayOrReset(
               prevCustomerSnapRef.current.activeSheet === 'gender',
@@ -8179,7 +8153,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="w-10 h-1 rounded-full bg-[#D6C9E0] mx-auto sm:hidden" />
             <div className="flex items-center justify-between px-1 pb-2 border-b border-[#F4ECF8]">
               <h2 className="font-display-serif text-base font-bold text-[#1F122B]">
-                {st.gender}
+                Gender
               </h2>
               <button
                 type="button"
@@ -8189,7 +8163,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     () => setGenderSheetOpen(false)
                   )
                 }
-                aria-label={tc.close}
+                aria-label="Close gender filter"
                 className="p-1.5 rounded-full text-[#6B5B7B] hover:bg-[#FAF5FF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -8198,10 +8172,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               {(
                 [
-                  { id: 'ALL', label: st.allStyles },
-                  { id: 'women', label: st.womenAndGirls },
-                  { id: 'men', label: st.men },
-                  { id: 'unisex', label: st.unisexAndGifts },
+                  { id: 'ALL', label: 'All Styles' },
+                  { id: 'women', label: 'Women & Girls' },
+                  { id: 'men', label: 'Men' },
+                  { id: 'unisex', label: 'Unisex & Gifts' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -8232,7 +8206,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           className="no-print fixed inset-0 z-[45] flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-label={st.filters}
+          aria-label="Product Filters"
           onClick={() =>
             popCustomerOverlayOrReset(
               prevCustomerSnapRef.current.activeSheet === 'filters',
@@ -8247,7 +8221,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="w-10 h-1 rounded-full bg-[#D6C9E0] mx-auto sm:hidden" />
             <div className="flex items-center justify-between px-1 pb-2 border-b border-[#F4ECF8]">
               <h2 className="font-display-serif text-base font-bold text-[#1F122B]">
-                {st.filters}
+                Filters
               </h2>
               <button
                 type="button"
@@ -8257,7 +8231,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     () => setFiltersSheetOpen(false)
                   )
                 }
-                aria-label={tc.close}
+                aria-label="Close filters"
                 className="p-1.5 rounded-full text-[#6B5B7B] hover:bg-[#FAF5FF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -8265,12 +8239,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-bold text-[#4A3B59]">{st.priceRange}</div>
+              <div className="text-xs font-bold text-[#4A3B59]">Price Range</div>
               <div className="flex flex-wrap gap-2">
                 {(
                   [
-                    { id: 'ALL', label: st.anyPrice },
-                    { id: 'under_299', label: `${st.under} ${sym}299` },
+                    { id: 'ALL', label: 'Any Price' },
+                    { id: 'under_299', label: `Under ${sym}299` },
                     { id: '300_599', label: `${sym}300 – ${sym}599` },
                     { id: '600_999', label: `${sym}600 – ${sym}999` },
                     { id: '1000_plus', label: `${sym}1,000+` },
@@ -8293,7 +8267,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-bold text-[#4A3B59]">{st.minimumDiscount}</div>
+              <div className="text-xs font-bold text-[#4A3B59]">Minimum Discount</div>
               <div className="flex flex-wrap gap-2">
                 {[0, 10, 25, 40].map((pct) => (
                   <button
@@ -8306,14 +8280,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         : 'border-[#E6D9EE] bg-[#FDFBFE] text-[#4A3B59]'
                     }`}
                   >
-                    {pct === 0 ? st.anyDiscount : `${pct}%+ ${st.off}`}
+                    {pct === 0 ? 'Any Discount' : `${pct}%+ OFF`}
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-bold text-[#4A3B59]">{st.customerRating}</div>
+              <div className="text-xs font-bold text-[#4A3B59]">Customer Rating</div>
               <div className="flex flex-wrap gap-2">
                 {[0, 3, 4].map((stars) => (
                   <button
@@ -8326,7 +8300,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         : 'border-[#E6D9EE] bg-[#FDFBFE] text-[#4A3B59]'
                     }`}
                   >
-                    {stars === 0 ? st.allRatings : `${stars}${st.starsAndAbove}`}
+                    {stars === 0 ? 'All Ratings' : `${stars}★ & above`}
                   </button>
                 ))}
               </div>
@@ -8334,7 +8308,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
             <label className="flex items-center justify-between rounded-2xl border border-[#EFE2F5] bg-[#FDFBFE] px-3.5 py-2.5 cursor-pointer">
               <span className="text-xs font-semibold text-[#1F122B]">
-                {st.inStockOnly}
+                In Stock Items Only
               </span>
               <input
                 type="checkbox"
@@ -8350,14 +8324,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 onClick={resetAllShoppingFilters}
                 className="rounded-xl border border-[#E6D9EE] bg-white py-2.5 text-xs font-bold text-[#5B4B6B] cursor-pointer"
               >
-                {tc.clearAll}
+                Clear All
               </button>
               <button
                 type="button"
                 onClick={() => setFiltersSheetOpen(false)}
                 className="rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-2.5 text-xs font-bold text-white cursor-pointer"
               >
-                {st.done} ({filteredShoppingItems.length})
+                Done ({filteredShoppingItems.length})
               </button>
             </div>
           </div>
@@ -8387,7 +8361,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             }`}
           >
             <Menu className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">{st.menu}</span>
+            <span className="whitespace-nowrap truncate max-w-full">Menu</span>
           </button>
 
           {/* 2. Home */}
@@ -8406,7 +8380,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             }`}
           >
             <Home className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">{st.home}</span>
+            <span className="whitespace-nowrap truncate max-w-full">Home</span>
           </button>
 
           {/* 3. Categories */}
@@ -8424,7 +8398,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             }`}
           >
             <LayoutGrid className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">{st.categories}</span>
+            <span className="whitespace-nowrap truncate max-w-full">Categories</span>
           </button>
 
           {/* 4. Cart */}
@@ -8449,7 +8423,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 </span>
               )}
             </div>
-            <span className="whitespace-nowrap truncate max-w-full">{st.cart}</span>
+            <span className="whitespace-nowrap truncate max-w-full">Cart</span>
           </button>
 
           {/* 5. My Orders */}
@@ -8468,7 +8442,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             }`}
           >
             <Package className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">{st.myOrders}</span>
+            <span className="whitespace-nowrap truncate max-w-full">My Orders</span>
           </button>
         </div>
       </nav>
@@ -8530,17 +8504,17 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="font-display-serif text-base font-bold text-[#1F122B] truncate">
-                  {st.shareProductTitle}
+                  Share Product & Images
                 </h3>
                 <p className="text-xs text-[#6B5B7B] truncate">
                   {shareImagesModal.productName} ({shareImagesModal.imageUrls.length}{' '}
-                  {st.photos})
+                  {shareImagesModal.imageUrls.length === 1 ? 'image' : 'images'})
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShareImagesModal(null)}
-                aria-label={tc.close}
+                aria-label="Close"
                 className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-[#E6D9EE] text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -8550,7 +8524,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             <div className="rounded-xl border border-[#EFE2F5] bg-[#FDFBFE] p-2.5 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-[#6D28D9]">
-                  {st.productLink}
+                  Product Link
                 </span>
                 <button
                   type="button"
@@ -8562,7 +8536,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   className="inline-flex items-center gap-1 rounded-lg border border-[#E6D9EE] bg-white px-2 py-1 text-[11px] font-semibold text-[#6D28D9] hover:bg-[#FAF5FF] cursor-pointer"
                 >
                   <Copy className="w-3 h-3" />
-                  {st.copyLink}
+                  Copy Link
                 </button>
               </div>
               <div className="text-[11px] text-[#4A3B59] break-all select-all">
@@ -8595,7 +8569,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     className="inline-flex items-center gap-1 rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2 py-1 text-[11px] font-semibold text-[#DB2777] hover:bg-[#FDF2F8] shrink-0 cursor-pointer"
                   >
                     <Copy className="w-3 h-3" />
-                    {tc.copy}
+                    Copy
                   </button>
                 </div>
               ))}
@@ -8617,7 +8591,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
-              {st.copyLinkAndAll} ({shareImagesModal.imageUrls.length})
+              Copy Link & All {shareImagesModal.imageUrls.length} Image URLs
             </button>
           </div>
         </div>
@@ -8631,6 +8605,5 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       )}
     </div>
-    </AppLanguageProvider>
   );
 };

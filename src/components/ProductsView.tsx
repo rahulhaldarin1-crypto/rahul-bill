@@ -56,7 +56,6 @@ import {
 import { ConfirmModal } from './ConfirmModal';
 import { ImageCropModal } from './ImageCropModal';
 import { ProductBoostModal } from './ProductBoostModal';
-import { useAppLanguage } from '../i18n/appLanguage';
 
 export interface SellerProductContext {
   sellerId: string;
@@ -188,7 +187,6 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   onSaveProduct,
   onDeleteProduct,
 }) => {
-  const { t } = useAppLanguage();
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null);
@@ -2486,7 +2484,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-3 text-sm font-semibold text-white hover:opacity-95 shadow-sm cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          <span>{t.adminPages.addProduct}</span>
+          <span>Add Product</span>
         </button>
       </div>
 
@@ -2498,7 +2496,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t.adminPages.searchProductsPlaceholder}
+            placeholder="Search products, number, size, or color..."
             className="w-full rounded-xl border border-[#E6D9EE] bg-white pl-10 pr-4 py-2 text-sm text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
           />
         </div>
@@ -2508,7 +2506,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           onChange={(e) => setCategoryFilter(e.target.value)}
           className="rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-sm text-[#1F122B] focus:border-[#9333EA] focus:outline-none cursor-pointer"
         >
-          <option value="ALL">{t.adminPages.allCategories}</option>
+          <option value="ALL">All Categories</option>
           {filterCategoryOptions.map((c) => (
             <option key={c} value={c}>
               {c}
@@ -2521,7 +2519,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       {filteredProducts.length === 0 ? (
         <div className="rounded-2xl border border-[#EFE2F5] bg-white py-16 px-6 text-center">
           <h3 className="text-base font-bold text-[#1F122B] mb-1">
-            {products.length === 0 ? t.adminPages.noProductsYet : t.adminPages.noMatchingProducts}
+            {products.length === 0 ? 'No products in catalog yet' : 'No matching products'}
           </h3>
           <p className="text-sm text-[#6B5B7B] mb-5">
             Add your boutique products with purchase &amp; selling prices to track profit and stock automatically.
@@ -2533,7 +2531,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-5 py-2.5 text-xs font-semibold text-white cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>{t.adminPages.addFirstProduct}</span>
+              <span>Add First Product</span>
             </button>
           )}
         </div>
