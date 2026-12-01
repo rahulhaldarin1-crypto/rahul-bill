@@ -14,6 +14,7 @@ import {
   InvoiceLineItem,
   OrderTrackingStatus,
   Product,
+  ProductAudience,
   SellerPublicPaymentProfile,
   SubscriptionStatus,
   ViewPanelConfig,
@@ -306,6 +307,78 @@ export const PRODUCT_CATEGORIES = [
   'Bags & Wallets',
 ] as const;
 
+export const PRODUCT_AUDIENCE_OPTIONS: readonly ProductAudience[] = [
+  'Women',
+  'Men',
+  'Both / Unisex',
+];
+
+export const MEN_PRODUCT_CATEGORIES = [
+  'Winter Collection',
+  'Jacket',
+  'Sweater',
+  'Trouser',
+  'Half Pant',
+  'Full Pant',
+  'Shirts',
+  'T-Shirts',
+  'Jeans',
+  "Men's Ethnic / Kurta",
+  'Watches & Accessories',
+  "Men's Perfumes & Grooming",
+  'Footwear',
+] as const;
+
+export const UNISEX_PRODUCT_CATEGORIES = [
+  'Perfumes & Fragrances',
+  'Sunglasses & Eyewear',
+  'Bags & Backpacks',
+  'Caps & Hats',
+  'Watches & Accessories',
+  'Footwear',
+  'Winter Collection',
+  'Activewear & Sportswear',
+  'Skincare',
+] as const;
+
+export const ALL_PRESET_PRODUCT_CATEGORIES: readonly string[] = Array.from(
+  new Set<string>([
+    ...PRODUCT_CATEGORIES,
+    ...MEN_PRODUCT_CATEGORIES,
+    ...UNISEX_PRODUCT_CATEGORIES,
+  ])
+);
+
+export function getCategoriesForAudience(
+  audience?: ProductAudience
+): readonly string[] {
+  if (audience === 'Men') return MEN_PRODUCT_CATEGORIES;
+  if (audience === 'Both / Unisex') return UNISEX_PRODUCT_CATEGORIES;
+  return PRODUCT_CATEGORIES;
+}
+
+const WOMEN_CAT_SET = new Set<string>(PRODUCT_CATEGORIES);
+const MEN_CAT_SET = new Set<string>(MEN_PRODUCT_CATEGORIES);
+const UNISEX_CAT_SET = new Set<string>(UNISEX_PRODUCT_CATEGORIES);
+
+export function inferProductAudience(
+  prod?: { audience?: ProductAudience; category?: string } | null
+): ProductAudience {
+  if (
+    prod?.audience === 'Women' ||
+    prod?.audience === 'Men' ||
+    prod?.audience === 'Both / Unisex'
+  ) {
+    return prod.audience;
+  }
+  const cat = String(prod?.category || '').trim();
+  if (!cat) return 'Women';
+  if (WOMEN_CAT_SET.has(cat)) return 'Women';
+  if (MEN_CAT_SET.has(cat)) return 'Men';
+  if (UNISEX_CAT_SET.has(cat)) return 'Both / Unisex';
+  return 'Women';
+}
+
 export const PRODUCT_CATEGORY_ITEM_KEYWORDS: Record<string, readonly string[]> = {
   "Women's Clothing": [
     'lehenga', 'gown', 'salwar kameez', 'jeans', 'trouser', 'trousers', 'skirt', 'co-ord set', 'co-ord sets', 'coord set', 'dress',
@@ -572,6 +645,104 @@ export const PRODUCT_SUBCATEGORIES: Record<string, readonly string[]> = {
     'Cosmetic Pouch',
     'Card Holder',
   ],
+  Jacket: [
+    'Puffer Jacket',
+    'Denim Jacket',
+    'Leather / Faux Leather Jacket',
+    'Bomber Jacket',
+    'Windcheater',
+  ],
+  Sweater: [
+    'Crew Neck Sweater',
+    'V-Neck Sweater',
+    'Turtleneck',
+    'Knitted Pullover',
+    'Zipper Sweater',
+  ],
+  Trouser: [
+    'Formal Trouser',
+    'Chinos',
+    'Cargo Trouser',
+    'Pleated Trouser',
+  ],
+  'Half Pant': [
+    'Cotton Shorts',
+    'Denim Shorts',
+    'Sports / Gym Shorts',
+    'Cargo Shorts',
+  ],
+  'Full Pant': [
+    'Casual Full Pant',
+    'Track / Jogger Pant',
+    'Cargo Pant',
+    'Formal Pant',
+  ],
+  Shirts: [
+    'Formal Shirt',
+    'Casual Shirt',
+    'Checked Shirt',
+    'Denim Shirt',
+    'Linen Shirt',
+  ],
+  'T-Shirts': [
+    'Round Neck T-Shirt',
+    'Polo T-Shirt',
+    'Oversized T-Shirt',
+    'Printed T-Shirt',
+    'Full Sleeve T-Shirt',
+  ],
+  Jeans: [
+    'Slim Fit Jeans',
+    'Regular Fit Jeans',
+    'Relaxed / Baggy Jeans',
+    'Stretch Jeans',
+  ],
+  "Men's Ethnic / Kurta": [
+    'Cotton Kurta',
+    'Kurta Pajama Set',
+    'Nehru Jacket',
+    'Festive Sherwani / Kurta',
+  ],
+  'Watches & Accessories': [
+    'Analog Watch',
+    'Digital / Smart Watch',
+    'Leather Belt',
+    'Wallet & Combo',
+    'Bracelet / Chain',
+  ],
+  "Men's Perfumes & Grooming": [
+    'Perfume (EDP/EDT)',
+    'Deodorant / Body Spray',
+    'Beard Oil & Grooming',
+    'Face Wash & Grooming Kit',
+  ],
+  Footwear: [
+    'Sneakers',
+    'Sports Shoes',
+    'Formal Shoes',
+    'Loafers',
+    'Sandals & Slippers',
+    'Boots',
+  ],
+  'Sunglasses & Eyewear': [
+    'Aviator Sunglasses',
+    'Wayfarer Sunglasses',
+    'Polarized Sunglasses',
+    'Blue-Cut / Fashion Frames',
+  ],
+  'Bags & Backpacks': [
+    'Travel Backpack',
+    'Laptop Backpack',
+    'Sling / Crossbody Bag',
+    'Duffel Bag',
+    'Wallet & Pouch',
+  ],
+  'Caps & Hats': [
+    'Baseball Cap',
+    'Bucket Hat',
+    'Beanie / Winter Cap',
+    'Sports Visor',
+  ],
 };
 
 export function getSubCategoriesForCategory(
@@ -686,7 +857,9 @@ export function getOrderedSizeOptionsForCategory(
   category?: string
 ): readonly string[] {
   const normalized = String(category || '').trim().toLowerCase();
-  return normalized === 'shoes' ? SHOE_SIZE_OPTIONS : STANDARD_SIZE_OPTIONS;
+  return normalized === 'shoes' || normalized === 'footwear'
+    ? SHOE_SIZE_OPTIONS
+    : STANDARD_SIZE_OPTIONS;
 }
 
 export function sortSizesForCategory(

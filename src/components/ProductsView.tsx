@@ -24,19 +24,23 @@ import {
 import {
   CloudinaryMediaRecord,
   Product,
+  ProductAudience,
   ProductSourcePlatform,
 } from '../types/business';
 import {
+  ALL_PRESET_PRODUCT_CATEGORIES,
   DEFAULT_PRODUCT_CATEGORY,
   downloadImageAsset,
   formatCanonicalSizeString,
   formatCurrency,
   generateProductNumber,
+  getCategoriesForAudience,
   getOrderedSizeOptionsForCategory,
   getSubCategoriesForCategory,
+  inferProductAudience,
   isProductHighlightActive,
   normalizeSubCategoryForCategory,
-  PRODUCT_CATEGORIES,
+  PRODUCT_AUDIENCE_OPTIONS,
 } from '../utils/calculations';
 import { parseProductVariantOptions } from '../utils/region';
 import {
@@ -87,7 +91,7 @@ interface ProductsViewProps {
 }
 
 const MAX_PRODUCT_IMAGES = 5;
-const ALLOWED_CATEGORIES_SET = new Set<string>(PRODUCT_CATEGORIES);
+const ALL_PRESET_CATEGORIES_SET = new Set<string>(ALL_PRESET_PRODUCT_CATEGORIES);
 const CUSTOM_CATEGORY_VALUE = '__CUSTOM__';
 const SHARE_DRAFT_STORAGE_PREFIX = 'gg_product_share_draft_v1_';
 
@@ -205,6 +209,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [imageDataUrls, setImageDataUrls] = useState<string[]>([]);
   const [videoUrl, setVideoUrl] = useState('');
   const [mediaRecords, setMediaRecords] = useState<CloudinaryMediaRecord[]>([]);
+  const [audience, setAudience] = useState<ProductAudience>('Women');
   const [category, setCategory] = useState<string>(DEFAULT_PRODUCT_CATEGORY);
   const [subCategory, setSubCategory] = useState<string>('');
   const [subCategoryMenuOpen, setSubCategoryMenuOpen] = useState(false);
@@ -224,6 +229,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [autoDetectedCategoryHint, setAutoDetectedCategoryHint] = useState('');
   const categoryManuallySelectedRef = useRef(false);
   const autoDetectRequestIdRef = useRef(0);
+  const latestAudienceRef = useRef<ProductAudience>(audience);
+  latestAudienceRef.current = audience;
   const latestCategoryRef = useRef(category);
   latestCategoryRef.current = category;
   const latestSizeRef = useRef(size);
@@ -371,6 +378,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setImageDataUrls([]);
     setVideoUrl('');
     setMediaRecords([]);
+    setAudience('Women');
     setCategory(DEFAULT_PRODUCT_CATEGORY);
     setSubCategory('');
     setSubCategoryMenuOpen(false);
@@ -425,15 +433,22 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setImageDataUrls(existingImages);
     setVideoUrl(prod.videoUrl || '');
     setMediaRecords(Array.isArray(prod.mediaRecords) ? prod.mediaRecords : []);
+    const resolvedAudience = inferProductAudience(prod);
+    setAudience(resolvedAudience);
+    const audiencePresetSet = new Set<string>(
+      getCategoriesForAudience(resolvedAudience)
+    );
+    const defaultAudienceCat =
+      getCategoriesForAudience(resolvedAudience)[0] || DEFAULT_PRODUCT_CATEGORY;
     const cat = (prod.category || '').trim();
-    const isPresetCategory = ALLOWED_CATEGORIES_SET.has(cat);
-    const resolvedCat = isPresetCategory ? cat : DEFAULT_PRODUCT_CATEGORY;
-    if (cat && !isPresetCategory) {
+    const isPresetForAudience = audiencePresetSet.has(cat);
+    if (cat && !isPresetForAudience) {
       setIsCustomCategory(true);
       setCategory(cat);
       setSubCategory((prod.subCategory || '').trim());
     } else {
       setIsCustomCategory(false);
+      const resolvedCat = cat || defaultAudienceCat;
       setCategory(resolvedCat);
       setSubCategory(
         normalizeSubCategoryForCategory(resolvedCat, prod.subCategory) || ''
@@ -491,6 +506,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     const lines = [
       `Product: ${prod.name}`,
       prod.productNumber ? `Product Number: ${prod.productNumber}` : '',
+      prod.audience ? `Audience: ${prod.audience}` : '',
       `Category: ${prod.category}`,
       prod.size ? `Size: ${prod.size}` : '',
       prod.color ? `Color: ${prod.color}` : '',
@@ -619,9 +635,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               subCategory?: string;
             };
             const detectedCat = String(data?.category || '').trim();
+            const audienceCategories = getCategoriesForAudience(
+              latestAudienceRef.current
+            );
             if (
               !detectedCat ||
-              !ALLOWED_CATEGORIES_SET.has(detectedCat) ||
+              !audienceCategories.includes(detectedCat) ||
               autoDetectRequestIdRef.current !== reqId ||
               categoryManuallySelectedRef.current
             ) {
@@ -849,6 +868,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           imageDataUrls,
           videoUrl: videoUrl.trim(),
           mediaRecords,
+          audience,
           category: finalCategory,
           subCategory: !isCustomCategory
             ? normalizeSubCategoryForCategory(finalCategory, subCategory)
@@ -930,6 +950,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         return (
           p.name.toLowerCase().includes(q) ||
           String(p.productNumber || '').toLowerCase().includes(q) ||
+          String(p.audience || '').toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q) ||
           String(p.subCategory || '').toLowerCase().includes(q) ||
           p.color.toLowerCase().includes(q) ||
@@ -947,15 +968,45 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     return products.find((p) => p.id === viewingProduct.id) || viewingProduct;
   }, [products, viewingProduct]);
 
+  const activeAudienceCategories = useMemo(
+    () => getCategoriesForAudience(audience),
+    [audience]
+  );
+
+  const handleAudienceChange = (nextAudience: ProductAudience) => {
+    setAudience(nextAudience);
+    if (isCustomCategory) return;
+    const nextPresets = getCategoriesForAudience(nextAudience);
+    if (nextPresets.includes(category)) return;
+    const nextCat = nextPresets[0] || DEFAULT_PRODUCT_CATEGORY;
+    categoryManuallySelectedRef.current = true;
+    autoDetectRequestIdRef.current += 1;
+    setDetectingCategory(false);
+    setAutoDetectedCategoryHint('');
+    setCategory(nextCat);
+    setSubCategory('');
+    setSubCategoryMenuOpen(false);
+    const nextAllowed = getOrderedSizeOptionsForCategory(nextCat);
+    const allowedSet = new Set<string>(nextAllowed);
+    const kept = parseProductVariantOptions(size, category).filter((s) =>
+      allowedSet.has(s.toUpperCase())
+    );
+    setSize(kept.length > 0 ? formatCanonicalSizeString(nextCat, kept) : '');
+  };
+
   const filterCategoryOptions = useMemo(() => {
     const customCats: string[] = [];
     for (const p of products) {
       const cat = (p.category || '').trim();
-      if (cat && !ALLOWED_CATEGORIES_SET.has(cat) && !customCats.includes(cat)) {
+      if (
+        cat &&
+        !ALL_PRESET_CATEGORIES_SET.has(cat) &&
+        !customCats.includes(cat)
+      ) {
         customCats.push(cat);
       }
     }
-    return [...PRODUCT_CATEGORIES, ...customCats];
+    return [...ALL_PRESET_PRODUCT_CATEGORIES, ...customCats];
   }, [products]);
 
   const inputClass =
@@ -994,6 +1045,47 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           onSubmit={handleSubmit}
           className="rounded-2xl border border-[#D8B4FE] bg-white p-4 sm:p-6 space-y-4 shadow-sm"
         >
+          {/* Audience / Product For Selector at Very Start of Listing Form */}
+          <div className="rounded-2xl border border-[#E6D9EE] bg-[#FDF9FE] p-3.5 sm:p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-[#1F122B]">
+                  Product For <span className="text-[#DB2777]">*</span>
+                </div>
+                <div className="text-[11px] text-[#6B5B7B]">
+                  Choose Women, Men, or Both / Unisex to load matching product categories.
+                </div>
+              </div>
+              <span className="rounded-md border border-[#D8B4FE] bg-white px-2 py-0.5 text-[10px] font-bold text-[#6D28D9]">
+                {audience}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Product For Audience"
+              className="grid grid-cols-3 gap-2"
+            >
+              {PRODUCT_AUDIENCE_OPTIONS.map((opt) => {
+                const active = audience === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleAudienceChange(opt)}
+                    className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition-all cursor-pointer text-center ${
+                      active
+                        ? 'border-transparent bg-gradient-to-r from-[#DB2777] to-[#7E22CE] text-white shadow-xs'
+                        : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE]'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Product Source URL Box (Single Save Link Button + Auto-Reset) */}
           {(() => {
             const activeSourceHref =
@@ -1246,7 +1338,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-[#4A3B59] mb-1">
-                Category &amp; Sub-Category <span className="text-[#DB2777]">*</span>
+                Category &amp; Sub-Category{' '}
+                <span className="text-[10px] font-bold text-[#7E22CE]">
+                  ({audience})
+                </span>{' '}
+                <span className="text-[#DB2777]">*</span>
               </label>
               <select
                 value={isCustomCategory ? CUSTOM_CATEGORY_VALUE : category}
@@ -1279,7 +1375,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 }}
                 className={inputClass}
               >
-                {PRODUCT_CATEGORIES.map((c) => (
+                {activeAudienceCategories.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -1520,8 +1616,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         Sizes{' '}
                         <span className="text-[10px] font-medium text-[#7E22CE]">
                           (
-                          {category.trim().toLowerCase() === 'shoes'
-                            ? 'Shoes: 6–12'
+                          {['shoes', 'footwear'].includes(category.trim().toLowerCase())
+                            ? 'Footwear: 6–12'
                             : 'XXS–FREE'}
                           )
                         </span>
@@ -1548,8 +1644,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       >
                         {selectedSizesList.length > 0
                           ? selectedSizesList.join(', ')
-                          : category.trim().toLowerCase() === 'shoes'
-                            ? 'Select Shoe Sizes (6, 7, 8...)'
+                          : ['shoes', 'footwear'].includes(category.trim().toLowerCase())
+                            ? 'Select Footwear Sizes (6, 7, 8...)'
                             : 'Select Sizes (XXS, S, M, L...)'}
                       </span>
                       {sizeDropdownOpen ? (
@@ -2129,6 +2225,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           <div className="p-5 sm:p-6 space-y-5">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#7E22CE]">
+                {activeDetailProduct.audience && (
+                  <span className="inline-flex items-center rounded-md border border-[#DDD6FE] bg-[#FAF5FF] px-2 py-0.5 text-[11px] font-bold text-[#6D28D9]">
+                    {activeDetailProduct.audience}
+                  </span>
+                )}
                 <span>
                   {activeDetailProduct.category}
                   {activeDetailProduct.subCategory
@@ -2528,6 +2629,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
                   <div className="p-2.5 sm:p-4 space-y-1.5 sm:space-y-2">
                     <div className="text-[10px] sm:text-[11px] font-medium text-[#7E22CE] flex items-center gap-1.5 flex-wrap">
+                      {prod.audience && prod.audience !== 'Women' && (
+                        <span className="inline-flex items-center rounded border border-[#DDD6FE] bg-[#FAF5FF] px-1.5 py-0.5 text-[9px] sm:text-[10px] font-bold text-[#6D28D9] shrink-0">
+                          {prod.audience}
+                        </span>
+                      )}
                       <span className="truncate">
                         {prod.category}
                         {prod.subCategory ? ` · ${prod.subCategory}` : ''}

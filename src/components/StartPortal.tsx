@@ -198,6 +198,7 @@ interface PublicShopProduct {
   catalogProductId?: string;
   productNumber?: string;
   name: string;
+  audience?: Product['audience'];
   category: string;
   subCategory?: string;
   price: number;
@@ -807,6 +808,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             catalogProductId: prod.id,
             productNumber: prod.productNumber,
             name: String(prod.name || 'Product'),
+            audience: prod.audience,
             category: prod.category || PRODUCT_CATEGORIES[0],
             subCategory: prod.subCategory,
             price: Number(prod.sellingPrice) || 0,
@@ -852,6 +854,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     blockedSellerIdsSet,
     sellersLoaded,
   ]);
+
+  const storefrontCategoryOptions = useMemo(() => {
+    const baseSet = new Set<string>(PRODUCT_CATEGORIES);
+    const extras: string[] = [];
+    for (const item of shoppingItems) {
+      const cat = String(item.category || '').trim();
+      if (cat && !baseSet.has(cat) && !extras.includes(cat)) {
+        extras.push(cat);
+      }
+    }
+    return [...PRODUCT_CATEGORIES, ...extras];
+  }, [shoppingItems]);
 
   const reviewsByProductId = useMemo(() => {
     const map = new Map<string, ProductReview[]>();
@@ -1076,8 +1090,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
     if (genderFilter !== 'ALL') {
       list = list.filter((item) => {
+        if (item.audience === 'Both / Unisex') {
+          return true;
+        }
+        if (item.audience === 'Men') {
+          return genderFilter === 'men';
+        }
+        if (item.audience === 'Women') {
+          return genderFilter === 'women';
+        }
+
         const haystack = `${item.category} ${item.name} ${item.description || ''}`.toLowerCase();
-        const isMenExplicit = /\b(men|mens|men's|gents|boy|boys|shirt|trouser|beard)\b/.test(
+        const isMenExplicit = /\b(men|mens|men's|gents|boy|boys|shirt|trouser|beard|half pant|full pant)\b/.test(
           haystack
         ) && !/\b(women|women's|womens|ladies|girl|girls)\b/.test(haystack);
         const isWomenCategory =
@@ -1106,7 +1130,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           item.category === 'Fashion Accessories' ||
           item.category === 'Bags & Handbags' ||
           item.category === 'Bags & Wallets' ||
+          item.category === 'Bags & Backpacks' ||
+          item.category === 'Sunglasses & Eyewear' ||
+          item.category === 'Caps & Hats' ||
           item.category === 'Shoes' ||
+          item.category === 'Footwear' ||
           item.category === 'Skincare' ||
           item.category === 'Hair Care & Styling' ||
           item.category === 'Activewear & Sportswear' ||
@@ -4991,7 +5019,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               ? 'All (...)'
                               : `All (${shoppingItems.length})`}
                           </button>
-                          {PRODUCT_CATEGORIES.map((cat) => {
+                          {storefrontCategoryOptions.map((cat) => {
                             const hasSubs = getSubCategoriesForCategory(cat).length > 0;
                             const isSelected = shoppingCategory === cat;
                             return (
@@ -7968,7 +7996,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 </span>
               </button>
 
-              {PRODUCT_CATEGORIES.map((cat) => {
+              {storefrontCategoryOptions.map((cat) => {
                 const count = shoppingItems.filter((i) => i.category === cat).length;
                 const isSelected = shoppingCategory === cat;
                 const subs = getSubCategoriesForCategory(cat);

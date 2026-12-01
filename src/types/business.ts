@@ -348,11 +348,13 @@ export interface Client {
 
 export type SellerApprovalStatus = 'pending' | 'approved' | 'rejected';
 export type ProductSourcePlatform = 'meesho' | 'flipkart' | 'other';
+export type ProductAudience = 'Women' | 'Men' | 'Both / Unisex';
 
 export interface Product {
   id: string;
   productNumber?: string;
   name: string;
+  audience?: ProductAudience;
   imageDataUrl: string;
   imageDataUrls?: string[];
   videoUrl?: string;

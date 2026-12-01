@@ -512,6 +512,7 @@ export const SellerHubManageView: React.FC<SellerHubManageViewProps> = ({
           imageDataUrls: existingGallery,
           ...(editingProduct.videoUrl ? { videoUrl: editingProduct.videoUrl } : {}),
           ...(editingProduct.mediaRecords ? { mediaRecords: editingProduct.mediaRecords } : {}),
+          ...(editingProduct.audience ? { audience: editingProduct.audience } : {}),
           category: editCategory.trim() || DEFAULT_PRODUCT_CATEGORY,
           subCategory: normalizeSubCategoryForCategory(
             editCategory.trim() || DEFAULT_PRODUCT_CATEGORY,
