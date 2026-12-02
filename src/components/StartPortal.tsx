@@ -603,6 +603,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const visualSearchInputRef = useRef<HTMLInputElement | null>(null);
   const visualSearchReqIdRef = useRef(0);
   const visualPreviewUrlRef = useRef<string>('');
+  const [isSearchBarSticky, setIsSearchBarSticky] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<
     'featured' | 'price_asc' | 'price_desc' | 'discount_desc' | 'rating_desc'
   >('featured');
@@ -2598,6 +2599,20 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       });
     }
   };
+
+  useEffect(() => {
+    if (portalView !== 'shop') {
+      setIsSearchBarSticky(false);
+      return;
+    }
+    const updateSticky = () => {
+      const stuck = window.scrollY > 8;
+      setIsSearchBarSticky((prev) => (prev === stuck ? prev : stuck));
+    };
+    updateSticky();
+    window.addEventListener('scroll', updateSticky, { passive: true });
+    return () => window.removeEventListener('scroll', updateSticky);
+  }, [portalView]);
 
   const dismissSearchKeyboard = () => {
     searchInputRef.current?.blur();
@@ -4895,121 +4910,132 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           />
         ) : (
           <div className="space-y-3 sm:space-y-4">
-            {/* TOP OF HOME: MEESHO-STYLE SEARCH BAR + SORT / CATEGORY / GENDER / FILTERS BAR */}
+            {/* TOP OF HOME: STICKY MEESHO-STYLE SEARCH BAR + SORT / CATEGORY / GENDER / FILTERS BAR */}
             {hasShoppingContent && (
-              <div className="no-print w-full max-w-full bg-white/95 backdrop-blur-md border border-[#EFE2F5] rounded-2xl shadow-xs overflow-hidden">
-                <div className="px-3 pt-2.5 pb-2 sm:px-4 sm:pt-3 sm:pb-2.5 space-y-2">
-                  <form
-                    action="."
-                    onSubmit={handleCustomerSearchSubmit}
-                    className="relative w-full"
-                  >
-                    <Search className="w-4 h-4 text-[#9333EA] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      ref={searchInputRef}
-                      type="search"
-                      enterKeyHint="search"
-                      value={searchQuery}
-                      onChange={(e) => {
-                        setSearchQuery(e.target.value);
-                        if (sectionTab === 'discount' && e.target.value.trim()) {
-                          setSectionTab('all');
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          if (sectionTab === 'discount') {
-                            setSectionTab('all');
-                          }
-                          dismissSearchKeyboard();
-                        }
-                      }}
-                      placeholder="Search by Keyword, Product ID or Photo"
-                      aria-label="Search by Keyword, Product ID or Photo"
-                      className="w-full rounded-full border border-[#E6D9EE] bg-[#FDFBFE] pl-10 pr-20 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
-                    />
-                    <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setSearchQuery('')}
-                          aria-label="Clear search"
-                          className="p-1 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => visualSearchInputRef.current?.click()}
-                        aria-label="Search by Photo"
-                        title="Search by Photo"
-                        className={`inline-flex items-center justify-center w-8 h-8 rounded-full transition-colors cursor-pointer ${
-                          visualSearch
-                            ? 'bg-[#DB2777] text-white'
-                            : 'bg-[#FAF5FF] text-[#7E22CE] hover:bg-[#F3E8FF]'
-                        }`}
+              <>
+                <div
+                  className={`no-print sticky top-14 sm:top-16 z-20 -mx-3 px-3 sm:-mx-6 sm:px-6 -mt-1.5 pt-1.5 pb-1.5 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
+                    isSearchBarSticky
+                      ? 'bg-[#FDF9FC]/95 backdrop-blur-md border-[#EFE2F5] shadow-[0_8px_20px_-10px_rgba(31,18,43,0.16)]'
+                      : 'bg-transparent border-transparent'
+                  }`}
+                >
+                  <div className="w-full max-w-full bg-white/95 backdrop-blur-md border border-[#EFE2F5] rounded-2xl shadow-xs overflow-hidden">
+                    <div className="px-3 py-2 sm:px-4 sm:py-2.5 space-y-2">
+                      <form
+                        action="."
+                        onSubmit={handleCustomerSearchSubmit}
+                        className="relative w-full"
                       >
-                        {visualSearch?.loading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Camera className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                    <input
-                      ref={visualSearchInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleVisualSearchFileChange}
-                      className="sr-only"
-                    />
-                  </form>
-
-                  {visualSearch && (
-                    <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#FBCFE8] bg-[#FDF2F8] px-2.5 py-1.5 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <img
-                          src={visualSearch.previewUrl}
-                          alt="Visual search preview"
-                          className="w-8 h-8 rounded-lg object-cover border border-[#F9A8D4] shrink-0"
+                        <Search className="w-4 h-4 text-[#9333EA] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          ref={searchInputRef}
+                          type="search"
+                          enterKeyHint="search"
+                          value={searchQuery}
+                          onChange={(e) => {
+                            setSearchQuery(e.target.value);
+                            if (sectionTab === 'discount' && e.target.value.trim()) {
+                              setSectionTab('all');
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              if (sectionTab === 'discount') {
+                                setSectionTab('all');
+                              }
+                              dismissSearchKeyboard();
+                            }
+                          }}
+                          placeholder="Search by Keyword, Product ID or Photo"
+                          aria-label="Search by Keyword, Product ID or Photo"
+                          className="w-full rounded-full border border-[#E6D9EE] bg-[#FDFBFE] pl-10 pr-20 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
                         />
-                        <div className="min-w-0">
-                          <div className="font-bold text-[#9D174D] truncate">
-                            {visualSearch.loading
-                              ? 'Searching matching products...'
-                              : visualSearch.summary || 'Photo Search Active'}
-                          </div>
-                          {!visualSearch.loading &&
-                            (visualSearch.category ||
-                              visualSearch.subCategory ||
-                              visualSearch.colors.length > 0) && (
-                              <div className="text-[11px] text-[#6B5B7B] truncate">
-                                {[
-                                  visualSearch.category,
-                                  visualSearch.subCategory,
-                                  visualSearch.colors.slice(0, 2).join(', '),
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </div>
+                        <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                          {searchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setSearchQuery('')}
+                              aria-label="Clear search"
+                              className="p-1 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => visualSearchInputRef.current?.click()}
+                            aria-label="Search by Photo"
+                            title="Search by Photo"
+                            className={`inline-flex items-center justify-center w-8 h-8 rounded-full transition-colors cursor-pointer ${
+                              visualSearch
+                                ? 'bg-[#DB2777] text-white'
+                                : 'bg-[#FAF5FF] text-[#7E22CE] hover:bg-[#F3E8FF]'
+                            }`}
+                          >
+                            {visualSearch?.loading ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Camera className="w-4 h-4" />
                             )}
+                          </button>
                         </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={clearVisualSearch}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#F9A8D4] bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE185D] hover:bg-[#FCE7F3] shrink-0 cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                        <span>Clear</span>
-                      </button>
+                        <input
+                          ref={visualSearchInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleVisualSearchFileChange}
+                          className="sr-only"
+                        />
+                      </form>
+
+                      {visualSearch && (
+                        <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#FBCFE8] bg-[#FDF2F8] px-2.5 py-1.5 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <img
+                              src={visualSearch.previewUrl}
+                              alt="Visual search preview"
+                              className="w-8 h-8 rounded-lg object-cover border border-[#F9A8D4] shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-[#9D174D] truncate">
+                                {visualSearch.loading
+                                  ? 'Searching matching products...'
+                                  : visualSearch.summary || 'Photo Search Active'}
+                              </div>
+                              {!visualSearch.loading &&
+                                (visualSearch.category ||
+                                  visualSearch.subCategory ||
+                                  visualSearch.colors.length > 0) && (
+                                  <div className="text-[11px] text-[#6B5B7B] truncate">
+                                    {[
+                                      visualSearch.category,
+                                      visualSearch.subCategory,
+                                      visualSearch.colors.slice(0, 2).join(', '),
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </div>
+                                )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={clearVisualSearch}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#F9A8D4] bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE185D] hover:bg-[#FCE7F3] shrink-0 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                            <span>Clear</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* Sort · Category · Gender · Filters Control Strip */}
-                <div className="w-full max-w-full grid grid-cols-4 border-t border-[#EFE2F5] divide-x divide-[#EFE2F5] text-xs font-semibold text-[#1F122B]">
+                <div className="no-print w-full max-w-full bg-white/95 backdrop-blur-md border border-[#EFE2F5] rounded-2xl shadow-xs overflow-hidden">
+                  <div className="w-full max-w-full grid grid-cols-4 divide-x divide-[#EFE2F5] text-xs font-semibold text-[#1F122B]">
                   <button
                     type="button"
                     onClick={() => {
@@ -5093,8 +5119,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                       Filters{activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ''}
                     </span>
                   </button>
+                  </div>
                 </div>
-              </div>
+              </>
             )}
 
             {/* Welcome bar shown only when a customer is signed in */}
@@ -5289,7 +5316,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                       id="shop-categories-section"
                       ref={categoriesSectionRef}
                       aria-label="Shopping Collection"
-                      className="space-y-3 scroll-mt-20"
+                      className="space-y-3 scroll-mt-32 sm:scroll-mt-36"
                     >
                       {/* Horizontal Quick Category Strip + Active Filters Summary */}
                       <div className="w-full max-w-full space-y-2">
