@@ -1,11 +1,15 @@
 @import "tailwindcss";
 
 @layer base {
-  html,
+  html {
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+  }
+
   body,
   #root {
     max-width: 100%;
-    overflow-x: clip;
     overscroll-behavior-x: none;
   }
 

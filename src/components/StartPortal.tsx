@@ -600,6 +600,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     Map<string, VisualSignature>
   >(() => new Map());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const storefrontMainRef = useRef<HTMLElement | null>(null);
   const visualSearchInputRef = useRef<HTMLInputElement | null>(null);
   const visualSearchReqIdRef = useRef(0);
   const visualPreviewUrlRef = useRef<string>('');
@@ -2601,18 +2602,28 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   };
 
   useEffect(() => {
-    if (portalView !== 'shop') {
+    if (portalView !== 'shop' || !hasShoppingContent) {
       setIsSearchBarSticky(false);
       return;
     }
     const updateSticky = () => {
-      const stuck = window.scrollY > 8;
+      const mainEl = storefrontMainRef.current;
+      const isDesktop = window.innerWidth >= 640;
+      const headerHeight = isDesktop ? 64 : 56;
+      const topGap = isDesktop ? 18 : 10;
+      const stuck = mainEl
+        ? mainEl.getBoundingClientRect().top <= headerHeight - topGap
+        : window.scrollY > topGap;
       setIsSearchBarSticky((prev) => (prev === stuck ? prev : stuck));
     };
     updateSticky();
     window.addEventListener('scroll', updateSticky, { passive: true });
-    return () => window.removeEventListener('scroll', updateSticky);
-  }, [portalView]);
+    window.addEventListener('resize', updateSticky, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', updateSticky);
+      window.removeEventListener('resize', updateSticky);
+    };
+  }, [portalView, hasShoppingContent]);
 
   const dismissSearchKeyboard = () => {
     searchInputRef.current?.blur();
@@ -4169,13 +4180,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     : '';
 
   return (
-    <div className="relative min-h-screen w-full max-w-full overflow-x-clip text-[#1F122B] flex flex-col">
+    <div className="relative min-h-screen w-full max-w-full text-[#1F122B] flex flex-col">
       <AppBackground
         backgroundImageDataUrl={settings?.backgroundImageDataUrl}
       />
 
       {/* Top Portal Header: Brand Logo + Top-Right Track Order, Download App, Favorites Heart & Profile Avatar */}
-      <header className="no-print sticky top-0 z-30 w-full max-w-full overflow-x-clip bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
+      <header className="no-print sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
         <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
@@ -4316,7 +4327,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       </header>
 
-      <main className="relative z-10 flex-1 max-w-6xl w-full max-w-full overflow-x-clip mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5">
+      <main
+        ref={storefrontMainRef}
+        className="relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5"
+      >
         {portalView === 'favorites' ? (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4914,9 +4928,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             {hasShoppingContent && (
               <>
                 <div
-                  className={`no-print sticky top-14 sm:top-16 z-20 -mx-3 px-3 sm:-mx-6 sm:px-6 -mt-1.5 pt-1.5 pb-1.5 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
+                  className={`no-print sticky top-14 sm:top-16 z-30 -mx-3 px-3 sm:-mx-6 sm:px-6 -mt-1.5 pt-1.5 pb-1.5 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
                     isSearchBarSticky
-                      ? 'bg-[#FDF9FC]/95 backdrop-blur-md border-[#EFE2F5] shadow-[0_8px_20px_-10px_rgba(31,18,43,0.16)]'
+                      ? 'bg-[#FDF9FC]/98 backdrop-blur-md border-[#EFE2F5] shadow-[0_8px_20px_-10px_rgba(31,18,43,0.18)]'
                       : 'bg-transparent border-transparent'
                   }`}
                 >
