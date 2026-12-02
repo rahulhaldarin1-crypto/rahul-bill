@@ -1,4 +1,4 @@
-// Customer Phone + Password Auth Helper for Glamour Galleria (No OTP Required)
+// Customer Phone + Password Auth & Recovery Helper for Glamour Galleria
 
 export function normalizeIndianPhone(rawPhone = ''): string {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -14,6 +14,15 @@ export function normalizeIndianPhone(rawPhone = ''): string {
 export function isValidIndianPhone(rawPhone = ''): boolean {
   const clean = normalizeIndianPhone(rawPhone);
   return /^[6-9]\d{9}$/.test(clean);
+}
+
+export function normalizeRecoveryEmail(email = ''): string {
+  return String(email || '').trim().toLowerCase();
+}
+
+export function isValidRecoveryEmail(email = ''): boolean {
+  const clean = normalizeRecoveryEmail(email);
+  return /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(clean);
 }
 
 export function phoneToInternalAuthEmail(rawPhone = ''): string {
@@ -44,7 +53,7 @@ export function maskEmailForDisplay(email = ''): string {
 export function mapCustomerAuthError(errorCode = ''): string {
   switch (errorCode) {
     case 'auth/email-already-in-use':
-      return 'This mobile number is already registered. Please log in.';
+      return 'This mobile number is already registered. Please log in or tap Forgot Password.';
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':

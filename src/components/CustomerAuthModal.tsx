@@ -9,6 +9,8 @@ import {
   Lock,
   Mail,
   Phone,
+  RefreshCw,
+  ShieldCheck,
   User,
   UserCheck,
   X,
@@ -16,7 +18,6 @@ import {
 import {
   auth,
   createUserWithEmailAndPassword,
-  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithGoogleWithFallback,
   updateProfile,
@@ -26,6 +27,7 @@ import { api, formatApiError } from '../utils/api';
 import {
   ASIAN_COUNTRY_CODES,
   normalizeAsianPhone,
+  OTP_RESEND_COOLDOWN_SEC,
   parseAsianPhoneParts,
   validateEnglishName,
 } from '../utils/calculations';
@@ -33,10 +35,13 @@ import { uploadMediaToCloudinary } from '../utils/cloudinary';
 import {
   isInternalCustomerAuthEmail,
   isValidIndianPhone,
+  isValidRecoveryEmail,
   mapCustomerAuthError,
   normalizeIndianPhone,
+  normalizeRecoveryEmail,
   phoneToInternalAuthEmail,
 } from '../utils/customerPhoneAuth';
+import { sanitizeNumericInput } from '../utils/numberInput';
 import {
   displayCustomerPhone,
   useBangladeshDetection,
@@ -102,8 +107,20 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const [showSignupPassword, setShowSignupPassword] = useState(false);
   const [signupRecoveryEmail, setSignupRecoveryEmail] = useState('');
 
-  // Forgot Password state
+  // Forgot Password via Email OTP state
+  const [forgotStage, setForgotStage] = useState<'lookup' | 'verify_reset'>('lookup');
   const [resetIdentifier, setResetIdentifier] = useState('');
+  const [forgotClientId, setForgotClientId] = useState('');
+  const [forgotPhone10, setForgotPhone10] = useState('');
+  const [forgotRecoveryEmail, setForgotRecoveryEmail] = useState('');
+  const [forgotMaskedEmail, setForgotMaskedEmail] = useState('');
+  const [forgotOtpId, setForgotOtpId] = useState('');
+  const [forgotChallengeToken, setForgotChallengeToken] = useState('');
+  const [forgotOtpCode, setForgotOtpCode] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [forgotCooldownSec, setForgotCooldownSec] = useState(0);
 
   // Google user pending onboarding
   const [googleUid, setGoogleUid] = useState('');
@@ -116,10 +133,34 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 
   useEffect(() => {
+    if (forgotCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setForgotCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [forgotCooldownSec]);
+
+  const resetForgotPasswordFlow = () => {
+    setForgotStage('lookup');
+    setForgotClientId('');
+    setForgotPhone10('');
+    setForgotRecoveryEmail('');
+    setForgotMaskedEmail('');
+    setForgotOtpId('');
+    setForgotChallengeToken('');
+    setForgotOtpCode('');
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setShowForgotPassword(false);
+    setForgotCooldownSec(0);
+  };
+
+  useEffect(() => {
     if (!open) return;
     setError('');
     setSuccessMessage('');
     setRecoveryInfoMessage('');
+    resetForgotPasswordFlow();
     if (initialOnboardingUser) {
       setGoogleUid(initialOnboardingUser.uid);
       setGoogleEmail(initialOnboardingUser.email);
@@ -155,8 +196,11 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     setError('');
     setSuccessMessage('');
     setRecoveryInfoMessage('');
-    if (nextView === 'forgot' && !resetIdentifier.trim() && loginPhone.trim()) {
-      setResetIdentifier(loginPhone.trim());
+    if (nextView === 'forgot') {
+      resetForgotPasswordFlow();
+      if (!resetIdentifier.trim() && loginPhone.trim()) {
+        setResetIdentifier(loginPhone.trim());
+      }
     }
     setAuthView(nextView);
   };
@@ -249,7 +293,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
     const cleanPhone10 = normalizeIndianPhone(loginPhone);
     if (!isValidIndianPhone(cleanPhone10)) {
-      setError('Please enter a valid 10-digit Indian mobile number.');
+      setError('Please enter a valid 10-digit Indian mobile number (+91).');
       return;
     }
     if (!loginPassword) {
@@ -260,10 +304,28 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     setAuthBusy(true);
     try {
       const lookup = await api.lookupPhonePasswordAuthCandidates(cleanPhone10);
-      const emailsToTry =
-        lookup.candidateEmails.length > 0
-          ? lookup.candidateEmails
-          : [phoneToInternalAuthEmail(cleanPhone10)];
+      const internalAliasEmail = phoneToInternalAuthEmail(cleanPhone10);
+      const emailsToTry = Array.from(
+        new Set([internalAliasEmail, ...lookup.candidateEmails])
+      );
+
+      // If this customer reset their password via Email OTP, validate the updated hashed password first
+      // so the previous pre-reset Firebase Auth password cannot be used to bypass the reset.
+      if (lookup.client?.passwordResetAuthPending) {
+        const verifiedClient = await api.verifyPhonePasswordFallbackLogin(
+          cleanPhone10,
+          loginPassword
+        );
+        // Best-effort Firebase Auth session refresh if matching (non-blocking)
+        await signInWithEmailAndPassword(
+          auth,
+          emailsToTry[0] || internalAliasEmail,
+          loginPassword
+        ).catch(() => undefined);
+        setLoginPassword('');
+        onSuccess(verifiedClient);
+        return;
+      }
 
       let signedInUser = null as Awaited<
         ReturnType<typeof signInWithEmailAndPassword>
@@ -298,6 +360,26 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
       if (!signedInUser) {
         const code = extractFirebaseErrorCode(lastErr);
+        // Fallback check for accounts with hashed password stored in Firestore (e.g. legacy or Email-OTP reset)
+        if (
+          lookup.client?.passwordHash &&
+          (code === 'auth/wrong-password' ||
+            code === 'auth/invalid-credential' ||
+            code === 'auth/user-not-found' ||
+            code === 'auth/operation-not-allowed')
+        ) {
+          try {
+            const fallbackClient = await api.verifyPhonePasswordFallbackLogin(
+              cleanPhone10,
+              loginPassword
+            );
+            setLoginPassword('');
+            onSuccess(fallbackClient);
+            return;
+          } catch {
+            // Fall through to standard error below
+          }
+        }
         if (code) {
           setError(mapCustomerAuthError(code));
         } else {
@@ -308,7 +390,9 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
         return;
       }
 
-      const resolvedEmail = String(signedInUser.email || usedEmail).trim().toLowerCase();
+      const resolvedEmail = String(signedInUser.email || usedEmail)
+        .trim()
+        .toLowerCase();
       const client = await api.syncPhonePasswordCustomerProfile({
         uid: signedInUser.uid,
         authEmail: resolvedEmail,
@@ -348,7 +432,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
     const cleanPhone10 = normalizeIndianPhone(signupPhone);
     if (!isValidIndianPhone(cleanPhone10)) {
-      setError('Please enter a valid 10-digit Indian mobile number.');
+      setError('Please enter a valid 10-digit Indian mobile number (+91).');
       return;
     }
 
@@ -357,12 +441,13 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       return;
     }
 
-    const cleanRecoveryEmail = signupRecoveryEmail.trim().toLowerCase();
+    const cleanRecoveryEmail = normalizeRecoveryEmail(signupRecoveryEmail);
     if (
       cleanRecoveryEmail &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecoveryEmail)
+      (!isValidRecoveryEmail(cleanRecoveryEmail) ||
+        isInternalCustomerAuthEmail(cleanRecoveryEmail))
     ) {
-      setError('Please enter a valid recovery email address or leave it blank.');
+      setError('Please enter a valid email address for Forgot Password recovery.');
       return;
     }
 
@@ -372,24 +457,17 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
         cleanPhone10,
         cleanRecoveryEmail
       );
-      const targetAuthEmail =
-        cleanRecoveryEmail || availability.internalAliasEmail;
+      const internalAuthEmail = availability.internalAliasEmail;
 
       let cred: Awaited<ReturnType<typeof createUserWithEmailAndPassword>>;
       try {
         cred = await createUserWithEmailAndPassword(
           auth,
-          targetAuthEmail,
+          internalAuthEmail,
           signupPassword
         );
       } catch (authErr: unknown) {
         const code = extractFirebaseErrorCode(authErr);
-        if (code === 'auth/email-already-in-use' && cleanRecoveryEmail) {
-          setError(
-            'This recovery email is already linked to another account. Please use a different email or leave Recovery Email blank.'
-          );
-          return;
-        }
         setError(
           code
             ? mapCustomerAuthError(code)
@@ -413,10 +491,11 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
       const client = await api.syncPhonePasswordCustomerProfile({
         uid: cred.user.uid,
-        authEmail: targetAuthEmail,
+        authEmail: internalAuthEmail,
         phone: cleanPhone10,
         name: nameCheck.cleaned,
         recoveryEmail: cleanRecoveryEmail || undefined,
+        password: signupPassword,
         referredBy,
         mode: 'signup',
       });
@@ -435,7 +514,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     }
   };
 
-  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+  const handleForgotLookupAndSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSuccessMessage('');
@@ -443,7 +522,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
     const rawInput = resetIdentifier.trim();
     if (!rawInput) {
-      setError('Please enter your 10-digit mobile number or recovery email.');
+      setError('Please enter your registered 10-digit phone number or recovery email.');
       return;
     }
 
@@ -460,33 +539,139 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
         }
         if (target.reason === 'no_recovery_email') {
           setRecoveryInfoMessage(
-            'No recovery email was linked to this mobile number during sign-up. To recover access, contact Glamour Galleria Support via Help Center or store WhatsApp with your registered 10-digit mobile number, or tap "Continue with Google" if you previously used Google Sign-In.'
+            'No recovery email is saved on this account. Please contact Glamour Galleria store support via Help Center or store WhatsApp with your registered 10-digit mobile number to reset your password.'
           );
           return;
         }
         setRecoveryInfoMessage(
-          'No password account was found for that mobile number. Double-check the number, create a new account, or use "Continue with Google".'
+          'No customer account was found for that mobile number or recovery email. Please double-check your details, create a new account, or contact store support.'
         );
         return;
       }
 
-      await sendPasswordResetEmail(auth, target.resetEmail);
+      const otpRes = await api.sendEmailOtp(
+        target.resetEmail,
+        'customer_forgot_password'
+      );
+
+      setForgotClientId(target.clientId);
+      setForgotPhone10(target.phone10);
+      setForgotRecoveryEmail(otpRes.email);
+      setForgotMaskedEmail(target.maskedEmail);
+      setForgotOtpId(otpRes.otpId);
+      setForgotChallengeToken(otpRes.challengeToken);
+      setForgotOtpCode('');
+      setForgotNewPassword('');
+      setForgotConfirmPassword('');
+      setForgotCooldownSec(OTP_RESEND_COOLDOWN_SEC);
+      setForgotStage('verify_reset');
       setSuccessMessage(
-        `Password reset email sent to ${target.maskedEmail}. Please check your inbox and spam folder, then log in with your new password.`
+        `6-digit OTP sent to ${target.maskedEmail}. Valid for 10 minutes (up to 5 attempts).`
       );
     } catch (err: unknown) {
-      const code = extractFirebaseErrorCode(err);
-      if (code === 'auth/user-not-found') {
-        setRecoveryInfoMessage(
-          'No password-based login was found for that email address. If you signed up with Google, please use "Continue with Google".'
-        );
-      } else {
-        setError(
-          code
-            ? mapCustomerAuthError(code)
-            : formatApiError(err, 'Could not process password reset request.')
-        );
+      const msg = formatApiError(
+        err,
+        'Could not send recovery OTP. Please try again or contact store support.'
+      );
+      const waitMatch = msg.match(/Please wait (\d+)s/i);
+      if (waitMatch) {
+        const waitNum = parseInt(waitMatch[1], 10);
+        if (Number.isFinite(waitNum) && waitNum > 0) {
+          setForgotCooldownSec(waitNum);
+        }
       }
+      setError(msg);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResendForgotOtp = async () => {
+    if (!forgotRecoveryEmail || forgotCooldownSec > 0 || authBusy) return;
+    setError('');
+    setSuccessMessage('');
+    setAuthBusy(true);
+    try {
+      const otpRes = await api.sendEmailOtp(
+        forgotRecoveryEmail,
+        'customer_forgot_password'
+      );
+      setForgotOtpId(otpRes.otpId);
+      setForgotChallengeToken(otpRes.challengeToken);
+      setForgotOtpCode('');
+      setForgotCooldownSec(OTP_RESEND_COOLDOWN_SEC);
+      setSuccessMessage(
+        `New 6-digit OTP sent to ${forgotMaskedEmail || forgotRecoveryEmail}. Valid for 10 minutes.`
+      );
+    } catch (err: unknown) {
+      const msg = formatApiError(err, 'Could not resend OTP. Please try again.');
+      const waitMatch = msg.match(/Please wait (\d+)s/i);
+      if (waitMatch) {
+        const waitNum = parseInt(waitMatch[1], 10);
+        if (Number.isFinite(waitNum) && waitNum > 0) {
+          setForgotCooldownSec(waitNum);
+        }
+      }
+      setError(msg);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleForgotVerifyAndResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
+
+    const cleanOtp = forgotOtpCode.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setError('Please enter the exact 6-digit Email OTP sent to your recovery email.');
+      return;
+    }
+    if (forgotNewPassword.length < 6) {
+      setError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setError('New password and Confirm Password do not match.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      await api.verifyEmailOtp({
+        otpId: forgotOtpId,
+        email: forgotRecoveryEmail,
+        purpose: 'customer_forgot_password',
+        code: cleanOtp,
+        challengeToken: forgotChallengeToken,
+      });
+
+      const resetRes = await api.resetCustomerPasswordWithOtp({
+        clientId: forgotClientId || undefined,
+        email: forgotRecoveryEmail,
+        otpId: forgotOtpId,
+        newPassword: forgotNewPassword,
+      });
+
+      const restoredPhone = resetRes.phone10 || forgotPhone10;
+      resetForgotPasswordFlow();
+      if (restoredPhone) {
+        setLoginPhone(restoredPhone);
+      }
+      setLoginPassword('');
+      setAuthView('login');
+      setSuccessMessage(
+        'Password updated successfully! You can now log in immediately with your new password.'
+      );
+    } catch (err: unknown) {
+      setError(
+        formatApiError(
+          err,
+          'Could not verify OTP or update your password. Please try again.'
+        )
+      );
     } finally {
       setAuthBusy(false);
     }
@@ -598,7 +783,9 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       : authView === 'signup'
         ? 'Sign up in seconds with your mobile number or Google.'
         : authView === 'forgot'
-          ? 'Recover access with your mobile number or recovery email.'
+          ? forgotStage === 'verify_reset'
+            ? 'Enter the 6-digit Email OTP and choose a new password.'
+            : 'Verify your identity with a 6-digit Email OTP.'
           : 'Log in with your mobile number & password or Google.';
 
   const googleButton = (
@@ -895,9 +1082,9 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                       htmlFor="customer-signup-recovery-email"
                       className="block text-xs font-semibold text-[#4A3B59] mb-1"
                     >
-                      Recovery Email{' '}
-                      <span className="text-[11px] font-normal text-[#6B5B7B]">
-                        (Optional — for password reset)
+                      Email Address{' '}
+                      <span className="text-[11px] font-medium text-[#7E22CE]">
+                        (Used for Forgot Password recovery)
                       </span>
                     </label>
                     <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
@@ -910,10 +1097,13 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                         autoComplete="email"
                         value={signupRecoveryEmail}
                         onChange={(e) => setSignupRecoveryEmail(e.target.value)}
-                        placeholder="you@gmail.com (optional)"
+                        placeholder="you@example.com (for password reset OTP)"
                         className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
                       />
                     </div>
+                    <p className="text-[11px] text-[#6B5B7B] mt-1">
+                      Used only to send a 6-digit OTP if you ever forget your password.
+                    </p>
                   </div>
 
                   <button
@@ -928,53 +1118,218 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
               )}
 
               {authView === 'forgot' && (
-                <form onSubmit={handleForgotPasswordSubmit} noValidate className="space-y-3.5">
-                  <button
-                    type="button"
-                    onClick={() => switchAuthView('login')}
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[#6D28D9] hover:text-[#DB2777] cursor-pointer"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back to Log In</span>
-                  </button>
-
-                  <div>
-                    <label
-                      htmlFor="customer-reset-identifier"
-                      className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => switchAuthView('login')}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#6D28D9] hover:text-[#DB2777] cursor-pointer"
                     >
-                      Registered Mobile Number or Recovery Email{' '}
-                      <span className="text-[#DB2777]">*</span>
-                    </label>
-                    <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
-                      <span className="pl-3 text-[#9333EA] shrink-0">
-                        <KeyRound className="w-4 h-4" />
-                      </span>
-                      <input
-                        id="customer-reset-identifier"
-                        type="text"
-                        value={resetIdentifier}
-                        onChange={(e) => setResetIdentifier(e.target.value)}
-                        placeholder="10-digit phone or recovery email"
-                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
-                      />
-                    </div>
-                    <p className="text-[11px] text-[#6B5B7B] mt-1.5 leading-relaxed">
-                      If a recovery email is linked to your account, we will send a secure password reset link directly to your inbox.
-                    </p>
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Log In</span>
+                    </button>
+                    <span className="text-[11px] font-semibold text-[#6B5B7B]">
+                      {forgotStage === 'lookup'
+                        ? 'Step 1 of 2 • Find Account'
+                        : 'Step 2 of 2 • OTP & New Password'}
+                    </span>
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={authBusy || signingIn}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-2.5 px-4 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
-                  >
-                    <Mail className="w-4 h-4" />
-                    <span>
-                      {authBusy ? 'Sending Reset Link...' : 'Send Reset Email'}
-                    </span>
-                  </button>
-                </form>
+                  {forgotStage === 'lookup' ? (
+                    <form
+                      onSubmit={handleForgotLookupAndSendOtp}
+                      noValidate
+                      className="space-y-3.5"
+                    >
+                      <div>
+                        <label
+                          htmlFor="customer-reset-identifier"
+                          className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                        >
+                          Registered 10-Digit Phone Number or Recovery Email{' '}
+                          <span className="text-[#DB2777]">*</span>
+                        </label>
+                        <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                          <span className="pl-3 text-[#9333EA] shrink-0">
+                            <KeyRound className="w-4 h-4" />
+                          </span>
+                          <input
+                            id="customer-reset-identifier"
+                            type="text"
+                            value={resetIdentifier}
+                            onChange={(e) => setResetIdentifier(e.target.value)}
+                            placeholder="10-digit mobile number or recovery email"
+                            className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                          />
+                        </div>
+                        <p className="text-[11px] text-[#6B5B7B] mt-1.5 leading-relaxed">
+                          We will check your account and send a 6-digit verification OTP (valid for 10 minutes) to your saved recovery email.
+                        </p>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={authBusy || signingIn}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-2.5 px-4 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>
+                          {authBusy ? 'Sending Email OTP...' : 'Send 6-Digit Email OTP'}
+                        </span>
+                      </button>
+                    </form>
+                  ) : (
+                    <form
+                      onSubmit={handleForgotVerifyAndResetSubmit}
+                      noValidate
+                      className="space-y-3"
+                    >
+                      <div className="rounded-xl border border-[#E9D5FF] bg-[#FAF5FF] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-[#6B5B7B]">
+                            OTP sent to recovery email
+                          </div>
+                          <div className="text-xs font-bold text-[#6D28D9] truncate">
+                            {forgotMaskedEmail || forgotRecoveryEmail}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={authBusy || forgotCooldownSec > 0}
+                            onClick={handleResendForgotOtp}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#D8B4FE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer disabled:opacity-55"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>
+                              {forgotCooldownSec > 0
+                                ? `Resend (${forgotCooldownSec}s)`
+                                : 'Resend OTP'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={authBusy}
+                            onClick={() => {
+                              setError('');
+                              setSuccessMessage('');
+                              setForgotStage('lookup');
+                            }}
+                            className="text-[11px] font-bold text-[#6B5B7B] hover:text-[#1F122B] hover:underline cursor-pointer"
+                          >
+                            Change
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="customer-forgot-otp-code"
+                          className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                        >
+                          6-Digit Email OTP <span className="text-[#DB2777]">*</span>{' '}
+                          <span className="text-[11px] font-normal text-[#6B5B7B]">
+                            (10 min limit • max 5 attempts)
+                          </span>
+                        </label>
+                        <input
+                          id="customer-forgot-otp-code"
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          autoComplete="one-time-code"
+                          value={forgotOtpCode}
+                          onChange={(e) => {
+                            setError('');
+                            setForgotOtpCode(
+                              sanitizeNumericInput(e.target.value, {
+                                allowDecimal: false,
+                              }).slice(0, 6)
+                            );
+                          }}
+                          placeholder="Enter 6-digit OTP"
+                          className="w-full rounded-xl border border-[#D8B4FE] bg-[#FDFBFE] px-3.5 py-2.5 text-sm font-mono-num tracking-[0.25em] text-[#1F122B] focus:border-[#7E22CE] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="customer-forgot-new-password"
+                          className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                        >
+                          New Password <span className="text-[#DB2777]">*</span>{' '}
+                          <span className="text-[11px] font-normal text-[#6B5B7B]">
+                            (min 6 characters)
+                          </span>
+                        </label>
+                        <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                          <span className="pl-3 text-[#9333EA] shrink-0">
+                            <Lock className="w-4 h-4" />
+                          </span>
+                          <input
+                            id="customer-forgot-new-password"
+                            type={showForgotPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={forgotNewPassword}
+                            onChange={(e) => setForgotNewPassword(e.target.value)}
+                            placeholder="At least 6 characters"
+                            className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowForgotPassword((prev) => !prev)}
+                            aria-label={
+                              showForgotPassword ? 'Hide password' : 'Show password'
+                            }
+                            className="px-3 py-2.5 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer shrink-0"
+                          >
+                            {showForgotPassword ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="customer-forgot-confirm-password"
+                          className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                        >
+                          Confirm New Password <span className="text-[#DB2777]">*</span>
+                        </label>
+                        <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                          <span className="pl-3 text-[#9333EA] shrink-0">
+                            <Lock className="w-4 h-4" />
+                          </span>
+                          <input
+                            id="customer-forgot-confirm-password"
+                            type={showForgotPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={forgotConfirmPassword}
+                            onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                            placeholder="Re-enter your new password"
+                            className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={authBusy || signingIn}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-2.5 px-4 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {authBusy
+                            ? 'Verifying & Updating...'
+                            : 'Verify OTP & Update Password'}
+                        </span>
+                      </button>
+                    </form>
+                  )}
+                </div>
               )}
 
               <div className="relative flex items-center py-1">

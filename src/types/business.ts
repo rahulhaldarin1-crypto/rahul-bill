@@ -338,6 +338,7 @@ export interface Client {
   passwordSalt?: string;
   runningPasswordEnc?: string;
   passwordUpdatedAt?: string;
+  passwordResetAuthPending?: boolean;
   cart?: CustomerCartItem[];
   favoriteProductIds?: string[];
   referralCode?: string;
@@ -813,6 +814,8 @@ export interface EmailOtpRecord {
   maxAttempts: number;
   verified: boolean;
   verifiedAt?: string;
+  used?: boolean;
+  usedAt?: string;
   resendAvailableAt: string;
   createdAt: string;
   updatedAt: string;

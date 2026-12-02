@@ -120,8 +120,10 @@ import {
 import {
   isInternalCustomerAuthEmail,
   isValidIndianPhone,
+  isValidRecoveryEmail,
   maskEmailForDisplay,
   normalizeIndianPhone as normalizeIndianPhoneDigits,
+  normalizeRecoveryEmail,
   phoneToInternalAuthEmail,
 } from './customerPhoneAuth';
 import {
@@ -466,11 +468,14 @@ async function assertVerifiedEmailOtp(
   if (!record.verified) {
     throw new Error('Email OTP is not verified yet. Please click Verify OTP first.');
   }
+  if (record.used) {
+    throw new Error('This Email OTP has already been used. Please request a new OTP.');
+  }
   if (
     record.purpose !== expectedPurpose ||
     String(record.email || '').trim().toLowerCase() !== expectedEmail.trim().toLowerCase()
   ) {
-    throw new Error('Verified Email OTP does not match this Gmail address.');
+    throw new Error('Verified Email OTP does not match this email address.');
   }
   const expMs = Date.parse(record.expiresAt);
   if (!Number.isNaN(expMs) && Date.now() > expMs + 15 * 60 * 1000) {
@@ -2970,6 +2975,7 @@ export const firestoreService = {
     phone: string;
     name?: string;
     recoveryEmail?: string;
+    password?: string;
     referredBy?: string;
     mode: 'signup' | 'login';
   }): Promise<Client> {
@@ -2984,9 +2990,7 @@ export const firestoreService = {
     }
 
     const formattedPhone = `+91${phone10}`;
-    const cleanRecoveryEmail = String(payload.recoveryEmail || '')
-      .trim()
-      .toLowerCase();
+    const cleanRecoveryEmail = normalizeRecoveryEmail(payload.recoveryEmail || '');
     const rawName = String(payload.name || '').trim();
     const nameCheck = rawName ? validateEnglishName(rawName, 'Full Name') : null;
     if (payload.mode === 'signup' && (!nameCheck || !nameCheck.valid)) {
@@ -3069,6 +3073,20 @@ export const firestoreService = {
       String(matched?.name || '').trim() ||
       'Customer';
 
+    let nextPasswordSalt = matched?.passwordSalt;
+    let nextPasswordHash = matched?.passwordHash;
+    let nextPasswordUpdatedAt = matched?.passwordUpdatedAt;
+    let nextPasswordResetAuthPending = matched?.passwordResetAuthPending;
+
+    const cleanSignupPassword = String(payload.password || '').trim();
+    if (payload.mode === 'signup' && cleanSignupPassword.length >= 6) {
+      const hashed = await hashCustomerPassword(cleanSignupPassword);
+      nextPasswordSalt = hashed.salt;
+      nextPasswordHash = hashed.hash;
+      nextPasswordUpdatedAt = now;
+      nextPasswordResetAuthPending = false;
+    }
+
     const client: Client = stripUndefinedDeep({
       ...(matched || {}),
       id,
@@ -3082,6 +3100,10 @@ export const firestoreService = {
       authProvider: 'phone_password',
       authUid: cleanUid,
       profileCompleted: true,
+      passwordSalt: nextPasswordSalt,
+      passwordHash: nextPasswordHash,
+      passwordUpdatedAt: nextPasswordUpdatedAt,
+      passwordResetAuthPending: nextPasswordResetAuthPending,
       address: matched?.address || '',
       city: matched?.city || '',
       state: matched?.state || '',
@@ -3108,8 +3130,67 @@ export const firestoreService = {
     }
   },
 
+  async verifyPhonePasswordFallbackLogin(
+    rawPhone: string,
+    rawPassword: string
+  ): Promise<Client> {
+    const phone10 = normalizeIndianPhoneDigits(rawPhone);
+    const cleanPassword = String(rawPassword || '').trim();
+    if (!isValidIndianPhone(phone10)) {
+      throw new Error('Please enter a valid 10-digit Indian mobile number.');
+    }
+    if (!cleanPassword) {
+      throw new Error('Please enter your password.');
+    }
+    const formattedPhone = `+91${phone10}`;
+
+    let allClients: Client[] = [];
+    try {
+      const snap = await getDocs(collection(db, CLIENTS_COL));
+      allClients = snap.docs.map((d) => d.data() as Client);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    const matched =
+      allClients.find(
+        (c) =>
+          c.authProvider === 'phone_password' &&
+          (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+            phoneNumbersMatch(c.mobile, formattedPhone) ||
+            phoneNumbersMatch(c.whatsapp, formattedPhone))
+      ) ||
+      allClients.find(
+        (c) =>
+          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+          phoneNumbersMatch(c.mobile, formattedPhone) ||
+          phoneNumbersMatch(c.whatsapp, formattedPhone)
+      );
+
+    if (!matched || !matched.passwordHash) {
+      throw new Error('Incorrect mobile number or password.');
+    }
+
+    const valid = await verifyCustomerPassword(
+      cleanPassword,
+      matched.passwordSalt,
+      matched.passwordHash
+    );
+    if (!valid) {
+      throw new Error('Incorrect mobile number or password.');
+    }
+
+    return matched;
+  },
+
   async lookupCustomerPasswordRecoveryTarget(rawIdentifier: string): Promise<
-    | { canSendReset: true; resetEmail: string; maskedEmail: string }
+    | {
+        canSendReset: true;
+        clientId: string;
+        phone10: string;
+        resetEmail: string;
+        maskedEmail: string;
+      }
     | {
         canSendReset: false;
         reason: 'not_found' | 'no_recovery_email' | 'google_account';
@@ -3129,57 +3210,52 @@ export const firestoreService = {
       handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
     }
 
+    let matched: Client | undefined;
     if (trimmed.includes('@')) {
-      const cleanEmail = trimmed.toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        throw new Error('Please enter a valid email address.');
+      const cleanEmail = normalizeRecoveryEmail(trimmed);
+      if (!isValidRecoveryEmail(cleanEmail)) {
+        throw new Error('Please enter a valid recovery email address.');
       }
       if (isInternalCustomerAuthEmail(cleanEmail)) {
         return { canSendReset: false, reason: 'no_recovery_email' };
       }
-      const matched = allClients.find(
-        (c) =>
-          String(c.recoveryEmail || '').trim().toLowerCase() === cleanEmail ||
-          String(c.authEmail || '').trim().toLowerCase() === cleanEmail ||
-          String(c.email || '').trim().toLowerCase() === cleanEmail
-      );
-      if (matched && matched.authUid && matched.authProvider !== 'phone_password') {
-        return {
-          canSendReset: false,
-          reason: 'google_account',
-          maskedEmail: maskEmailForDisplay(cleanEmail),
-        };
+      matched =
+        allClients.find(
+          (c) =>
+            c.authProvider === 'phone_password' &&
+            (normalizeRecoveryEmail(c.recoveryEmail || '') === cleanEmail ||
+              normalizeRecoveryEmail(c.email || '') === cleanEmail ||
+              normalizeRecoveryEmail(c.authEmail || '') === cleanEmail)
+        ) ||
+        allClients.find(
+          (c) =>
+            normalizeRecoveryEmail(c.recoveryEmail || '') === cleanEmail ||
+            normalizeRecoveryEmail(c.email || '') === cleanEmail ||
+            normalizeRecoveryEmail(c.authEmail || '') === cleanEmail
+        );
+    } else {
+      const phone10 = normalizeIndianPhoneDigits(trimmed);
+      if (!isValidIndianPhone(phone10)) {
+        throw new Error(
+          'Please enter a valid 10-digit Indian mobile number or recovery email.'
+        );
       }
-      const targetEmail =
-        matched?.authEmail && !isInternalCustomerAuthEmail(matched.authEmail)
-          ? matched.authEmail.trim().toLowerCase()
-          : cleanEmail;
-      return {
-        canSendReset: true,
-        resetEmail: targetEmail,
-        maskedEmail: maskEmailForDisplay(targetEmail),
-      };
-    }
-
-    const phone10 = normalizeIndianPhoneDigits(trimmed);
-    if (!isValidIndianPhone(phone10)) {
-      throw new Error('Please enter a valid 10-digit Indian mobile number or recovery email.');
-    }
-    const formattedPhone = `+91${phone10}`;
-    const matched =
-      allClients.find(
-        (c) =>
-          c.authProvider === 'phone_password' &&
-          (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+      const formattedPhone = `+91${phone10}`;
+      matched =
+        allClients.find(
+          (c) =>
+            c.authProvider === 'phone_password' &&
+            (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+              phoneNumbersMatch(c.mobile, formattedPhone) ||
+              phoneNumbersMatch(c.whatsapp, formattedPhone))
+        ) ||
+        allClients.find(
+          (c) =>
+            normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
             phoneNumbersMatch(c.mobile, formattedPhone) ||
-            phoneNumbersMatch(c.whatsapp, formattedPhone))
-      ) ||
-      allClients.find(
-        (c) =>
-          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
-          phoneNumbersMatch(c.mobile, formattedPhone) ||
-          phoneNumbersMatch(c.whatsapp, formattedPhone)
-      );
+            phoneNumbersMatch(c.whatsapp, formattedPhone)
+        );
+    }
 
     if (!matched) {
       return { canSendReset: false, reason: 'not_found' };
@@ -3187,21 +3263,26 @@ export const firestoreService = {
 
     const candidateRecovery = [
       matched.recoveryEmail,
-      matched.authEmail,
       matched.email,
+      matched.authEmail,
     ]
-      .map((v) => String(v || '').trim().toLowerCase())
-      .find((v) => v && v.includes('@') && !isInternalCustomerAuthEmail(v));
+      .map((v) => normalizeRecoveryEmail(v || ''))
+      .find(
+        (v) => v && isValidRecoveryEmail(v) && !isInternalCustomerAuthEmail(v)
+      );
 
     if (
       matched.authUid &&
       matched.authProvider !== 'phone_password' &&
+      !matched.passwordHash &&
       !isInternalCustomerAuthEmail(matched.authEmail || '')
     ) {
       return {
         canSendReset: false,
         reason: 'google_account',
-        maskedEmail: candidateRecovery ? maskEmailForDisplay(candidateRecovery) : undefined,
+        maskedEmail: candidateRecovery
+          ? maskEmailForDisplay(candidateRecovery)
+          : undefined,
       };
     }
 
@@ -3209,14 +3290,12 @@ export const firestoreService = {
       return { canSendReset: false, reason: 'no_recovery_email' };
     }
 
-    const resetEmail =
-      matched.authEmail && !isInternalCustomerAuthEmail(matched.authEmail)
-        ? matched.authEmail.trim().toLowerCase()
-        : candidateRecovery;
-
+    const phone10 = normalizeIndianPhoneDigits(matched.phone || matched.mobile || '');
     return {
       canSendReset: true,
-      resetEmail,
+      clientId: matched.id,
+      phone10: isValidIndianPhone(phone10) ? phone10 : '',
+      resetEmail: candidateRecovery,
       maskedEmail: maskEmailForDisplay(candidateRecovery),
     };
   },
@@ -6331,7 +6410,18 @@ export const firestoreService = {
     challengeToken: string;
   }> {
     let targetEmail = ADMIN_OTP_EMAIL;
-    if (purpose !== 'admin_login') {
+    if (purpose === 'customer_forgot_password') {
+      const cleanEmail = normalizeRecoveryEmail(email);
+      if (
+        !isValidRecoveryEmail(cleanEmail) ||
+        isInternalCustomerAuthEmail(cleanEmail)
+      ) {
+        throw new Error(
+          'Please enter a valid recovery email address for OTP verification.'
+        );
+      }
+      targetEmail = cleanEmail;
+    } else if (purpose !== 'admin_login') {
       const check = validateGmailAddress(email);
       if (!check.valid) {
         throw new Error(check.error);
@@ -6343,7 +6433,9 @@ export const firestoreService = {
       const snap = await getDocs(
         query(collection(db, CLIENTS_COL), where('email', '==', targetEmail))
       );
-      const existing = snap.docs.map((d) => d.data() as Client).find((c) => Boolean(c.passwordHash));
+      const existing = snap.docs
+        .map((d) => d.data() as Client)
+        .find((c) => Boolean(c.passwordHash));
       if (existing) {
         throw new Error(
           'A customer account with this Gmail already exists. Please Sign In or use Forgot Password.'
@@ -6365,12 +6457,18 @@ export const firestoreService = {
         );
       }
     } else if (purpose === 'customer_forgot_password') {
-      const snap = await getDocs(
-        query(collection(db, CLIENTS_COL), where('email', '==', targetEmail))
-      );
-      if (snap.empty) {
+      const snap = await getDocs(collection(db, CLIENTS_COL));
+      const hasMatch = snap.docs
+        .map((d) => d.data() as Client)
+        .some(
+          (c) =>
+            normalizeRecoveryEmail(c.recoveryEmail || '') === targetEmail ||
+            normalizeRecoveryEmail(c.email || '') === targetEmail ||
+            normalizeRecoveryEmail(c.authEmail || '') === targetEmail
+        );
+      if (!hasMatch) {
         throw new Error(
-          'No customer account found with this Gmail address. Please check your Gmail or use WhatsApp Support.'
+          'No customer account found with this recovery email. Please contact Glamour Galleria support.'
         );
       }
     } else if (purpose === 'seller_forgot_password') {
@@ -6381,7 +6479,9 @@ export const firestoreService = {
         )
       );
       if (snap.empty) {
-        throw new Error('No Seller account found registered with this Gmail address.');
+        throw new Error(
+          'No Seller account found registered with this Gmail address.'
+        );
       }
     }
 
@@ -6399,7 +6499,9 @@ export const firestoreService = {
         }, 0);
       if (latestCooldownMs > Date.now()) {
         const waitSec = Math.ceil((latestCooldownMs - Date.now()) / 1000);
-        throw new Error(`Please wait ${waitSec}s before requesting another OTP.`);
+        throw new Error(
+          `Please wait ${waitSec}s before requesting another OTP.`
+        );
       }
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Please wait ')) {
@@ -6446,6 +6548,7 @@ export const firestoreService = {
       attempts: 0,
       maxAttempts: OTP_MAX_ATTEMPTS,
       verified: false,
+      used: false,
       resendAvailableAt: payload.resendAvailableAt,
       createdAt: now,
       updatedAt: now,
@@ -6454,7 +6557,11 @@ export const firestoreService = {
     try {
       await setDoc(doc(db, EMAIL_OTPS_COL, record.id), record);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `${EMAIL_OTPS_COL}/${record.id}`);
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `${EMAIL_OTPS_COL}/${record.id}`
+      );
     }
 
     return {
@@ -6478,13 +6585,13 @@ export const firestoreService = {
     const targetEmail =
       params.purpose === 'admin_login'
         ? ADMIN_OTP_EMAIL
-        : String(params.email || '').trim().toLowerCase();
+        : normalizeRecoveryEmail(params.email || '');
 
     if (!cleanOtpId || !params.challengeToken) {
-      throw new Error('Please click Send OTP first before verifying.');
+      throw new Error('Please send an Email OTP first before verifying.');
     }
     if (!/^\d{6}$/.test(cleanCode)) {
-      throw new Error('Please enter the 6-digit OTP sent to your Gmail.');
+      throw new Error('Please enter the 6-digit OTP sent to your email.');
     }
 
     const ref = doc(db, EMAIL_OTPS_COL, cleanOtpId);
@@ -6492,20 +6599,37 @@ export const firestoreService = {
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
-        throw new Error('OTP session expired or not found. Please click Send OTP again.');
+        throw new Error(
+          'OTP session expired or not found. Please request a new OTP.'
+        );
       }
       record = snap.data() as EmailOtpRecord;
     } catch (error) {
-      if (error instanceof Error && error.message.includes('OTP session')) throw error;
-      handleFirestoreError(error, OperationType.GET, `${EMAIL_OTPS_COL}/${cleanOtpId}`);
+      if (error instanceof Error && error.message.includes('OTP session')) {
+        throw error;
+      }
+      handleFirestoreError(
+        error,
+        OperationType.GET,
+        `${EMAIL_OTPS_COL}/${cleanOtpId}`
+      );
     }
 
+    if (record.used) {
+      throw new Error(
+        'This OTP has already been used. Please request a new OTP.'
+      );
+    }
     if (record.verified) {
       return { verified: true, otpId: cleanOtpId, email: targetEmail };
     }
+    const expiryMinutes =
+      params.purpose === 'customer_forgot_password' ? 10 : 5;
     const expMs = Date.parse(record.expiresAt);
     if (!Number.isNaN(expMs) && Date.now() > expMs) {
-      throw new Error('This OTP has expired (5-minute limit). Please click Resend OTP.');
+      throw new Error(
+        `This OTP has expired (${expiryMinutes}-minute limit). Please click Resend OTP.`
+      );
     }
     if (record.attempts >= record.maxAttempts) {
       throw new Error(
@@ -6555,66 +6679,122 @@ export const firestoreService = {
         updatedAt: now,
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `${EMAIL_OTPS_COL}/${cleanOtpId}`);
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `${EMAIL_OTPS_COL}/${cleanOtpId}`
+      );
     }
 
     return { verified: true, otpId: cleanOtpId, email: targetEmail };
   },
 
   async resetCustomerPasswordWithOtp(payload: {
+    clientId?: string;
     email: string;
     otpId: string;
     newPassword: string;
-  }): Promise<{ ok: boolean }> {
-    const gmailCheck = validateGmailAddress(payload.email);
-    if (!gmailCheck.valid) {
-      throw new Error(gmailCheck.error);
+  }): Promise<{ ok: boolean; phone10?: string }> {
+    const cleanEmail = normalizeRecoveryEmail(payload.email || '');
+    if (
+      !isValidRecoveryEmail(cleanEmail) ||
+      isInternalCustomerAuthEmail(cleanEmail)
+    ) {
+      throw new Error('Please enter a valid recovery email address.');
     }
     const cleanPassword = String(payload.newPassword || '').trim();
-    if (cleanPassword.length < 4) {
-      throw new Error('New password must be at least 4 characters long.');
+    if (cleanPassword.length < 6) {
+      throw new Error('New password must be at least 6 characters long.');
     }
 
     await assertVerifiedEmailOtp(
       payload.otpId,
-      gmailCheck.email,
+      cleanEmail,
       'customer_forgot_password'
     );
 
     let matched: Client | undefined;
     try {
-      const snap = await getDocs(
-        query(collection(db, CLIENTS_COL), where('email', '==', gmailCheck.email))
-      );
-      if (!snap.empty) {
-        matched = snap.docs[0].data() as Client;
+      if (payload.clientId) {
+        const directSnap = await getDoc(
+          doc(db, CLIENTS_COL, String(payload.clientId).trim())
+        );
+        if (directSnap.exists()) {
+          const candidate = directSnap.data() as Client;
+          if (
+            normalizeRecoveryEmail(candidate.recoveryEmail || '') ===
+              cleanEmail ||
+            normalizeRecoveryEmail(candidate.email || '') === cleanEmail ||
+            normalizeRecoveryEmail(candidate.authEmail || '') === cleanEmail
+          ) {
+            matched = candidate;
+          }
+        }
+      }
+      if (!matched) {
+        const snap = await getDocs(collection(db, CLIENTS_COL));
+        const allClients = snap.docs.map((d) => d.data() as Client);
+        matched =
+          allClients.find(
+            (c) =>
+              c.authProvider === 'phone_password' &&
+              (normalizeRecoveryEmail(c.recoveryEmail || '') === cleanEmail ||
+                normalizeRecoveryEmail(c.email || '') === cleanEmail ||
+                normalizeRecoveryEmail(c.authEmail || '') === cleanEmail)
+          ) ||
+          allClients.find(
+            (c) =>
+              normalizeRecoveryEmail(c.recoveryEmail || '') === cleanEmail ||
+              normalizeRecoveryEmail(c.email || '') === cleanEmail ||
+              normalizeRecoveryEmail(c.authEmail || '') === cleanEmail
+          );
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
     }
 
     if (!matched) {
-      throw new Error('No customer account found with this Gmail address.');
+      throw new Error('No customer account found with this recovery email.');
     }
 
     const { salt, hash } = await hashCustomerPassword(cleanPassword);
-    const runningPasswordEnc = encryptRunningPassword(cleanPassword, salt);
     const now = new Date().toISOString();
 
     const updated: Client = stripUndefinedDeep({
       ...matched,
+      recoveryEmail: matched.recoveryEmail || cleanEmail,
+      email:
+        matched.email && !isInternalCustomerAuthEmail(matched.email)
+          ? matched.email
+          : cleanEmail,
       passwordSalt: salt,
       passwordHash: hash,
-      runningPasswordEnc,
+      runningPasswordEnc: '',
       passwordUpdatedAt: now,
+      passwordResetAuthPending: true,
       updatedAt: now,
     });
 
     try {
       await setDoc(doc(db, CLIENTS_COL, matched.id), updated);
-      return { ok: true };
+      await updateDoc(doc(db, EMAIL_OTPS_COL, String(payload.otpId).trim()), {
+        used: true,
+        usedAt: now,
+        updatedAt: now,
+      }).catch(() => undefined);
+      const phone10 = normalizeIndianPhoneDigits(
+        matched.phone || matched.mobile || ''
+      );
+      return {
+        ok: true,
+        phone10: isValidIndianPhone(phone10) ? phone10 : '',
+      };
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${matched.id}`);
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `${CLIENTS_COL}/${matched.id}`
+      );
     }
   },
 

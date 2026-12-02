@@ -187,10 +187,15 @@ export const api = {
     phone: string;
     name?: string;
     recoveryEmail?: string;
+    password?: string;
     referredBy?: string;
     mode: 'signup' | 'login';
   }) {
     return firestoreService.syncPhonePasswordCustomerProfile(payload);
+  },
+
+  verifyPhonePasswordFallbackLogin(rawPhone: string, rawPassword: string) {
+    return firestoreService.verifyPhonePasswordFallbackLogin(rawPhone, rawPassword);
   },
 
   lookupCustomerPasswordRecoveryTarget(rawIdentifier: string) {
@@ -646,6 +651,7 @@ export const api = {
   },
 
   resetCustomerPasswordWithOtp(payload: {
+    clientId?: string;
     email: string;
     otpId: string;
     newPassword: string;

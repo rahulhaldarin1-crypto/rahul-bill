@@ -390,6 +390,8 @@ async function startServer(): Promise<void> {
   // 6-DIGIT EMAIL OTP DELIVERY & VERIFICATION (SMTP)
   const ADMIN_OTP_EMAIL = 'rahulhaldar.in@gmail.com';
   const OTP_EXPIRY_MS = 5 * 60 * 1000;
+  const CUSTOMER_RECOVERY_OTP_EXPIRY_MS = 10 * 60 * 1000;
+  const OTP_MAX_VERIFY_ATTEMPTS = 5;
   const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
   const ALLOWED_OTP_PURPOSES = new Set([
     'customer_register',
@@ -398,10 +400,21 @@ async function startServer(): Promise<void> {
     'seller_forgot_password',
     'admin_login',
   ]);
-  const OTP_SIGNING_SECRET: Buffer = process.env.OTP_SECRET
-    ? crypto.createHash('sha256').update(process.env.OTP_SECRET).digest()
+  const otpSecretSource = process.env.OTP_SECRET || process.env.SMTP_PASS || '';
+  const OTP_SIGNING_SECRET: Buffer = otpSecretSource
+    ? crypto.createHash('sha256').update(otpSecretSource).digest()
     : crypto.randomBytes(32);
   const otpCooldownMap = new Map<string, number>();
+  const otpVerifyAttemptsMap = new Map<string, number>();
+
+  const getOtpExpiryMsForPurpose = (purpose: string): number =>
+    purpose === 'customer_forgot_password'
+      ? CUSTOMER_RECOVERY_OTP_EXPIRY_MS
+      : OTP_EXPIRY_MS;
+
+  const isValidGeneralEmail = (email: string): boolean =>
+    /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email) &&
+    !email.endsWith('@customers.glamourgalleria.top');
 
   const escapeHtml = (val: string): string =>
     val
@@ -488,7 +501,14 @@ async function startServer(): Promise<void> {
           ? ADMIN_OTP_EMAIL
           : String(body.email || '').trim().toLowerCase();
 
-      if (!/^[a-z0-9._%+-]+@gmail\.com$/i.test(targetEmail)) {
+      if (purpose === 'customer_forgot_password') {
+        if (!isValidGeneralEmail(targetEmail)) {
+          res.status(400).json({
+            error: 'Please provide a valid recovery email address for OTP verification.',
+          });
+          return;
+        }
+      } else if (!/^[a-z0-9._%+-]+@gmail\.com$/i.test(targetEmail)) {
         res.status(400).json({
           error: 'Please enter a valid @gmail.com email address for OTP verification.',
         });
@@ -521,6 +541,8 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const expiryMs = getOtpExpiryMsForPurpose(purpose);
+      const expiryMinutes = Math.round(expiryMs / 60000);
       const code = crypto.randomInt(100000, 1000000).toString();
       const otpId = `otp-${crypto.randomUUID()}`;
       const salt = crypto.randomBytes(16).toString('hex');
@@ -528,7 +550,7 @@ async function startServer(): Promise<void> {
         .createHash('sha256')
         .update(`${salt}:${targetEmail}:${purpose}:${code}`)
         .digest('hex');
-      const expiresAtMs = nowMs + OTP_EXPIRY_MS;
+      const expiresAtMs = nowMs + expiryMs;
       const resendAvailableAtMs = nowMs + OTP_RESEND_COOLDOWN_MS;
 
       const purposeLabelMap: Record<string, string> = {
@@ -554,7 +576,7 @@ async function startServer(): Promise<void> {
         from: `"Glamour Galleria" <${fromEmail}>`,
         to: targetEmail,
         subject: `Glamour Galleria - Your 6-Digit OTP (${purposeLabel})`,
-        text: `Your Glamour Galleria 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for 5 minutes. Do not share this code with anyone.`,
+        text: `Your Glamour Galleria 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for ${expiryMinutes} minutes. Do not share this code with anyone.`,
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #EFE2F5; border-radius: 16px; background: #FDF9FC; color: #1F122B;">
             <h2 style="margin: 0 0 8px; color: #6D28D9; font-size: 20px;">Glamour Galleria</h2>
@@ -563,7 +585,7 @@ async function startServer(): Promise<void> {
             <div style="margin: 16px 0; padding: 14px 20px; background: #FFFFFF; border: 1px solid #D8B4FE; border-radius: 12px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #7E22CE; font-family: monospace;">
               ${escapeHtml(code)}
             </div>
-            <p style="margin: 0; font-size: 12px; color: #6B5B7B;">This code expires in <strong>5 minutes</strong>. If you did not request this code, you can safely ignore this email.</p>
+            <p style="margin: 0; font-size: 12px; color: #6B5B7B;">This code expires in <strong>${expiryMinutes} minutes</strong>. If you did not request this code, you can safely ignore this email.</p>
           </div>
         `,
       });
@@ -641,11 +663,22 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const expiryMinutes = Math.round(getOtpExpiryMsForPurpose(purpose) / 60000);
     if (Date.now() > challenge.expiresAtMs) {
       res.status(400).json({
         verified: false,
         expired: true,
-        error: 'This OTP has expired (5-minute limit). Please resend a new OTP.',
+        error: `This OTP has expired (${expiryMinutes}-minute limit). Please resend a new OTP.`,
+      });
+      return;
+    }
+
+    const currentAttempts = otpVerifyAttemptsMap.get(otpId) || 0;
+    if (currentAttempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+      res.status(429).json({
+        verified: false,
+        error:
+          'Maximum verification attempts (5) exceeded. Please request a new OTP.',
       });
       return;
     }
@@ -661,6 +694,7 @@ async function startServer(): Promise<void> {
       candidateBuf.length !== expectedBuf.length ||
       !crypto.timingSafeEqual(candidateBuf, expectedBuf)
     ) {
+      otpVerifyAttemptsMap.set(otpId, currentAttempts + 1);
       res.status(400).json({
         verified: false,
         error: 'Incorrect 6-digit OTP code. Please check your email and try again.',
@@ -668,6 +702,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    otpVerifyAttemptsMap.delete(otpId);
     res.json({ verified: true, otpId, email: targetEmail, purpose });
   });
 
