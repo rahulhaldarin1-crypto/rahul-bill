@@ -166,7 +166,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         : undefined;
 
     const authCheck = await verifyAuthorizedAdminToken(authHeader);
-    if (!authCheck.ok) {
+    if ('error' in authCheck) {
       res.status(authCheck.status).json({ error: authCheck.error });
       return;
     }

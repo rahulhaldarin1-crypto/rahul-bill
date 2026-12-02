@@ -206,7 +206,7 @@ export async function uploadMediaToCloudinary(
     maxVideoBytes: options.maxVideoBytes,
   });
 
-  if (!check.valid) {
+  if ('error' in check) {
     throw new Error(check.error);
   }
 

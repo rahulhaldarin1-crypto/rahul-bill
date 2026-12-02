@@ -807,7 +807,7 @@ async function startServer(): Promise<void> {
   app.post('/api/offers/send', async (req: Request, res: Response) => {
     try {
       const authCheck = await verifyAuthorizedAdminToken(req.headers.authorization);
-      if (!authCheck.ok) {
+      if ('error' in authCheck) {
         res.status(authCheck.status).json({ error: authCheck.error });
         return;
       }

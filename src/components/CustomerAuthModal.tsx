@@ -530,7 +530,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     try {
       const target = await api.lookupCustomerPasswordRecoveryTarget(rawInput);
 
-      if (!target.canSendReset) {
+      if ('reason' in target) {
         if (target.reason === 'google_account') {
           setRecoveryInfoMessage(
             `This account${target.maskedEmail ? ` (${target.maskedEmail})` : ''} uses Google Sign-In and does not have a password. Please tap "Continue with Google" to log in.`
