@@ -600,11 +600,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     Map<string, VisualSignature>
   >(() => new Map());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const storefrontMainRef = useRef<HTMLElement | null>(null);
+  const searchBarAnchorRef = useRef<HTMLDivElement | null>(null);
+  const searchBarCardRef = useRef<HTMLDivElement | null>(null);
   const visualSearchInputRef = useRef<HTMLInputElement | null>(null);
   const visualSearchReqIdRef = useRef(0);
   const visualPreviewUrlRef = useRef<string>('');
   const [isSearchBarSticky, setIsSearchBarSticky] = useState<boolean>(false);
+  const [searchBarHeight, setSearchBarHeight] = useState<number>(64);
   const [sortBy, setSortBy] = useState<
     'featured' | 'price_asc' | 'price_desc' | 'discount_desc' | 'rating_desc'
   >('featured');
@@ -2606,24 +2608,55 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       setIsSearchBarSticky(false);
       return;
     }
-    const updateSticky = () => {
-      const mainEl = storefrontMainRef.current;
-      const isDesktop = window.innerWidth >= 640;
-      const headerHeight = isDesktop ? 64 : 56;
-      const topGap = isDesktop ? 18 : 10;
-      const stuck = mainEl
-        ? mainEl.getBoundingClientRect().top <= headerHeight - topGap
-        : window.scrollY > topGap;
-      setIsSearchBarSticky((prev) => (prev === stuck ? prev : stuck));
+
+    const syncHeight = () => {
+      const card = searchBarCardRef.current;
+      if (card) {
+        const nextHeight = Math.ceil(card.getBoundingClientRect().height);
+        if (nextHeight > 0) {
+          setSearchBarHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+        }
+      }
     };
+
+    const updateSticky = () => {
+      const anchor = searchBarAnchorRef.current;
+      if (!anchor) {
+        setIsSearchBarSticky(false);
+        return;
+      }
+      const scrollTop =
+        window.scrollY ??
+        window.pageYOffset ??
+        document.documentElement.scrollTop ??
+        0;
+      const originTop = anchor.getBoundingClientRect().top + scrollTop;
+      const shouldPin = scrollTop > 0 && scrollTop >= originTop;
+      if (shouldPin) {
+        syncHeight();
+      }
+      setIsSearchBarSticky((prev) => (prev === shouldPin ? prev : shouldPin));
+    };
+
+    syncHeight();
     updateSticky();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && searchBarCardRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        syncHeight();
+      });
+      resizeObserver.observe(searchBarCardRef.current);
+    }
+
     window.addEventListener('scroll', updateSticky, { passive: true });
     window.addEventListener('resize', updateSticky, { passive: true });
     return () => {
+      resizeObserver?.disconnect();
       window.removeEventListener('scroll', updateSticky);
       window.removeEventListener('resize', updateSticky);
     };
-  }, [portalView, hasShoppingContent]);
+  }, [portalView, hasShoppingContent, visualSearch]);
 
   const dismissSearchKeyboard = () => {
     searchInputRef.current?.blur();
@@ -4186,7 +4219,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       />
 
       {/* Top Portal Header: Brand Logo + Top-Right Track Order, Download App, Favorites Heart & Profile Avatar */}
-      <header className="no-print sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
+      <header
+        className={`no-print w-full max-w-full bg-white/95 backdrop-blur-md border-b border-[#EFE2F5] ${
+          portalView === 'shop' && hasShoppingContent
+            ? 'relative z-30'
+            : 'sticky top-0 z-30'
+        }`}
+      >
         <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
@@ -4327,10 +4366,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       </header>
 
-      <main
-        ref={storefrontMainRef}
-        className="relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5"
-      >
+      <main className="relative flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5">
         {portalView === 'favorites' ? (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4928,14 +4964,33 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             {hasShoppingContent && (
               <>
                 <div
-                  className={`no-print sticky top-14 sm:top-16 z-30 -mx-3 px-3 sm:-mx-6 sm:px-6 -mt-1.5 pt-1.5 pb-1.5 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
+                  ref={searchBarAnchorRef}
+                  className="no-print w-full"
+                  style={
                     isSearchBarSticky
-                      ? 'bg-[#FDF9FC]/98 backdrop-blur-md border-[#EFE2F5] shadow-[0_8px_20px_-10px_rgba(31,18,43,0.18)]'
-                      : 'bg-transparent border-transparent'
-                  }`}
+                      ? { height: `${searchBarHeight}px` }
+                      : undefined
+                  }
                 >
-                  <div className="w-full max-w-full bg-white/95 backdrop-blur-md border border-[#EFE2F5] rounded-2xl shadow-xs overflow-hidden">
-                    <div className="px-3 py-2 sm:px-4 sm:py-2.5 space-y-2">
+                  <div
+                    className={
+                      isSearchBarSticky
+                        ? 'fixed top-0 left-0 right-0 z-40 bg-gradient-to-b from-white via-[#FDF9FC] to-[#FDF2F8]/95 backdrop-blur-md border-b border-[#EFE2F5] shadow-[0_6px_18px_-6px_rgba(31,18,43,0.16)]'
+                        : 'w-full max-w-full'
+                    }
+                  >
+                    <div
+                      className={
+                        isSearchBarSticky
+                          ? 'w-full max-w-6xl mx-auto px-3 sm:px-6 py-2'
+                          : 'w-full max-w-full'
+                      }
+                    >
+                      <div
+                        ref={searchBarCardRef}
+                        className="w-full max-w-full bg-white/95 backdrop-blur-md border border-[#EFE2F5] rounded-2xl shadow-xs overflow-hidden"
+                      >
+                        <div className="px-3 py-2 sm:px-4 sm:py-2.5 space-y-2">
                       <form
                         action="."
                         onSubmit={handleCustomerSearchSubmit}
@@ -5043,6 +5098,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           </button>
                         </div>
                       )}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -5330,7 +5387,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                       id="shop-categories-section"
                       ref={categoriesSectionRef}
                       aria-label="Shopping Collection"
-                      className="space-y-3 scroll-mt-32 sm:scroll-mt-36"
+                      className="space-y-3 scroll-mt-24 sm:scroll-mt-24"
                     >
                       {/* Horizontal Quick Category Strip + Active Filters Summary */}
                       <div className="w-full max-w-full space-y-2">
