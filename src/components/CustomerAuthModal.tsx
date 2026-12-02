@@ -1,6 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Camera, CheckCircle2, Phone, UserCheck, X } from 'lucide-react';
-import { signInWithGoogleWithFallback } from '../firebase';
+import {
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Mail,
+  Phone,
+  User,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  auth,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithGoogleWithFallback,
+  updateProfile,
+} from '../firebase';
 import { Client } from '../types/business';
 import { api, formatApiError } from '../utils/api';
 import {
@@ -10,6 +30,13 @@ import {
   validateEnglishName,
 } from '../utils/calculations';
 import { uploadMediaToCloudinary } from '../utils/cloudinary';
+import {
+  isInternalCustomerAuthEmail,
+  isValidIndianPhone,
+  mapCustomerAuthError,
+  normalizeIndianPhone,
+  phoneToInternalAuthEmail,
+} from '../utils/customerPhoneAuth';
 import {
   displayCustomerPhone,
   useBangladeshDetection,
@@ -24,19 +51,30 @@ export interface GoogleOnboardingSeed {
   existingMobile?: string;
 }
 
+type AuthPanelView = 'login' | 'signup' | 'forgot';
+
 interface CustomerAuthModalProps {
   open: boolean;
   bangladeshModeEnabled?: boolean;
   noticeBanner?: string;
+  initialMode?: 'login' | 'signup';
   initialOnboardingUser?: GoogleOnboardingSeed | null;
   onClose: () => void;
   onSuccess: (client: Client) => void;
+}
+
+function extractFirebaseErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    return String((err as { code?: unknown }).code || '').trim();
+  }
+  return '';
 }
 
 export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   open,
   bangladeshModeEnabled = true,
   noticeBanner = '',
+  initialMode = 'login',
   initialOnboardingUser = null,
   onClose,
   onSuccess,
@@ -44,9 +82,28 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const { isBangladesh: geoIsBangladesh } = useBangladeshDetection();
   const isBangladesh = bangladeshModeEnabled && geoIsBangladesh;
   const [step, setStep] = useState<'signin' | 'onboarding'>('signin');
+  const [authView, setAuthView] = useState<AuthPanelView>('login');
   const [error, setError] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
+  const [recoveryInfoMessage, setRecoveryInfoMessage] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
   const [submittingProfile, setSubmittingProfile] = useState(false);
+
+  // Phone + Password Login state
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+
+  // Phone + Password Sign Up state
+  const [signupName, setSignupName] = useState('');
+  const [signupPhone, setSignupPhone] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [showSignupPassword, setShowSignupPassword] = useState(false);
+  const [signupRecoveryEmail, setSignupRecoveryEmail] = useState('');
+
+  // Forgot Password state
+  const [resetIdentifier, setResetIdentifier] = useState('');
 
   // Google user pending onboarding
   const [googleUid, setGoogleUid] = useState('');
@@ -61,6 +118,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
     if (initialOnboardingUser) {
       setGoogleUid(initialOnboardingUser.uid);
       setGoogleEmail(initialOnboardingUser.email);
@@ -85,14 +144,27 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       setStep('onboarding');
     } else {
       setCountryCode(isBangladesh ? '+880' : '+91');
+      setAuthView(initialMode === 'signup' ? 'signup' : 'login');
       setStep('signin');
     }
-  }, [open, initialOnboardingUser, isBangladesh]);
+  }, [open, initialOnboardingUser, initialMode, isBangladesh]);
 
   if (!open) return null;
 
+  const switchAuthView = (nextView: AuthPanelView) => {
+    setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
+    if (nextView === 'forgot' && !resetIdentifier.trim() && loginPhone.trim()) {
+      setResetIdentifier(loginPhone.trim());
+    }
+    setAuthView(nextView);
+  };
+
   const handleGoogleSignIn = async () => {
     setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
     setSigningIn(true);
     try {
       try {
@@ -153,10 +225,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       } catch {
         // ignore storage errors
       }
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
+      const code = extractFirebaseErrorCode(err);
       if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request'
@@ -169,6 +238,257 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       }
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handlePhoneLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
+
+    const cleanPhone10 = normalizeIndianPhone(loginPhone);
+    if (!isValidIndianPhone(cleanPhone10)) {
+      setError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
+    if (!loginPassword) {
+      setError('Please enter your password.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      const lookup = await api.lookupPhonePasswordAuthCandidates(cleanPhone10);
+      const emailsToTry =
+        lookup.candidateEmails.length > 0
+          ? lookup.candidateEmails
+          : [phoneToInternalAuthEmail(cleanPhone10)];
+
+      let signedInUser = null as Awaited<
+        ReturnType<typeof signInWithEmailAndPassword>
+      >['user'] | null;
+      let usedEmail = '';
+      let lastErr: unknown = null;
+
+      for (let idx = 0; idx < emailsToTry.length; idx += 1) {
+        const candidateEmail = emailsToTry[idx];
+        try {
+          const cred = await signInWithEmailAndPassword(
+            auth,
+            candidateEmail,
+            loginPassword
+          );
+          signedInUser = cred.user;
+          usedEmail = candidateEmail;
+          break;
+        } catch (err: unknown) {
+          lastErr = err;
+          const code = extractFirebaseErrorCode(err);
+          const hasMore = idx < emailsToTry.length - 1;
+          if (
+            hasMore &&
+            (code === 'auth/user-not-found' || code === 'auth/invalid-credential')
+          ) {
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (!signedInUser) {
+        const code = extractFirebaseErrorCode(lastErr);
+        if (code) {
+          setError(mapCustomerAuthError(code));
+        } else {
+          setError(
+            formatApiError(lastErr, 'Incorrect mobile number or password.')
+          );
+        }
+        return;
+      }
+
+      const resolvedEmail = String(signedInUser.email || usedEmail).trim().toLowerCase();
+      const client = await api.syncPhonePasswordCustomerProfile({
+        uid: signedInUser.uid,
+        authEmail: resolvedEmail,
+        phone: cleanPhone10,
+        name: signedInUser.displayName || undefined,
+        recoveryEmail: !isInternalCustomerAuthEmail(resolvedEmail)
+          ? resolvedEmail
+          : undefined,
+        mode: 'login',
+      });
+
+      setLoginPassword('');
+      onSuccess(client);
+    } catch (err: unknown) {
+      const code = extractFirebaseErrorCode(err);
+      setError(
+        code
+          ? mapCustomerAuthError(code)
+          : formatApiError(err, 'Incorrect mobile number or password.')
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handlePhoneSignupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
+
+    const nameCheck = validateEnglishName(signupName, 'Full Name');
+    if (!nameCheck.valid) {
+      setError(nameCheck.error || 'Please enter your full name in English.');
+      return;
+    }
+
+    const cleanPhone10 = normalizeIndianPhone(signupPhone);
+    if (!isValidIndianPhone(cleanPhone10)) {
+      setError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
+
+    if (signupPassword.length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
+    }
+
+    const cleanRecoveryEmail = signupRecoveryEmail.trim().toLowerCase();
+    if (
+      cleanRecoveryEmail &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecoveryEmail)
+    ) {
+      setError('Please enter a valid recovery email address or leave it blank.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      const availability = await api.checkPhonePasswordSignupAvailability(
+        cleanPhone10,
+        cleanRecoveryEmail
+      );
+      const targetAuthEmail =
+        cleanRecoveryEmail || availability.internalAliasEmail;
+
+      let cred: Awaited<ReturnType<typeof createUserWithEmailAndPassword>>;
+      try {
+        cred = await createUserWithEmailAndPassword(
+          auth,
+          targetAuthEmail,
+          signupPassword
+        );
+      } catch (authErr: unknown) {
+        const code = extractFirebaseErrorCode(authErr);
+        if (code === 'auth/email-already-in-use' && cleanRecoveryEmail) {
+          setError(
+            'This recovery email is already linked to another account. Please use a different email or leave Recovery Email blank.'
+          );
+          return;
+        }
+        setError(
+          code
+            ? mapCustomerAuthError(code)
+            : formatApiError(authErr, 'Could not create your account. Please try again.')
+        );
+        return;
+      }
+
+      await updateProfile(cred.user, {
+        displayName: nameCheck.cleaned,
+      }).catch(() => undefined);
+
+      let referredBy = '';
+      try {
+        const urlRef = new URLSearchParams(window.location.search).get('ref') || '';
+        const storedRef = localStorage.getItem('gg_referred_by_v1') || '';
+        referredBy = (urlRef || storedRef).trim();
+      } catch {
+        // ignore storage errors
+      }
+
+      const client = await api.syncPhonePasswordCustomerProfile({
+        uid: cred.user.uid,
+        authEmail: targetAuthEmail,
+        phone: cleanPhone10,
+        name: nameCheck.cleaned,
+        recoveryEmail: cleanRecoveryEmail || undefined,
+        referredBy,
+        mode: 'signup',
+      });
+
+      setSignupPassword('');
+      onSuccess(client);
+    } catch (err: unknown) {
+      const code = extractFirebaseErrorCode(err);
+      setError(
+        code
+          ? mapCustomerAuthError(code)
+          : formatApiError(err, 'Could not create your account. Please try again.')
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
+
+    const rawInput = resetIdentifier.trim();
+    if (!rawInput) {
+      setError('Please enter your 10-digit mobile number or recovery email.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      const target = await api.lookupCustomerPasswordRecoveryTarget(rawInput);
+
+      if (!target.canSendReset) {
+        if (target.reason === 'google_account') {
+          setRecoveryInfoMessage(
+            `This account${target.maskedEmail ? ` (${target.maskedEmail})` : ''} uses Google Sign-In and does not have a password. Please tap "Continue with Google" to log in.`
+          );
+          return;
+        }
+        if (target.reason === 'no_recovery_email') {
+          setRecoveryInfoMessage(
+            'No recovery email was linked to this mobile number during sign-up. To recover access, contact Glamour Galleria Support via Help Center or store WhatsApp with your registered 10-digit mobile number, or tap "Continue with Google" if you previously used Google Sign-In.'
+          );
+          return;
+        }
+        setRecoveryInfoMessage(
+          'No password account was found for that mobile number. Double-check the number, create a new account, or use "Continue with Google".'
+        );
+        return;
+      }
+
+      await sendPasswordResetEmail(auth, target.resetEmail);
+      setSuccessMessage(
+        `Password reset email sent to ${target.maskedEmail}. Please check your inbox and spam folder, then log in with your new password.`
+      );
+    } catch (err: unknown) {
+      const code = extractFirebaseErrorCode(err);
+      if (code === 'auth/user-not-found') {
+        setRecoveryInfoMessage(
+          'No password-based login was found for that email address. If you signed up with Google, please use "Continue with Google".'
+        );
+      } else {
+        setError(
+          code
+            ? mapCustomerAuthError(code)
+            : formatApiError(err, 'Could not process password reset request.')
+        );
+      }
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -261,6 +581,57 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     }
   };
 
+  const headerTitle =
+    step === 'onboarding'
+      ? 'Complete Your Profile'
+      : authView === 'signup'
+        ? 'Create Your Account'
+        : authView === 'forgot'
+          ? 'Reset Your Password'
+          : 'Sign In to Glamour Galleria';
+
+  const headerSubtitle =
+    step === 'onboarding'
+      ? isBangladesh
+        ? 'Quick Bangladesh setup — confirm your profile photo and name.'
+        : 'Quick one-time setup — confirm your name, mobile number, and optional photo.'
+      : authView === 'signup'
+        ? 'Sign up in seconds with your mobile number or Google.'
+        : authView === 'forgot'
+          ? 'Recover access with your mobile number or recovery email.'
+          : 'Log in with your mobile number & password or Google.';
+
+  const googleButton = (
+    <button
+      type="button"
+      disabled={signingIn || authBusy}
+      onClick={handleGoogleSignIn}
+      className="w-full inline-flex items-center justify-center gap-3 rounded-xl border border-[#E6D9EE] bg-white hover:bg-[#FDF9FC] hover:border-[#9333EA] py-2.5 px-5 text-sm font-bold text-[#1F122B] shadow-xs transition-all cursor-pointer disabled:opacity-60"
+    >
+      <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          fill="#4285F4"
+          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+        />
+        <path
+          fill="#34A853"
+          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+        />
+        <path
+          fill="#FBBC05"
+          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+        />
+        <path
+          fill="#EA4335"
+          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+        />
+      </svg>
+      <span>
+        {signingIn ? 'Signing in with Google...' : 'Continue with Google'}
+      </span>
+    </button>
+  );
+
   return (
     <div
       className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-5"
@@ -276,15 +647,9 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
               id="customer-auth-title"
               className="font-display-serif text-lg font-bold text-[#1F122B]"
             >
-              {step === 'signin' ? 'Sign In to Glamour Galleria' : 'Complete Your Profile'}
+              {headerTitle}
             </h2>
-            <p className="text-xs text-[#6B5B7B] mt-0.5">
-              {step === 'signin'
-                ? 'Continue seamlessly with your Google account.'
-                : isBangladesh
-                  ? 'Quick Bangladesh setup — confirm your profile photo and name.'
-                  : 'Quick one-time setup — confirm your name, mobile number, and optional photo.'}
-            </p>
+            <p className="text-xs text-[#6B5B7B] mt-0.5">{headerSubtitle}</p>
           </div>
           <button
             type="button"
@@ -309,41 +674,323 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
             </div>
           )}
 
+          {successMessage && (
+            <div className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-xs font-medium text-[#15803D]">
+              {successMessage}
+            </div>
+          )}
+
+          {recoveryInfoMessage && (
+            <div className="rounded-xl border border-[#DDD6FE] bg-[#FAF5FF] px-3.5 py-3 text-xs leading-relaxed text-[#4A3B59] space-y-1">
+              <div className="font-bold text-[#6D28D9]">Account Recovery Guidance</div>
+              <p>{recoveryInfoMessage}</p>
+            </div>
+          )}
+
           {step === 'signin' ? (
-            <div className="space-y-4 py-2">
-              <button
-                type="button"
-                disabled={signingIn}
-                onClick={handleGoogleSignIn}
-                className="w-full inline-flex items-center justify-center gap-3 rounded-xl border border-[#E6D9EE] bg-white hover:bg-[#FDF9FC] hover:border-[#9333EA] py-3 px-5 text-sm font-bold text-[#1F122B] shadow-xs transition-all cursor-pointer disabled:opacity-60"
-              >
-                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                  />
-                </svg>
-                <span>
-                  {signingIn ? 'Signing in with Google...' : 'Sign in with Google'}
+            <div className="space-y-4">
+              {authView !== 'forgot' && (
+                <div className="grid grid-cols-2 rounded-2xl border border-[#EFE2F5] bg-[#FDF9FC] p-1 gap-1">
+                  <button
+                    type="button"
+                    disabled={authBusy || signingIn}
+                    onClick={() => switchAuthView('login')}
+                    className={`rounded-xl py-2 text-xs font-bold transition-all cursor-pointer ${
+                      authView === 'login'
+                        ? 'bg-gradient-to-r from-[#DB2777] to-[#7E22CE] text-white shadow-xs'
+                        : 'text-[#5B4B6B] hover:text-[#1F122B]'
+                    }`}
+                  >
+                    Login
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authBusy || signingIn}
+                    onClick={() => switchAuthView('signup')}
+                    className={`rounded-xl py-2 text-xs font-bold transition-all cursor-pointer ${
+                      authView === 'signup'
+                        ? 'bg-gradient-to-r from-[#DB2777] to-[#7E22CE] text-white shadow-xs'
+                        : 'text-[#5B4B6B] hover:text-[#1F122B]'
+                    }`}
+                  >
+                    Create Account
+                  </button>
+                </div>
+              )}
+
+              {authView === 'login' && (
+                <form onSubmit={handlePhoneLoginSubmit} noValidate className="space-y-3.5">
+                  <div>
+                    <label
+                      htmlFor="customer-login-phone"
+                      className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                    >
+                      Mobile Number <span className="text-[#DB2777]">*</span>
+                    </label>
+                    <div className="flex items-stretch rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                      <span className="inline-flex items-center gap-1.5 px-3 bg-[#F6EFFA] border-r border-[#E6D9EE] text-xs font-mono-num font-bold text-[#6D28D9] select-none shrink-0">
+                        <Phone className="w-3.5 h-3.5 text-[#9333EA]" />
+                        <span>+91</span>
+                      </span>
+                      <input
+                        id="customer-login-phone"
+                        type="tel"
+                        inputMode="numeric"
+                        maxLength={14}
+                        autoComplete="tel-national"
+                        value={loginPhone}
+                        onChange={(e) => setLoginPhone(e.target.value)}
+                        placeholder="9876543210"
+                        className="w-full min-w-0 bg-transparent px-3 py-2.5 text-sm font-mono-num text-[#1F122B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label
+                        htmlFor="customer-login-password"
+                        className="block text-xs font-semibold text-[#4A3B59]"
+                      >
+                        Password <span className="text-[#DB2777]">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => switchAuthView('forgot')}
+                        className="text-[11px] font-bold text-[#7E22CE] hover:text-[#DB2777] hover:underline cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
+                    <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                      <span className="pl-3 text-[#9333EA] shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </span>
+                      <input
+                        id="customer-login-password"
+                        type={showLoginPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="Enter your password"
+                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPassword((prev) => !prev)}
+                        aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                        className="px-3 py-2.5 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer shrink-0"
+                      >
+                        {showLoginPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={authBusy || signingIn}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-2.5 px-4 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>{authBusy ? 'Logging in...' : 'Log In'}</span>
+                  </button>
+                </form>
+              )}
+
+              {authView === 'signup' && (
+                <form onSubmit={handlePhoneSignupSubmit} noValidate className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="customer-signup-name"
+                      className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                    >
+                      Full Name <span className="text-[#DB2777]">*</span>
+                    </label>
+                    <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                      <span className="pl-3 text-[#9333EA] shrink-0">
+                        <User className="w-4 h-4" />
+                      </span>
+                      <input
+                        id="customer-signup-name"
+                        type="text"
+                        autoComplete="name"
+                        value={signupName}
+                        onChange={(e) => setSignupName(e.target.value)}
+                        placeholder="Your full name in English"
+                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="customer-signup-phone"
+                      className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                    >
+                      10-Digit Mobile Number <span className="text-[#DB2777]">*</span>
+                    </label>
+                    <div className="flex items-stretch rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                      <span className="inline-flex items-center gap-1.5 px-3 bg-[#F6EFFA] border-r border-[#E6D9EE] text-xs font-mono-num font-bold text-[#6D28D9] select-none shrink-0">
+                        <Phone className="w-3.5 h-3.5 text-[#9333EA]" />
+                        <span>+91</span>
+                      </span>
+                      <input
+                        id="customer-signup-phone"
+                        type="tel"
+                        inputMode="numeric"
+                        maxLength={14}
+                        autoComplete="tel-national"
+                        value={signupPhone}
+                        onChange={(e) => setSignupPhone(e.target.value)}
+                        placeholder="9876543210"
+                        className="w-full min-w-0 bg-transparent px-3 py-2.5 text-sm font-mono-num text-[#1F122B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="customer-signup-password"
+                      className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                    >
+                      Password <span className="text-[#DB2777]">*</span>{' '}
+                      <span className="text-[11px] font-normal text-[#6B5B7B]">
+                        (min 6 characters)
+                      </span>
+                    </label>
+                    <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                      <span className="pl-3 text-[#9333EA] shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </span>
+                      <input
+                        id="customer-signup-password"
+                        type={showSignupPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={signupPassword}
+                        onChange={(e) => setSignupPassword(e.target.value)}
+                        placeholder="At least 6 characters"
+                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSignupPassword((prev) => !prev)}
+                        aria-label={showSignupPassword ? 'Hide password' : 'Show password'}
+                        className="px-3 py-2.5 text-[#6B5B7B] hover:text-[#1F122B] cursor-pointer shrink-0"
+                      >
+                        {showSignupPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="customer-signup-recovery-email"
+                      className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                    >
+                      Recovery Email{' '}
+                      <span className="text-[11px] font-normal text-[#6B5B7B]">
+                        (Optional — for password reset)
+                      </span>
+                    </label>
+                    <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                      <span className="pl-3 text-[#9333EA] shrink-0">
+                        <Mail className="w-4 h-4" />
+                      </span>
+                      <input
+                        id="customer-signup-recovery-email"
+                        type="email"
+                        autoComplete="email"
+                        value={signupRecoveryEmail}
+                        onChange={(e) => setSignupRecoveryEmail(e.target.value)}
+                        placeholder="you@gmail.com (optional)"
+                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={authBusy || signingIn}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-2.5 px-4 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>{authBusy ? 'Creating Account...' : 'Create Account'}</span>
+                  </button>
+                </form>
+              )}
+
+              {authView === 'forgot' && (
+                <form onSubmit={handleForgotPasswordSubmit} noValidate className="space-y-3.5">
+                  <button
+                    type="button"
+                    onClick={() => switchAuthView('login')}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[#6D28D9] hover:text-[#DB2777] cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to Log In</span>
+                  </button>
+
+                  <div>
+                    <label
+                      htmlFor="customer-reset-identifier"
+                      className="block text-xs font-semibold text-[#4A3B59] mb-1"
+                    >
+                      Registered Mobile Number or Recovery Email{' '}
+                      <span className="text-[#DB2777]">*</span>
+                    </label>
+                    <div className="flex items-center rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] overflow-hidden focus-within:border-[#9333EA] focus-within:bg-white">
+                      <span className="pl-3 text-[#9333EA] shrink-0">
+                        <KeyRound className="w-4 h-4" />
+                      </span>
+                      <input
+                        id="customer-reset-identifier"
+                        type="text"
+                        value={resetIdentifier}
+                        onChange={(e) => setResetIdentifier(e.target.value)}
+                        placeholder="10-digit phone or recovery email"
+                        className="w-full min-w-0 bg-transparent px-2.5 py-2.5 text-sm text-[#1F122B] focus:outline-none"
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#6B5B7B] mt-1.5 leading-relaxed">
+                      If a recovery email is linked to your account, we will send a secure password reset link directly to your inbox.
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={authBusy || signingIn}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-2.5 px-4 text-sm font-bold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
+                  >
+                    <Mail className="w-4 h-4" />
+                    <span>
+                      {authBusy ? 'Sending Reset Link...' : 'Send Reset Email'}
+                    </span>
+                  </button>
+                </form>
+              )}
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-1 border-t border-[#EFE2F5]" />
+                <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-[#8E7C9E]">
+                  or
                 </span>
-              </button>
+                <div className="flex-1 border-t border-[#EFE2F5]" />
+              </div>
+
+              {googleButton}
 
               <p className="text-[11px] text-center text-[#6B5B7B] leading-relaxed">
                 {isBangladesh
-                  ? 'New Bangladesh customers complete a quick setup with only a Profile Photo and Name. Returning customers go straight into their account.'
-                  : 'New customers complete a 10-second profile setup with just Name, Mobile Number, and an optional Profile Photo. Returning customers go straight into their account.'}
+                  ? 'Google Sign-In works seamlessly too — returning customers go straight into their account.'
+                  : 'Use your +91 mobile number & password or Continue with Google for instant checkout & order tracking.'}
               </p>
             </div>
           ) : (
@@ -492,4 +1139,3 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     </div>
   );
 };
-

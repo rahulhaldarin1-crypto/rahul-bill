@@ -118,6 +118,13 @@ import {
   validateGmailAddress,
 } from './calculations';
 import {
+  isInternalCustomerAuthEmail,
+  isValidIndianPhone,
+  maskEmailForDisplay,
+  normalizeIndianPhone as normalizeIndianPhoneDigits,
+  phoneToInternalAuthEmail,
+} from './customerPhoneAuth';
+import {
   detectClientBangladeshFallback,
   fetchGeoRegion,
 } from './region';
@@ -2837,6 +2844,381 @@ export const firestoreService = {
       }
       handleFirestoreError(error, OperationType.WRITE, `${CLIENTS_COL}/${client.id}`);
     }
+  },
+
+  async checkPhonePasswordSignupAvailability(
+    rawPhone: string,
+    recoveryEmail?: string
+  ): Promise<{
+    phone10: string;
+    formattedPhone: string;
+    internalAliasEmail: string;
+  }> {
+    const phone10 = normalizeIndianPhoneDigits(rawPhone);
+    if (!isValidIndianPhone(phone10)) {
+      throw new Error('Please enter a valid 10-digit Indian mobile number.');
+    }
+    const formattedPhone = `+91${phone10}`;
+    const internalAliasEmail = phoneToInternalAuthEmail(phone10);
+    const cleanRecovery = String(recoveryEmail || '').trim().toLowerCase();
+
+    let allClients: Client[] = [];
+    try {
+      const snap = await getDocs(collection(db, CLIENTS_COL));
+      allClients = snap.docs.map((d) => d.data() as Client);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    const matched = allClients.find(
+      (c) =>
+        normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+        phoneNumbersMatch(c.mobile, formattedPhone) ||
+        phoneNumbersMatch(c.whatsapp, formattedPhone)
+    );
+
+    if (
+      matched &&
+      (matched.authProvider === 'phone_password' ||
+        (matched.authUid && isInternalCustomerAuthEmail(matched.authEmail || '')) ||
+        Boolean(matched.passwordHash))
+    ) {
+      throw new Error('This mobile number is already registered. Please log in.');
+    }
+
+    if (cleanRecovery) {
+      const recoveryTaken = allClients.find(
+        (c) =>
+          c.id !== matched?.id &&
+          c.authProvider === 'phone_password' &&
+          (String(c.recoveryEmail || '').trim().toLowerCase() === cleanRecovery ||
+            String(c.authEmail || '').trim().toLowerCase() === cleanRecovery)
+      );
+      if (recoveryTaken) {
+        throw new Error(
+          'This recovery email is already linked to another account. Please use a different email or leave it blank.'
+        );
+      }
+    }
+
+    return { phone10, formattedPhone, internalAliasEmail };
+  },
+
+  async lookupPhonePasswordAuthCandidates(rawPhone: string): Promise<{
+    client: Client | null;
+    phone10: string;
+    candidateEmails: string[];
+  }> {
+    const phone10 = normalizeIndianPhoneDigits(rawPhone);
+    if (!isValidIndianPhone(phone10)) {
+      throw new Error('Please enter a valid 10-digit Indian mobile number.');
+    }
+    const formattedPhone = `+91${phone10}`;
+    const internalAliasEmail = phoneToInternalAuthEmail(phone10);
+
+    let allClients: Client[] = [];
+    try {
+      const snap = await getDocs(collection(db, CLIENTS_COL));
+      allClients = snap.docs.map((d) => d.data() as Client);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    const matched =
+      allClients.find(
+        (c) =>
+          c.authProvider === 'phone_password' &&
+          (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+            phoneNumbersMatch(c.mobile, formattedPhone) ||
+            phoneNumbersMatch(c.whatsapp, formattedPhone))
+      ) ||
+      allClients.find(
+        (c) =>
+          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+          phoneNumbersMatch(c.mobile, formattedPhone) ||
+          phoneNumbersMatch(c.whatsapp, formattedPhone)
+      ) ||
+      null;
+
+    const candidates: string[] = [];
+    const pushEmail = (val?: string) => {
+      const clean = String(val || '').trim().toLowerCase();
+      if (clean && clean.includes('@') && !candidates.includes(clean)) {
+        candidates.push(clean);
+      }
+    };
+
+    if (matched) {
+      pushEmail(matched.authEmail);
+      pushEmail(matched.recoveryEmail);
+      if (matched.authProvider === 'phone_password') {
+        pushEmail(matched.email);
+      }
+    }
+    pushEmail(internalAliasEmail);
+
+    return {
+      client: matched,
+      phone10,
+      candidateEmails: candidates,
+    };
+  },
+
+  async syncPhonePasswordCustomerProfile(payload: {
+    uid: string;
+    authEmail: string;
+    phone: string;
+    name?: string;
+    recoveryEmail?: string;
+    referredBy?: string;
+    mode: 'signup' | 'login';
+  }): Promise<Client> {
+    const cleanUid = String(payload.uid || '').trim();
+    const cleanAuthEmail = String(payload.authEmail || '').trim().toLowerCase();
+    const phone10 = normalizeIndianPhoneDigits(payload.phone);
+    if (!cleanUid) {
+      throw new Error('Authentication session is missing. Please try again.');
+    }
+    if (!isValidIndianPhone(phone10)) {
+      throw new Error('Please enter a valid 10-digit Indian mobile number.');
+    }
+
+    const formattedPhone = `+91${phone10}`;
+    const cleanRecoveryEmail = String(payload.recoveryEmail || '')
+      .trim()
+      .toLowerCase();
+    const rawName = String(payload.name || '').trim();
+    const nameCheck = rawName ? validateEnglishName(rawName, 'Full Name') : null;
+    if (payload.mode === 'signup' && (!nameCheck || !nameCheck.valid)) {
+      throw new Error(nameCheck?.error || 'Please enter your full name in English.');
+    }
+
+    let allClients: Client[] = [];
+    try {
+      const snap = await getDocs(collection(db, CLIENTS_COL));
+      allClients = snap.docs.map((d) => d.data() as Client);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    const matched =
+      allClients.find((c) => c.authUid === cleanUid) ||
+      allClients.find(
+        (c) =>
+          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+          phoneNumbersMatch(c.mobile, formattedPhone) ||
+          phoneNumbersMatch(c.whatsapp, formattedPhone)
+      );
+
+    if (
+      payload.mode === 'login' &&
+      matched &&
+      matched.authUid === cleanUid &&
+      matched.authProvider === 'phone_password' &&
+      matched.phone === formattedPhone &&
+      matched.mobile === formattedPhone &&
+      matched.authEmail === cleanAuthEmail &&
+      matched.profileCompleted === true
+    ) {
+      return matched;
+    }
+
+    const now = new Date().toISOString();
+    const id = matched ? matched.id : `cli-${crypto.randomUUID()}`;
+    const resolvedReferralCode =
+      matched?.referralCode && matched.referralCode.trim()
+        ? matched.referralCode.trim()
+        : getCustomerReferralCode({ id, mobile: formattedPhone });
+
+    const cleanReferredBy = String(payload.referredBy || '').trim().toUpperCase();
+    let finalReferredBy = matched?.referredBy || '';
+    if (!finalReferredBy && cleanReferredBy && cleanReferredBy !== resolvedReferralCode) {
+      const referrerExists = allClients.some(
+        (c) =>
+          c.id !== id &&
+          getCustomerReferralCode({
+            id: c.id,
+            mobile: c.mobile,
+            referralCode: c.referralCode,
+          }) === cleanReferredBy
+      );
+      if (referrerExists) {
+        finalReferredBy = cleanReferredBy;
+      }
+    }
+
+    const existingRealEmail =
+      matched?.email && !isInternalCustomerAuthEmail(matched.email)
+        ? matched.email.trim().toLowerCase()
+        : '';
+    const inferredRecoveryEmail =
+      cleanRecoveryEmail ||
+      (matched?.recoveryEmail && !isInternalCustomerAuthEmail(matched.recoveryEmail)
+        ? matched.recoveryEmail.trim().toLowerCase()
+        : '') ||
+      (!isInternalCustomerAuthEmail(cleanAuthEmail) ? cleanAuthEmail : '') ||
+      existingRealEmail;
+
+    const existingCleanWhatsapp =
+      matched?.whatsapp && matched.whatsapp.toLowerCase() !== 'not provided'
+        ? formatPhoneWithPlus91(matched.whatsapp)
+        : '';
+
+    const finalName =
+      (nameCheck && nameCheck.valid ? nameCheck.cleaned : '') ||
+      String(matched?.name || '').trim() ||
+      'Customer';
+
+    const client: Client = stripUndefinedDeep({
+      ...(matched || {}),
+      id,
+      name: finalName,
+      phone: formattedPhone,
+      mobile: formattedPhone,
+      whatsapp: existingCleanWhatsapp || formattedPhone,
+      email: inferredRecoveryEmail || existingRealEmail || '',
+      recoveryEmail: inferredRecoveryEmail || '',
+      authEmail: cleanAuthEmail || matched?.authEmail || phoneToInternalAuthEmail(phone10),
+      authProvider: 'phone_password',
+      authUid: cleanUid,
+      profileCompleted: true,
+      address: matched?.address || '',
+      city: matched?.city || '',
+      state: matched?.state || '',
+      pinCode: matched?.pinCode || '',
+      profilePhotoDataUrl: matched?.profilePhotoDataUrl || '',
+      cart: Array.isArray(matched?.cart) ? matched.cart : [],
+      favoriteProductIds: Array.isArray(matched?.favoriteProductIds)
+        ? matched.favoriteProductIds
+        : [],
+      referralCode: resolvedReferralCode,
+      referredBy: finalReferredBy,
+      categoryInterests: matched?.categoryInterests || {},
+      totalCategoryOrders: matched?.totalCategoryOrders || 0,
+      createdAt: matched ? matched.createdAt : now,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(doc(db, CLIENTS_COL, client.id), client);
+      syncRecordsToGoogleSheetsBackground({ client });
+      return client;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${CLIENTS_COL}/${client.id}`);
+    }
+  },
+
+  async lookupCustomerPasswordRecoveryTarget(rawIdentifier: string): Promise<
+    | { canSendReset: true; resetEmail: string; maskedEmail: string }
+    | {
+        canSendReset: false;
+        reason: 'not_found' | 'no_recovery_email' | 'google_account';
+        maskedEmail?: string;
+      }
+  > {
+    const trimmed = String(rawIdentifier || '').trim();
+    if (!trimmed) {
+      throw new Error('Please enter your 10-digit mobile number or recovery email.');
+    }
+
+    let allClients: Client[] = [];
+    try {
+      const snap = await getDocs(collection(db, CLIENTS_COL));
+      allClients = snap.docs.map((d) => d.data() as Client);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    if (trimmed.includes('@')) {
+      const cleanEmail = trimmed.toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('Please enter a valid email address.');
+      }
+      if (isInternalCustomerAuthEmail(cleanEmail)) {
+        return { canSendReset: false, reason: 'no_recovery_email' };
+      }
+      const matched = allClients.find(
+        (c) =>
+          String(c.recoveryEmail || '').trim().toLowerCase() === cleanEmail ||
+          String(c.authEmail || '').trim().toLowerCase() === cleanEmail ||
+          String(c.email || '').trim().toLowerCase() === cleanEmail
+      );
+      if (matched && matched.authUid && matched.authProvider !== 'phone_password') {
+        return {
+          canSendReset: false,
+          reason: 'google_account',
+          maskedEmail: maskEmailForDisplay(cleanEmail),
+        };
+      }
+      const targetEmail =
+        matched?.authEmail && !isInternalCustomerAuthEmail(matched.authEmail)
+          ? matched.authEmail.trim().toLowerCase()
+          : cleanEmail;
+      return {
+        canSendReset: true,
+        resetEmail: targetEmail,
+        maskedEmail: maskEmailForDisplay(targetEmail),
+      };
+    }
+
+    const phone10 = normalizeIndianPhoneDigits(trimmed);
+    if (!isValidIndianPhone(phone10)) {
+      throw new Error('Please enter a valid 10-digit Indian mobile number or recovery email.');
+    }
+    const formattedPhone = `+91${phone10}`;
+    const matched =
+      allClients.find(
+        (c) =>
+          c.authProvider === 'phone_password' &&
+          (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+            phoneNumbersMatch(c.mobile, formattedPhone) ||
+            phoneNumbersMatch(c.whatsapp, formattedPhone))
+      ) ||
+      allClients.find(
+        (c) =>
+          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+          phoneNumbersMatch(c.mobile, formattedPhone) ||
+          phoneNumbersMatch(c.whatsapp, formattedPhone)
+      );
+
+    if (!matched) {
+      return { canSendReset: false, reason: 'not_found' };
+    }
+
+    const candidateRecovery = [
+      matched.recoveryEmail,
+      matched.authEmail,
+      matched.email,
+    ]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .find((v) => v && v.includes('@') && !isInternalCustomerAuthEmail(v));
+
+    if (
+      matched.authUid &&
+      matched.authProvider !== 'phone_password' &&
+      !isInternalCustomerAuthEmail(matched.authEmail || '')
+    ) {
+      return {
+        canSendReset: false,
+        reason: 'google_account',
+        maskedEmail: candidateRecovery ? maskEmailForDisplay(candidateRecovery) : undefined,
+      };
+    }
+
+    if (!candidateRecovery) {
+      return { canSendReset: false, reason: 'no_recovery_email' };
+    }
+
+    const resetEmail =
+      matched.authEmail && !isInternalCustomerAuthEmail(matched.authEmail)
+        ? matched.authEmail.trim().toLowerCase()
+        : candidateRecovery;
+
+    return {
+      canSendReset: true,
+      resetEmail,
+      maskedEmail: maskEmailForDisplay(candidateRecovery),
+    };
   },
 
   async updateCustomerFavorites(

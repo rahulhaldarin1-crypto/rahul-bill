@@ -488,6 +488,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
   // Customer Auth Modal & pending action after login
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
   const [authNotice, setAuthNotice] = useState('');
   const [pendingAction, setPendingAction] = useState<PendingAuthAction>(null);
   const [pendingOnboardingUser, setPendingOnboardingUser] =
@@ -2161,11 +2162,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const openAuthForAction = (
     action: PendingAuthAction,
     notice: string,
-    _mode?: 'login' | 'register'
+    mode?: 'login' | 'register'
   ) => {
     setPendingOnboardingUser(null);
     setPendingAction(action);
     setAuthNotice(notice);
+    setAuthModalMode(mode === 'register' ? 'signup' : 'login');
     setAuthModalOpen(true);
   };
 
@@ -8769,11 +8771,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       </nav>
 
-      {/* Customer Google Sign-In & Quick Onboarding Modal */}
+      {/* Customer Google & Phone/Password Sign-In Modal */}
       <CustomerAuthModal
         open={authModalOpen}
         bangladeshModeEnabled={bdFeatureEnabled}
         noticeBanner={authNotice}
+        initialMode={authModalMode}
         initialOnboardingUser={pendingOnboardingUser}
         onClose={() =>
           popCustomerOverlayOrReset(

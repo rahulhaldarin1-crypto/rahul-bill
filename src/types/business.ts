@@ -320,6 +320,10 @@ export interface Client {
   id: string;
   name: string;
   email?: string;
+  phone?: string;
+  recoveryEmail?: string;
+  authEmail?: string;
+  authProvider?: 'google' | 'phone_password' | string;
   authUid?: string;
   profileCompleted?: boolean;
   mobile: string;

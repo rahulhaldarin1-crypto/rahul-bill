@@ -2,12 +2,16 @@ import { initializeApp } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 import {
   GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -51,7 +55,16 @@ export async function signInWithGoogleWithFallback(): Promise<{
   }
 }
 
-export { getRedirectResult, onAuthStateChanged, signInWithRedirect, signOut };
+export {
+  createUserWithEmailAndPassword,
+  getRedirectResult,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithRedirect,
+  signOut,
+  updateProfile,
+};
 export type { User as FirebaseAuthUser };
 
 export const analytics = isSupported().then((yes) => (yes ? getAnalytics(app) : null));

@@ -173,6 +173,30 @@ export const api = {
     return firestoreService.completeGoogleCustomerOnboarding(payload);
   },
 
+  checkPhonePasswordSignupAvailability(rawPhone: string, recoveryEmail?: string) {
+    return firestoreService.checkPhonePasswordSignupAvailability(rawPhone, recoveryEmail);
+  },
+
+  lookupPhonePasswordAuthCandidates(rawPhone: string) {
+    return firestoreService.lookupPhonePasswordAuthCandidates(rawPhone);
+  },
+
+  syncPhonePasswordCustomerProfile(payload: {
+    uid: string;
+    authEmail: string;
+    phone: string;
+    name?: string;
+    recoveryEmail?: string;
+    referredBy?: string;
+    mode: 'signup' | 'login';
+  }) {
+    return firestoreService.syncPhonePasswordCustomerProfile(payload);
+  },
+
+  lookupCustomerPasswordRecoveryTarget(rawIdentifier: string) {
+    return firestoreService.lookupCustomerPasswordRecoveryTarget(rawIdentifier);
+  },
+
   updateCustomerDeliveryAddress(
     clientId: string,
     payload: {
