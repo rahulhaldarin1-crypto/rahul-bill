@@ -169,10 +169,15 @@ async function triggerOrderConfirmationEmail(
 ): Promise<void> {
   if (!orderId || typeof fetch !== 'function') return;
   try {
-    await fetch(resolveApiUrl('/api/orders/confirm-email'), {
+    await fetch(resolveApiUrl('/api/orders?action=confirm-email'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId, event }),
+      body: JSON.stringify({
+        action: 'confirm-email',
+        orderId,
+        eventType: event,
+        event,
+      }),
     });
   } catch {
     // Non-blocking confirmation email dispatch
@@ -6510,10 +6515,10 @@ export const firestoreService = {
       // ignore non-blocking cooldown read fallback; server also checks cooldown
     }
 
-    const response = await fetch(resolveApiUrl('/api/otp/send'), {
+    const response = await fetch(resolveApiUrl('/api/otp?action=send'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: targetEmail, purpose }),
+      body: JSON.stringify({ action: 'send', email: targetEmail, purpose }),
     });
     const payload = (await response.json().catch(() => ({}))) as {
       otpId?: string;
@@ -6637,10 +6642,11 @@ export const firestoreService = {
       );
     }
 
-    const response = await fetch(resolveApiUrl('/api/otp/verify'), {
+    const response = await fetch(resolveApiUrl('/api/otp?action=verify'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'verify',
         otpId: cleanOtpId,
         email: targetEmail,
         purpose: params.purpose,

@@ -764,6 +764,7 @@ export const api = {
     const normalizedTo = normalizedRecipients.map((r) => r.email);
 
     const requestBody = JSON.stringify({
+      action: 'send',
       category: normalizedCategory,
       to: normalizedTo,
       recipients: normalizedRecipients,
@@ -774,7 +775,7 @@ export const api = {
 
     const executeRequest = async (forceTokenRefresh: boolean) => {
       const idToken = await currentUser.getIdToken(forceTokenRefresh);
-      const res = await fetch(resolveApiUrl('/api/offers/send'), {
+      const res = await fetch(resolveApiUrl('/api/offers?action=send'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -487,7 +487,7 @@ async function startServer(): Promise<void> {
     }
   };
 
-  app.post('/api/otp/send', async (req: Request, res: Response) => {
+  const handleOtpSend = async (req: Request, res: Response) => {
     try {
       const body = (req.body || {}) as { email?: unknown; purpose?: unknown };
       const purpose = String(body.purpose || '').trim();
@@ -616,9 +616,9 @@ async function startServer(): Promise<void> {
         error: 'Could not send Email OTP. Please verify your SMTP configuration and try again.',
       });
     }
-  });
+  };
 
-  app.post('/api/otp/verify', (req: Request, res: Response) => {
+  const handleOtpVerify = (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       otpId?: unknown;
       email?: unknown;
@@ -704,6 +704,28 @@ async function startServer(): Promise<void> {
 
     otpVerifyAttemptsMap.delete(otpId);
     res.json({ verified: true, otpId, email: targetEmail, purpose });
+  };
+
+  app.post('/api/otp/send', handleOtpSend);
+  app.post('/api/otp/verify', handleOtpVerify);
+  app.post('/api/otp', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const qAction = Array.isArray(req.query?.action)
+      ? req.query.action[0]
+      : req.query?.action;
+    const explicitAction = String(qAction || body.action || '').trim().toLowerCase();
+    const action =
+      explicitAction ||
+      ('code' in body || 'challengeToken' in body || 'otpId' in body ? 'verify' : 'send');
+    if (action === 'send') {
+      await handleOtpSend(req, res);
+      return;
+    }
+    if (action === 'verify') {
+      handleOtpVerify(req, res);
+      return;
+    }
+    res.status(400).json({ error: 'Unsupported OTP action. Use action=send or action=verify.' });
   });
 
   const FIREBASE_PROJECT_ID = 'rahul-bill';
@@ -804,7 +826,7 @@ async function startServer(): Promise<void> {
     }
   };
 
-  app.post('/api/offers/send', async (req: Request, res: Response) => {
+  const handleOffersSend = async (req: Request, res: Response) => {
     try {
       const authCheck = await verifyAuthorizedAdminToken(req.headers.authorization);
       if ('error' in authCheck) {
@@ -1007,13 +1029,32 @@ async function startServer(): Promise<void> {
         error: `Could not send Smart Offers Mail. Please verify your SMTP configuration and try again.${detail}`,
       });
     }
+  };
+
+  app.post('/api/offers/send', handleOffersSend);
+  app.post('/api/offers', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const qAction = Array.isArray(req.query?.action)
+      ? req.query.action[0]
+      : req.query?.action;
+    const action = String(qAction || body.action || 'send').trim().toLowerCase();
+    if (action !== 'send') {
+      res.status(400).json({ error: 'Unsupported offers action. Use action=send.' });
+      return;
+    }
+    await handleOffersSend(req, res);
   });
 
-  app.post('/api/orders/confirm-email', async (req: Request, res: Response) => {
+  const handleOrderConfirmEmail = async (req: Request, res: Response) => {
     try {
-      const body = (req.body || {}) as { orderId?: unknown; eventType?: unknown };
+      const body = (req.body || {}) as {
+        orderId?: unknown;
+        eventType?: unknown;
+        event?: unknown;
+      };
       const orderId = String(body.orderId || '').trim();
-      const eventType = body.eventType === 'confirmed' ? 'confirmed' : 'placed';
+      const rawEventType = body.eventType ?? body.event;
+      const eventType = rawEventType === 'confirmed' ? 'confirmed' : 'placed';
 
       if (!/^[a-zA-Z0-9_-]{4,128}$/.test(orderId)) {
         res.status(400).json({ error: 'Valid orderId is required.' });
@@ -1183,6 +1224,20 @@ async function startServer(): Promise<void> {
       console.error('Order confirmation email error:', err);
       res.json({ ok: false, skipped: true });
     }
+  };
+
+  app.post('/api/orders/confirm-email', handleOrderConfirmEmail);
+  app.post('/api/orders', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const qAction = Array.isArray(req.query?.action)
+      ? req.query.action[0]
+      : req.query?.action;
+    const action = String(qAction || body.action || 'confirm-email').trim().toLowerCase();
+    if (action !== 'confirm-email' && action !== 'confirm_email') {
+      res.status(400).json({ error: 'Unsupported orders action. Use action=confirm-email.' });
+      return;
+    }
+    await handleOrderConfirmEmail(req, res);
   });
 
   // OPEN ADMIN PANEL WORKSPACE ROUTES (No Login Gate)

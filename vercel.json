@@ -96,6 +96,22 @@
       "dest": "/api/product-page"
     },
     {
+      "src": "^/api/offers/send/?$",
+      "dest": "/api/offers?action=send"
+    },
+    {
+      "src": "^/api/orders/confirm-email/?$",
+      "dest": "/api/orders?action=confirm-email"
+    },
+    {
+      "src": "^/api/otp/send/?$",
+      "dest": "/api/otp?action=send"
+    },
+    {
+      "src": "^/api/otp/verify/?$",
+      "dest": "/api/otp?action=verify"
+    },
+    {
       "handle": "filesystem"
     },
     {
