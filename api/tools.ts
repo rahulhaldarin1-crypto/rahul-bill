@@ -24,6 +24,49 @@ const BLOCKED_EXACT_HOSTS = new Set([
 const SENSITIVE_KEY_PATTERN =
   /(password|passcode|secret|salt|privatekey|runningpassword)/i;
 
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
+  'https://admin.glamourgalleria.top',
+  'https://glamourgalleria.top',
+  'https://ggadminpanel-jade.vercel.app',
+  'https://glamour-galleria.vercel.app',
+]);
+
+function applyCorsHeaders(req: ApiReqLike, res: ApiResLike): void {
+  const originHeader = req.headers.origin;
+  const origin =
+    typeof originHeader === 'string'
+      ? originHeader.trim()
+      : Array.isArray(originHeader)
+      ? String(originHeader[0] || '').trim()
+      : '';
+  if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+}
+
+function parseJsonBody(rawBody: unknown): Record<string, unknown> {
+  if (typeof rawBody === 'string') {
+    try {
+      const parsed = JSON.parse(rawBody);
+      return parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  if (rawBody && typeof rawBody === 'object') {
+    return rawBody as Record<string, unknown>;
+  }
+  return {};
+}
+
 function ipv4ToInt(ip: string): number | null {
   const parts = ip.split('.');
   if (parts.length !== 4) return null;
@@ -149,33 +192,37 @@ function sanitizeWebhookPayload<T>(value: T): T {
   return value;
 }
 
-const ALLOWED_CORS_ORIGINS = new Set([
-  'https://localhost',
-  'http://localhost',
-  'capacitor://localhost',
-  'https://admin.glamourgalleria.top',
-  'https://glamourgalleria.top',
-  'https://ggadminpanel-jade.vercel.app',
-  'https://glamour-galleria.vercel.app',
-]);
+export function handleGeo(req: ApiReqLike, res: ApiResLike): unknown {
+  applyCorsHeaders(req, res);
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Vary', 'x-vercel-ip-country, cf-ipcountry, Origin');
+
+  if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const rawHeader =
+    req.headers['x-vercel-ip-country'] || req.headers['cf-ipcountry'];
+  const headerStr = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  const countryCode = String(headerStr || '').trim().toUpperCase();
+
+  if (req.method === 'HEAD') {
+    return res.status(200).end();
+  }
+
+  return res.status(200).json({
+    countryCode: countryCode || null,
+    isBangladesh: countryCode === 'BD',
+    source: countryCode ? 'vercel-ip-country' : 'none',
+  });
+}
 
 export async function handleSheetsSync(
   req: ApiReqLike,
   res: ApiResLike
 ): Promise<unknown> {
-  const originHeader = req.headers.origin;
-  const origin =
-    typeof originHeader === 'string'
-      ? originHeader.trim()
-      : Array.isArray(originHeader)
-      ? String(originHeader[0] || '').trim()
-      : '';
-  if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  applyCorsHeaders(req, res);
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
@@ -245,5 +292,43 @@ export async function handleSheetsSync(
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  return handleSheetsSync(req, res);
+  const reqLike: ApiReqLike = {
+    method: req.method,
+    headers: req.headers as Record<string, string | string[] | undefined>,
+    query: req.query as Record<string, string | string[] | undefined>,
+    body: req.body,
+  };
+  applyCorsHeaders(reqLike, res);
+
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS');
+    res.status(204).end();
+    return;
+  }
+
+  const body = parseJsonBody(req.body);
+  const queryAction = Array.isArray(req.query?.action)
+    ? req.query?.action[0]
+    : req.query?.action;
+  const explicitAction = String(queryAction || body.action || '')
+    .trim()
+    .toLowerCase();
+
+  const resolvedAction =
+    explicitAction ||
+    (req.method === 'POST' || 'webhookUrl' in body ? 'sheets-sync' : 'geo');
+
+  if (resolvedAction === 'geo') {
+    handleGeo(reqLike, res);
+    return;
+  }
+
+  if (resolvedAction === 'sheets-sync' || resolvedAction === 'sheets_sync') {
+    await handleSheetsSync({ ...reqLike, body }, res);
+    return;
+  }
+
+  res.status(400).json({
+    error: 'Unsupported tools action. Use action=geo or action=sheets-sync.',
+  });
 }

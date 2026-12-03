@@ -9,6 +9,16 @@ const FIREBASE_PROJECT_ID =
 
 const STOREFRONT_BASE_URL = 'https://glamourgalleria.top';
 
+const ROBOTS_TXT = [
+  'User-agent: *',
+  'Allow: /',
+  'Disallow: /admin',
+  'Disallow: /*mode=admin*',
+  '',
+  'Sitemap: https://glamourgalleria.top/sitemap.xml',
+  '',
+].join('\n');
+
 const WOMEN_CATEGORY_SET = new Set([
   "Women's Clothing",
   'Saree',
@@ -411,6 +421,18 @@ export default async function handler(
 ): Promise<void> {
   if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
     res.status(405).send('Method Not Allowed');
+    return;
+  }
+
+  const rawType = Array.isArray(req.query?.type) ? req.query?.type[0] : req.query?.type;
+  if (String(rawType || '').trim().toLowerCase() === 'robots') {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
+    if (req.method === 'HEAD') {
+      res.status(200).end();
+      return;
+    }
+    res.status(200).send(ROBOTS_TXT);
     return;
   }
 

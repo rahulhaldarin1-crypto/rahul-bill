@@ -621,10 +621,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         setAutoDetectedCategoryHint('');
         void (async () => {
           try {
-            const detectRes = await fetch(resolveApiUrl('/api/detect-category'), {
+            const detectRes = await fetch(resolveApiUrl('/api/ai?action=detect-category'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
+                action: 'detect-category',
                 imageUrl: uploadedUrls[0],
                 filename: filesToProcess[0]?.name || '',
               }),

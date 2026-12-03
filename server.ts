@@ -7,9 +7,8 @@ import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleFetchProduct } from './api/fetch-product.ts';
-import { handleSheetsSync } from './api/sheets-sync.ts';
-import { handleDetectCategory } from './api/detect-category.ts';
-import { handleVisualSearch } from './api/visual-search.ts';
+import { handleGeo, handleSheetsSync } from './api/tools.ts';
+import { handleDetectCategory, handleVisualSearch } from './api/ai.ts';
 
 dotenv.config();
 
@@ -320,19 +319,17 @@ async function startServer(): Promise<void> {
     res.json({ status: 'ok', app: 'Glamour Galleria' });
   });
 
-  // Geo country detection route (mirrors /api/geo Vercel serverless function)
+  // Geo country detection route (mirrors /api/tools?action=geo Vercel serverless function)
   app.get('/api/geo', (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store, max-age=0');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Vary', 'x-vercel-ip-country');
-    const rawHeader = req.headers['x-vercel-ip-country'];
-    const headerStr = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-    const countryCode = String(headerStr || '').trim().toUpperCase();
-    res.json({
-      countryCode: countryCode || null,
-      isBangladesh: countryCode === 'BD',
-      source: countryCode ? 'vercel-ip-country' : 'none',
-    });
+    handleGeo(
+      {
+        method: req.method,
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        query: req.query as Record<string, string | string[] | undefined>,
+        body: req.body,
+      },
+      res
+    );
   });
 
   // Product URL metadata & image proxy route (mirrors /api/fetch-product Vercel function)
@@ -348,7 +345,7 @@ async function startServer(): Promise<void> {
     );
   });
 
-  // Google Sheets Webhook background sync proxy (mirrors /api/sheets-sync Vercel function)
+  // Google Sheets Webhook background sync proxy (mirrors /api/tools?action=sheets-sync Vercel function)
   app.all('/api/sheets-sync', (req: Request, res: Response) => {
     void handleSheetsSync(
       {
@@ -361,7 +358,37 @@ async function startServer(): Promise<void> {
     );
   });
 
-  // Product image category detection route (mirrors /api/detect-category Vercel function)
+  // Unified tools route (/api/tools?action=geo|sheets-sync)
+  app.all('/api/tools', (req: Request, res: Response) => {
+    const bodyObj =
+      req.body && typeof req.body === 'object'
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const qAction = Array.isArray(req.query?.action)
+      ? req.query.action[0]
+      : req.query?.action;
+    const explicit = String(qAction || bodyObj.action || '').trim().toLowerCase();
+    const action =
+      explicit ||
+      (req.method === 'POST' || 'webhookUrl' in bodyObj ? 'sheets-sync' : 'geo');
+    const reqLike = {
+      method: req.method,
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      query: req.query as Record<string, string | string[] | undefined>,
+      body: req.body,
+    };
+    if (action === 'geo') {
+      handleGeo(reqLike, res);
+      return;
+    }
+    if (action === 'sheets-sync' || action === 'sheets_sync') {
+      void handleSheetsSync(reqLike, res);
+      return;
+    }
+    res.status(400).json({ error: 'Unsupported tools action.' });
+  });
+
+  // Product image category detection route (mirrors /api/ai?action=detect-category Vercel function)
   app.post('/api/detect-category', (req: Request, res: Response) => {
     void handleDetectCategory(
       {
@@ -374,7 +401,7 @@ async function startServer(): Promise<void> {
     );
   });
 
-  // Customer storefront visual image search route (mirrors /api/visual-search Vercel function)
+  // Customer storefront visual image search route (mirrors /api/ai?action=visual-search Vercel function)
   app.post('/api/visual-search', (req: Request, res: Response) => {
     void handleVisualSearch(
       {
@@ -385,6 +412,40 @@ async function startServer(): Promise<void> {
       },
       res
     );
+  });
+
+  // Unified AI route (/api/ai?action=detect-category|visual-search)
+  app.post('/api/ai', (req: Request, res: Response) => {
+    const bodyObj =
+      req.body && typeof req.body === 'object'
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const qAction = Array.isArray(req.query?.action)
+      ? req.query.action[0]
+      : req.query?.action;
+    const explicit = String(qAction || bodyObj.action || '').trim().toLowerCase();
+    const action =
+      explicit ||
+      ('imageUrl' in bodyObj && !('imageBase64' in bodyObj)
+        ? 'detect-category'
+        : 'imageBase64' in bodyObj
+        ? 'visual-search'
+        : '');
+    const reqLike = {
+      method: req.method,
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      query: req.query as Record<string, string | string[] | undefined>,
+      body: req.body,
+    };
+    if (action === 'detect-category' || action === 'detect_category') {
+      void handleDetectCategory(reqLike, res);
+      return;
+    }
+    if (action === 'visual-search' || action === 'visual_search') {
+      void handleVisualSearch(reqLike, res);
+      return;
+    }
+    res.status(400).json({ error: 'Unsupported AI action.' });
   });
 
   // 6-DIGIT EMAIL OTP DELIVERY & VERIFICATION (SMTP)

@@ -18,12 +18,13 @@ export function postToGoogleSheetsWebhook(
 ): void {
   if (!isValidSheetsWebhookUrl(webhookUrl)) return;
   try {
-    void fetch(resolveApiUrl('/api/sheets-sync'), {
+    void fetch(resolveApiUrl('/api/tools?action=sheets-sync'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
+        action: 'sheets-sync',
         webhookUrl: webhookUrl.trim(),
         payload,
       }),

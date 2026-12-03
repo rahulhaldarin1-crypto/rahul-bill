@@ -77,6 +77,49 @@ Choose the SINGLE best matching category from the exact allowed list below based
 - "Personal Care & Hygiene": Sanitary Pad, Menstrual Cup, Panty Liner, Intimate Wash, Razor, Hair Removal Cream.
 `.trim();
 
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
+  'https://admin.glamourgalleria.top',
+  'https://glamourgalleria.top',
+  'https://ggadminpanel-jade.vercel.app',
+  'https://glamour-galleria.vercel.app',
+]);
+
+function applyCorsHeaders(req: ApiReqLike, res: ApiResLike): void {
+  const originHeader = req.headers.origin;
+  const origin =
+    typeof originHeader === 'string'
+      ? originHeader.trim()
+      : Array.isArray(originHeader)
+      ? String(originHeader[0] || '').trim()
+      : '';
+  if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+}
+
+function parseJsonBody(rawBody: unknown): Record<string, unknown> {
+  if (typeof rawBody === 'string') {
+    try {
+      const parsed = JSON.parse(rawBody);
+      return parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  if (rawBody && typeof rawBody === 'object') {
+    return rawBody as Record<string, unknown>;
+  }
+  return {};
+}
+
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -226,7 +269,7 @@ function normalizeDetectedSubCategory(
   rawSubCategory?: string | null
 ): string {
   const cleaned = String(rawSubCategory || '').trim().toLowerCase();
-  if (!cleaned) return '';
+  if (!cleaned || !category) return '';
   const options = SUBCATEGORY_MAP[category] || [];
   for (const sub of options) {
     if (sub.toLowerCase() === cleaned) return sub;
@@ -261,7 +304,13 @@ export async function handleDetectCategory(
   req: ApiReqLike,
   res: ApiResLike
 ): Promise<void> {
+  applyCorsHeaders(req, res);
   res.setHeader('Cache-Control', 'no-store, max-age=0');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
 
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed. Use POST.' });
@@ -277,7 +326,7 @@ export async function handleDetectCategory(
   }
 
   try {
-    const body = (req.body || {}) as {
+    const body = parseJsonBody(req.body) as {
       imageUrl?: unknown;
       imageBase64?: unknown;
       mimeType?: unknown;
@@ -424,14 +473,264 @@ export async function handleDetectCategory(
   }
 }
 
+export async function handleVisualSearch(
+  req: ApiReqLike,
+  res: ApiResLike
+): Promise<void> {
+  applyCorsHeaders(req, res);
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed. Use POST.' });
+    return;
+  }
+
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'Visual search AI is not configured (missing GEMINI_API_KEY).',
+    });
+    return;
+  }
+
+  try {
+    const body = parseJsonBody(req.body) as {
+      imageBase64?: unknown;
+      mimeType?: unknown;
+      filename?: unknown;
+    };
+
+    const rawBase64 = String(body.imageBase64 || '').trim();
+    const rawMimeType = String(body.mimeType || 'image/jpeg').trim().toLowerCase();
+    const filename = String(body.filename || '').trim().slice(0, 140);
+
+    if (!rawBase64) {
+      res.status(400).json({ error: 'Uploaded imageBase64 is required.' });
+      return;
+    }
+
+    const stripped = rawBase64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    if (!stripped || stripped.length > 6_000_000) {
+      res.status(400).json({ error: 'Image payload is invalid or too large.' });
+      return;
+    }
+
+    const imageMimeType = rawMimeType.startsWith('image/') ? rawMimeType : 'image/jpeg';
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const subCatGuide = Object.entries(SUBCATEGORY_MAP)
+      .map(([cat, subs]) => `${cat}: ${subs.join(', ')}`)
+      .join('\n');
+
+    const promptText = [
+      'Analyze this customer-uploaded shopping photo to help match similar fashion, beauty, jewellery, footwear, or bag products in an online women-focused boutique (even when products are ~50-60% visually similar rather than identical).',
+      filename ? `Filename hint: ${filename}` : '',
+      `Main Categories: ${ALLOWED_PRODUCT_CATEGORIES.join(' | ')}`,
+      `Sub-Categories per Main Category:\n${subCatGuide}`,
+      'Return matching category, best matching subCategory from the list above (if clear), primary and close shade colors (lowercase English, e.g. ["pink", "rose", "magenta"]), visual pattern (e.g. "solid", "floral", "embroidered", "printed", "striped", "zari", "sequin", "plain"), overall style (e.g. "ethnic", "western", "bridal", "casual", "party", "traditional"), brightness ("light", "medium", or "dark"), 6-12 descriptive search keywords (fabric, cut/shape, sleeve/fit, pattern, item type, occasion), whether it appears to be gold/gold-plated jewellery or gold-toned ethnic wear (isGold boolean), and a concise 3-6 word summary.',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    let responseText = '';
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const result = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: imageMimeType,
+                  data: stripped,
+                },
+              },
+              { text: promptText },
+            ],
+          },
+          config: {
+            systemInstruction:
+              'You are a visual product search assistant for an Indian fashion & beauty storefront. Return strict valid JSON matching the schema.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                category: {
+                  type: Type.STRING,
+                  description: 'Best matching main category from the allowed list.',
+                },
+                subCategory: {
+                  type: Type.STRING,
+                  description: 'Best matching English sub-category from the list.',
+                },
+                colors: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Primary and closely related colors visible in the product (lowercase).',
+                },
+                pattern: {
+                  type: Type.STRING,
+                  description: 'Visual surface pattern such as solid, floral, embroidered, printed, zari, striped, sequin.',
+                },
+                style: {
+                  type: Type.STRING,
+                  description: 'Fashion style such as ethnic, western, bridal, casual, party, traditional.',
+                },
+                brightness: {
+                  type: Type.STRING,
+                  description: 'Overall brightness tone: light, medium, or dark.',
+                },
+                keywords: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Descriptive fashion/beauty/material/shape/style keywords.',
+                },
+                isGold: {
+                  type: Type.BOOLEAN,
+                  description: 'True if this is gold jewellery or gold-toned item.',
+                },
+                summary: {
+                  type: Type.STRING,
+                  description: 'Short 3-6 word summary of what is in the photo.',
+                },
+              },
+            },
+          },
+        });
+        responseText = String(result.text || '').trim();
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0 && isRetryableGeminiError(err)) {
+          await sleep(300);
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (lastError) {
+      const msg =
+        lastError instanceof Error ? lastError.message : 'Visual search failed.';
+      res.status(502).json({ error: msg });
+      return;
+    }
+
+    const parsed = JSON.parse(responseText || '{}') as {
+      category?: string;
+      subCategory?: string;
+      colors?: unknown;
+      pattern?: unknown;
+      style?: unknown;
+      brightness?: unknown;
+      keywords?: unknown;
+      isGold?: unknown;
+      summary?: string;
+    };
+
+    const category = normalizeDetectedCategory(parsed.category) || '';
+    const subCategory = category
+      ? normalizeDetectedSubCategory(category, parsed.subCategory)
+      : '';
+    const colors = Array.isArray(parsed.colors)
+      ? parsed.colors
+          .map((c) => String(c || '').trim().toLowerCase())
+          .filter(Boolean)
+          .slice(0, 6)
+      : [];
+    const pattern = String(parsed.pattern || '').trim().toLowerCase().slice(0, 40);
+    const style = String(parsed.style || '').trim().toLowerCase().slice(0, 40);
+    const brightness = String(parsed.brightness || '').trim().toLowerCase().slice(0, 20);
+    const keywords = Array.isArray(parsed.keywords)
+      ? parsed.keywords
+          .map((k) => String(k || '').trim().toLowerCase())
+          .filter(Boolean)
+          .slice(0, 14)
+      : [];
+    const isGold = Boolean(parsed.isGold);
+    const summary = String(parsed.summary || '').trim().slice(0, 80);
+
+    res.status(200).json({
+      category,
+      subCategory,
+      colors,
+      pattern,
+      style,
+      brightness,
+      keywords,
+      isGold,
+      summary,
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to analyze uploaded image.';
+    res.status(500).json({ error: message });
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  await handleDetectCategory(
-    {
-      method: req.method,
-      headers: req.headers as Record<string, string | string[] | undefined>,
-      query: req.query as Record<string, string | string[] | undefined>,
-      body: req.body,
-    },
-    res
-  );
+  const reqLike: ApiReqLike = {
+    method: req.method,
+    headers: req.headers as Record<string, string | string[] | undefined>,
+    query: req.query as Record<string, string | string[] | undefined>,
+    body: req.body,
+  };
+  applyCorsHeaders(reqLike, res);
+
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Allow', 'POST, OPTIONS');
+    res.status(204).end();
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST, OPTIONS');
+    res.status(405).json({ error: 'Method not allowed. Use POST.' });
+    return;
+  }
+
+  const parsedBody = parseJsonBody(req.body);
+  const queryAction = Array.isArray(req.query?.action)
+    ? req.query?.action[0]
+    : req.query?.action;
+  const rawAction = String(queryAction || parsedBody.action || '')
+    .trim()
+    .toLowerCase();
+
+  const resolvedAction =
+    rawAction ||
+    ('imageUrl' in parsedBody && !('imageBase64' in parsedBody)
+      ? 'detect-category'
+      : 'imageBase64' in parsedBody
+      ? 'visual-search'
+      : '');
+
+  if (resolvedAction === 'detect-category' || resolvedAction === 'detect_category') {
+    await handleDetectCategory({ ...reqLike, body: parsedBody }, res);
+    return;
+  }
+
+  if (resolvedAction === 'visual-search' || resolvedAction === 'visual_search') {
+    await handleVisualSearch({ ...reqLike, body: parsedBody }, res);
+    return;
+  }
+
+  res.status(400).json({
+    error: 'Unsupported AI action. Use action=detect-category or action=visual-search.',
+  });
 }

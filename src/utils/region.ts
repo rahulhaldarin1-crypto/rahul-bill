@@ -57,7 +57,7 @@ export async function fetchGeoRegion(): Promise<GeoRegionResult> {
     cachedGeoPromise = (async () => {
       const clientFallback = detectClientBangladeshFallback();
       try {
-        const res = await fetch(resolveApiUrl('/api/geo'), {
+        const res = await fetch(resolveApiUrl('/api/tools?action=geo'), {
           method: 'GET',
           cache: 'no-store',
           headers: { Accept: 'application/json' },

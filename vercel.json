@@ -51,7 +51,7 @@
     },
     {
       "src": "^/robots\\.txt$",
-      "dest": "/api/robots",
+      "dest": "/api/sitemap?type=robots",
       "headers": {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "public, max-age=3600, s-maxage=3600"
@@ -110,6 +110,22 @@
     {
       "src": "^/api/otp/verify/?$",
       "dest": "/api/otp?action=verify"
+    },
+    {
+      "src": "^/api/detect-category/?$",
+      "dest": "/api/ai?action=detect-category"
+    },
+    {
+      "src": "^/api/visual-search/?$",
+      "dest": "/api/ai?action=visual-search"
+    },
+    {
+      "src": "^/api/geo/?$",
+      "dest": "/api/tools?action=geo"
+    },
+    {
+      "src": "^/api/sheets-sync/?$",
+      "dest": "/api/tools?action=sheets-sync"
     },
     {
       "handle": "filesystem"
