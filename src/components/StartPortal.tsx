@@ -2610,14 +2610,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     const updateSticky = () => {
       const stickyEl = searchBarStickyRef.current;
       const isDesktop = window.innerWidth >= 640;
-      const headerHeight = isDesktop ? 64 : 56;
+      const headerHeight = isDesktop ? 65 : 57;
       const scrollTop =
         window.scrollY ??
         window.pageYOffset ??
         document.documentElement.scrollTop ??
         0;
       const stuck = stickyEl
-        ? scrollTop > 4 && stickyEl.getBoundingClientRect().top <= headerHeight + 1
+        ? scrollTop > 2 && stickyEl.getBoundingClientRect().top <= headerHeight + 2
         : scrollTop > 10;
       setIsSearchBarSticky((prev) => (prev === stuck ? prev : stuck));
     };
@@ -4932,7 +4932,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               <>
                 <div
                   ref={searchBarStickyRef}
-                  className={`no-print sticky top-14 sm:top-16 z-30 -mx-3 px-3 sm:-mx-6 sm:px-6 -mt-1.5 pt-1.5 pb-1.5 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
+                  className={`no-print sticky top-[57px] sm:top-[65px] z-30 -mx-3 px-3 sm:-mx-6 sm:px-6 -mt-1.5 pt-1.5 pb-1.5 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
                     isSearchBarSticky
                       ? 'bg-[#FDF9FC]/98 backdrop-blur-md border-[#EFE2F5] shadow-[0_8px_20px_-10px_rgba(31,18,43,0.18)]'
                       : 'bg-transparent border-transparent'
