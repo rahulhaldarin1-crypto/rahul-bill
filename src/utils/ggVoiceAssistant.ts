@@ -117,7 +117,13 @@ export function supportsBrowserSpeechSynthesis(): boolean {
   );
 }
 
+export const WEBSITE_WELCOME_BENGALI =
+  'নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম! বলুন কীভাবে সাহায্য করতে পারি?';
+
+let speechSequenceId = 0;
+
 export function cancelSpeechSynthesis(): void {
+  speechSequenceId += 1;
   if (!supportsBrowserSpeechSynthesis()) return;
   try {
     window.speechSynthesis.cancel();
@@ -141,35 +147,57 @@ export function speakAssistantReply(
     return;
   }
 
-  try {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.lang = lang;
-    utterance.rate = 1;
-    utterance.pitch = 1;
+  const currentSeq = ++speechSequenceId;
 
-    const voices = window.speechSynthesis.getVoices();
-    if (Array.isArray(voices) && voices.length > 0) {
-      const targetPrefix = lang.split('-')[0].toLowerCase();
-      const exactVoice = voices.find(
-        (v) => v.lang.toLowerCase() === lang.toLowerCase()
-      );
-      const prefixVoice =
-        exactVoice ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix));
-      const englishFallback =
-        prefixVoice ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('en'));
-      if (englishFallback) {
-        utterance.voice = englishFallback;
+  const dispatchSpeak = () => {
+    if (currentSeq !== speechSequenceId) return;
+    try {
+      const synth = window.speechSynthesis;
+      synth.resume?.();
+
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.lang = lang;
+      utterance.rate = 1;
+      utterance.pitch = 1;
+
+      const voices = synth.getVoices();
+      if (Array.isArray(voices) && voices.length > 0) {
+        const targetPrefix = lang.split('-')[0].toLowerCase();
+        const exactVoice = voices.find(
+          (v) => v.lang.toLowerCase() === lang.toLowerCase()
+        );
+        const prefixVoice =
+          exactVoice ||
+          voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix));
+        if (prefixVoice) {
+          utterance.voice = prefixVoice;
+        }
       }
+
+      utterance.onstart = () => {
+        if (currentSeq === speechSequenceId) options?.onStart?.();
+      };
+      utterance.onend = () => {
+        if (currentSeq === speechSequenceId) options?.onEnd?.();
+      };
+      utterance.onerror = () => {
+        if (currentSeq === speechSequenceId) options?.onError?.();
+      };
+
+      synth.speak(utterance);
+    } catch {
+      options?.onError?.();
     }
+  };
 
-    utterance.onstart = () => options?.onStart?.();
-    utterance.onend = () => options?.onEnd?.();
-    utterance.onerror = () => options?.onError?.();
-
-    window.speechSynthesis.speak(utterance);
+  try {
+    const synth = window.speechSynthesis;
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+      setTimeout(dispatchSpeak, 30);
+    } else {
+      dispatchSpeak();
+    }
   } catch {
     options?.onError?.();
   }
@@ -177,12 +205,12 @@ export function speakAssistantReply(
 
 export function getWelcomeMessage(lang: GgVoiceLanguage): string {
   if (lang === 'hi-IN') {
-    return 'नमस्ते! मैं GG AI हूँ, आपका पर्सनल शॉपिंग असिस्टेंट। आप साड़ी, कुर्ती, ज्वेलरी, जूते या किसी बजट के प्रोडक्ट्स बोलकर या लिखकर पूछ सकते हैं!';
+    return 'नमस्ते, glamourgalleria.top में आपका स्वागत है! बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?';
   }
   if (lang === 'bn-IN') {
-    return 'হাই! আমি GG AI, আপনার শপিং অ্যাসিস্ট্যান্ট। শাড়ি, কুর্তি, গয়না, জুতো বা নির্দিষ্ট বাজেটের প্রোডাক্ট খুঁজে পেতে আমাকে বলুন বা লিখুন!';
+    return WEBSITE_WELCOME_BENGALI;
   }
-  return "Hi! I'm GG AI, your personal shopping assistant at Glamour Galleria. Ask me by voice or text for sarees, kurtis, jewellery, shoes, budget picks, or today's offers!";
+  return 'Hello, welcome to glamourgalleria.top! How can I help you today? Ask by voice or text about products, categories, GG PASS, delivery, or our 8-day exchange policy.';
 }
 
 // Hindi & Bengali (native script + Romanized) to English catalog keyword mapping
@@ -276,6 +304,9 @@ function resolveEffectiveLanguage(
 ): GgVoiceLanguage {
   if (/[\u0980-\u09FF]/.test(rawText)) return 'bn-IN';
   if (/[\u0900-\u097F]/.test(rawText)) return 'hi-IN';
+  if (/\b(nomoshkar|kemon acho|kemon achen|ki ki|ache|koto|daam|dekhao)\b/i.test(rawText)) {
+    return 'bn-IN';
+  }
   return selectedLang;
 }
 
@@ -414,14 +445,14 @@ function detectConversationalIntent(
   const hasLeadingGreeting = greetingPattern.test(trimmed);
   const remainderAfterGreeting = trimmed.replace(greetingPattern, '').trim();
 
-  // Pure greeting (just "hi", "hello", "হাই", "namaste", etc.)
+  // Pure greeting (just "hi", "hello", "হাই", "নমস্কার", "namaste", etc.)
   if (hasLeadingGreeting && remainderAfterGreeting.length === 0) {
     const reply =
       lang === 'hi-IN'
-        ? 'नमस्ते! Glamour Galleria में आपका स्वागत है 😊 आज मैं आपकी क्या मदद कर सकती हूँ? आप मुझसे साड़ी, कुर्ती, ज्वेलरी, जूते, या अपने बजट के हिसाब से कोई भी प्रोडक्ट पूछ सकते हैं!'
+        ? 'नमस्ते, glamourgalleria.top में आपका स्वागत है! बताइए, आज मैं आपकी क्या मदद कर सकती हूँ? आप साड़ी, कुर्ती, ज्वेलरी, जूते, या हमारे स्टोर्स और ऑफ़र्स के बारे में पूछ सकते हैं!'
         : lang === 'bn-IN'
-        ? 'হাই! Glamour Galleria-তে আপনাকে স্বাগতম 😊 বলুন আজ কী ধরনের প্রোডাক্ট খুঁজছেন — শাড়ি, কুর্তি, গয়না, জুতো নাকি আজকের অফার?'
-        : "Hi there! Welcome to Glamour Galleria 😊 How can I help you shop today? Tell me what you're looking for — sarees, kurtis, jewellery, shoes, or a budget — and I'll pick great options for you!";
+        ? `${WEBSITE_WELCOME_BENGALI} শাড়ি, কুর্তি, গয়না, জুতো, আজকের অফার অথবা আমাদের ওয়েবসাইটের নিয়মাবলী সম্পর্কে জানতে পারেন!`
+        : 'Hello, welcome to glamourgalleria.top! How can I help you today? Ask me for sarees, kurtis, jewellery, shoes, today’s offers, GG PASS, or our 8-day exchange policy!';
     return { matched: true, remainderAfterGreeting: '', reply };
   }
 
@@ -435,45 +466,45 @@ function detectConversationalIntent(
     if (/thank|thanks|thx|ধন্যবাদ|থ্যাংকস|धन्यवाद|शुक्रिया/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'आपका बहुत-बहुत स्वागत है! अगर कोई और साड़ी, ड्रेस, या ऑफ़र देखना हो तो बेझिझक बोलें।'
+          ? 'आपका बहुत-बहुत स्वागत है! glamourgalleria.top पर कोई और साड़ी, ड्रेस, या ऑफ़र देखना हो तो बेझिझक बोलें।'
           : lang === 'bn-IN'
-          ? 'আপনাকেও অসংখ্য ধন্যবাদ! আর কোনো প্রোডাক্ট বা অফার দেখতে চাইলে আমাকে নির্দ্বিধায় বলুন।'
-          : "You're very welcome! Let me know anytime if you'd like to explore more styles, colors, or deals.";
+          ? 'আপনাকেও অসংখ্য ধন্যবাদ! glamourgalleria.top-এ আর কোনো প্রোডাক্ট বা অফার দেখতে চাইলে নির্দ্বিধায় বলুন।'
+          : "You're very welcome! Let me know anytime if you'd like to explore more styles, colors, or deals on glamourgalleria.top.";
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     if (/how are you|how r u|kemon ach|কেমন আছ|कैसे ह/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'मैं बिल्कुल बढ़िया हूँ, धन्यवाद! बताइए आज आप किस स्टाइल या प्रोडक्ट की तलाश कर रहे हैं?'
+          ? 'मैं बिल्कुल बढ़िया हूँ, धन्यवाद! बताइए आज आप glamourgalleria.top पर किस स्टाइल या प्रोडक्ट की तलाश कर रहे हैं?'
           : lang === 'bn-IN'
-          ? 'আমি খুব ভালো আছি, ধন্যবাদ! বলুন আজ আপনার জন্য কোন ধরনের শাড়ি, কুর্তি বা ফ্যাশন আইটেম খুঁজে দেব?'
-          : "I'm doing great, thank you for asking! What would you love to shop for today — ethnic wear, footwear, beauty, or something under a specific budget?";
+          ? 'আমি খুব ভালো আছি, ধন্যবাদ! বলুন আজ আপনার জন্য glamourgalleria.top থেকে কোন ধরনের শাড়ি, কুর্তি বা ফ্যাশন আইটেম খুঁজে দেব?'
+          : "I'm doing great, thank you for asking! What would you love to shop for on glamourgalleria.top today — ethnic wear, footwear, beauty, or a budget pick?";
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     if (/who are you|what can you do|^help[\s?!.]*$|^help me/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'मैं GG AI हूँ — आपकी शॉपिंग असिस्टेंट। आप मुझे रंग, श्रेणी, साइज़ या बजट बोलकर बता सकते हैं (जैसे "₹600 के अंदर कुर्ती"), और अगर कोई चीज़ स्टॉक में न हो तो मैं सबसे अच्छे विकल्प भी सुझाती हूँ।'
+          ? 'मैं GG AI हूँ — glamourgalleria.top की आपकी शॉपिंग असिस्टेंट। आप रंग, श्रेणी, साइज़ या बजट पूछ सकते हैं, और GG PASS, कैश ऑन डिलीवरी व 8-दिन के एक्सचेंज की जानकारी भी ले सकते हैं।'
           : lang === 'bn-IN'
-          ? 'আমি GG AI — আপনার শপিং অ্যাসিস্ট্যান্ট। আপনি যেকোনো রঙ, ক্যাটাগরি, সাইজ বা বাজেট বলে খুঁজতে পারেন (যেমন "৫০০ টাকার মধ্যে কুর্তি"), আর কোনো প্রোডাক্ট স্টকে না থাকলে আমি সেরা বিকল্পগুলোও সাজেস্ট করি।'
-          : "I'm GG AI, your storefront assistant! Ask me for any style, color, category, size, or budget (like 'Red silk saree under ₹1500'), check offers, or ask about delivery and 8-day exchange assurance.";
+          ? 'আমি GG AI — glamourgalleria.top-এর আপনার শপিং অ্যাসিস্ট্যান্ট। আপনি যেকোনো রঙ, ক্যাটাগরি, সাইজ বা বাজেট বলে প্রোডাক্ট খুঁজতে পারেন এবং GG PASS, ক্যাশ অন ডেলিভারি ও ৮ দিনের এক্সচেঞ্জ নীতি সম্পর্কে জানতে পারেন।'
+          : "I'm GG AI, your shopping assistant for glamourgalleria.top! Ask me for any product by color, size, or budget, explore our categories, or ask about Cash on Delivery, GG PASS, order tracking, and 8-day photo exchange.";
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     if (/bye|goodbye|good bye|বাই|बाय/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'अलविदा! Glamour Galleria पर शॉपिंग करने के लिए धन्यवाद, फिर मिलेंगे!'
+          ? 'अलविदा! glamourgalleria.top पर शॉपिंग करने के लिए धन्यवाद, फिर मिलेंगे!'
           : lang === 'bn-IN'
-          ? 'আবার দেখা হবে! Glamour Galleria-তে শপিং করার জন্য ধন্যবাদ।'
-          : 'Goodbye! Happy shopping at Glamour Galleria — come back anytime!';
+          ? 'আবার দেখা হবে! glamourgalleria.top-এ শপিং করার জন্য ধন্যবাদ।'
+          : 'Goodbye! Happy shopping at glamourgalleria.top — come back anytime!';
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     const reply =
       lang === 'hi-IN'
-        ? 'जी बिल्कुल! बताइए आपको किस तरह का प्रोडक्ट दिखाऊँ?'
+        ? 'जी बिल्कुल! बताइए आपको किस तरह का प्रोडक्ट या जानकारी चाहिए?'
         : lang === 'bn-IN'
-        ? 'জি অবশ্যই! বলুন আপনার কোন প্রোডাক্ট বা ক্যাটাগরি দেখতে চান?'
-        : 'Got it! Tell me what product, color, or category you want to see next.';
+        ? 'জি অবশ্যই! বলুন আপনার কোন প্রোডাক্ট বা তথ্য দেখতে চান?'
+        : 'Got it! Tell me what product, category, or store info you would like next.';
     return { matched: true, remainderAfterGreeting: '', reply };
   }
 
@@ -495,8 +526,8 @@ function buildFaqResponse(
       lang === 'hi-IN'
         ? 'सभी फ़िल्टर हटा दिए गए हैं। अब आप पूरा कैटलॉग देख सकते हैं।'
         : lang === 'bn-IN'
-        ? 'সব ফিল্টার রিসেট করা হয়েছে। এখন আপনি সব প্রোডাক্ট দেখতে পারবেন।'
-        : 'Cleared all filters so you can browse our entire active collection.';
+        ? 'সব ফিল্টার রিসেট করা হয়েছে। এখন আপনি glamourgalleria.top-এর সব প্রোডাক্ট দেখতে পারবেন।'
+        : 'Cleared all filters so you can browse the entire active collection on glamourgalleria.top.';
     return { action: 'reset', spokenReply: reply, displayReply: reply };
   }
 
@@ -506,64 +537,127 @@ function buildFaqResponse(
   ) {
     const reply =
       lang === 'hi-IN'
-        ? 'यहाँ आज के खास डिस्काउंट और ऑफ़र प्रोडक्ट्स दिखाए जा रहे हैं।'
+        ? 'यहाँ glamourgalleria.top के आज के खास डिस्काउंट और ऑफ़र प्रोडक्ट्स दिखाए जा रहे हैं।'
         : lang === 'bn-IN'
-        ? 'এখন আজকের সেরা ডিসকাউন্ট ও অফার প্রোডাক্টগুলো দেখানো হচ্ছে।'
-        : 'Here are our top active discount deals for you!';
+        ? 'এখন glamourgalleria.top-এর আজকের সেরা ডিসকাউন্ট ও অফার প্রোডাক্টগুলো দেখানো হচ্ছে।'
+        : 'Here are the top active discount deals on glamourgalleria.top right now!';
     return { action: 'offers', spokenReply: reply, displayReply: reply };
   }
 
   if (
-    /\b(my cart|open cart|view cart|shopping bag|checkout)\b/i.test(lower) ||
+    /\b(my cart|open cart|view cart|shopping bag|open bag)\b/i.test(lower) ||
     /(কার্ট দেখাও|কার্ট খোলো|कार्ट दिखाओ)/i.test(lower)
   ) {
     const reply =
       lang === 'hi-IN'
-        ? 'आपका शॉपिंग कार्ट खोल रहे हैं।'
+        ? 'आपका शॉपिंग कार्ट खोल रहे हैं ताकि आप अपने आइटम और टोटल देख सकें।'
         : lang === 'bn-IN'
-        ? 'আপনার শপিং কার্ট খোলা হচ্ছে।'
-        : 'Opening your shopping cart so you can review your items.';
+        ? 'আপনার শপিং কার্ট খোলা হচ্ছে যাতে আপনি আপনার পছন্দের প্রোডাক্ট ও মোট দাম দেখতে পারেন।'
+        : 'Opening your shopping cart on glamourgalleria.top so you can review your items.';
     return { action: 'cart', spokenReply: reply, displayReply: reply };
   }
 
+  // Track orders & My Orders
   if (
-    /\b(track order|my order|my orders|order status)\b/i.test(lower) ||
-    /(অর্ডার স্ট্যাটাস|আমার অর্ডার|मेरा ऑर्डर|ऑर्डर ट्रैक)/i.test(lower)
+    /\b(track order|track my order|open my orders|my order|my orders|order status|order tracking|where is my order)\b/i.test(
+      lower
+    ) ||
+    /(অর্ডার স্ট্যাটাস|আমার অর্ডার|অর্ডার ট্র্যাক|অর্ডার কোথায়|मेरा ऑर्डर|ऑर्डर ट्रैक|ऑर्डर कहाँ)/i.test(
+      lower
+    )
   ) {
     const reply =
       lang === 'hi-IN'
-        ? 'आपके ऑर्डर्स सेक्शन को खोल रहे हैं।'
+        ? 'आप अपने साइन्ड-इन अकाउंट के My Orders सेक्शन से लाइव डिलीवरी स्टेटस ट्रैक कर सकते हैं, ऑर्डर डिटेल्स देख सकते हैं और डिलीवरी के बाद 8-दिन के एक्सचेंज की रिक्वेस्ट भी कर सकते हैं।'
         : lang === 'bn-IN'
-        ? 'আপনার অর্ডার তালিকা খোলা হচ্ছে।'
-        : 'Opening your orders history so you can track delivery status.';
+        ? 'আপনি আপনার সাইন-ইন করা অ্যাকাউন্টের My Orders সেকশন থেকে সরাসরি লাইভ অর্ডার স্ট্যাটাস ট্র্যাক করতে পারবেন এবং ডেলিভারির পর ৮ দিনের এক্সচেঞ্জ অনুরোধও করতে পারবেন।'
+        : 'You can track live delivery status anytime from My Orders inside your signed-in glamourgalleria.top customer account, where you can also manage 8-day exchange requests after delivery.';
     return { action: 'orders', spokenReply: reply, displayReply: reply };
   }
 
+  // 8-Day Exchange Policy with Photo Upload Support
   if (
-    /\b(delivery charge|shipping|cod|cash on delivery|free delivery|subscription)\b/i.test(
+    /\b(return|exchange|refund|policy|damaged|wrong item|photo upload)\b/i.test(lower) ||
+    /(রিটার্ন|এক্সচেঞ্জ|ফেরত|পলিসি|নিয়ম|ছবি আপলোড|रिटर्न|एक्सचेंज|पॉलिसी|फोटो अपलोड)/i.test(
       lower
-    ) ||
-    /(ডেলিভারি|ক্যাশ অন ডেলিভারি|डिलीवरी|कैश ऑन डिलीवरी)/i.test(lower)
+    )
   ) {
     const reply =
       lang === 'hi-IN'
-        ? 'हम कैश ऑन डिलीवरी और ऑनलाइन UPI पेमेंट दोनों सपोर्ट करते हैं। ₹99 के 28-दिन के पास के साथ सभी ऑनलाइन ऑर्डर पर फ्री डिलीवरी मिलती है!'
+        ? 'glamourgalleria.top पर डिलीवरी के बाद 8-दिन की आसान एक्सचेंज पॉलिसी मिलती है। आप अपने अकाउंट के My Orders से फोटो अपलोड और व्हाट्सऐप नंबर के साथ सीधे एक्सचेंज रिक्वेस्ट सबमिट कर सकते हैं!'
         : lang === 'bn-IN'
-        ? 'আমরা ক্যাশ অন ডেলিভারি ও অনলাইন UPI পেমেন্ট সাপোর্ট করি। ₹99-এর 28 দিনের পাসে সব অনলাইন অর্ডারে ফ্রি ডেলিভারি পাওয়া যায়!'
-        : 'We support both Cash on Delivery and online UPI payments! You can also unlock free delivery on all online orders with our ₹99 28-day Delivery Pass.';
+        ? 'glamourgalleria.top-এ ডেলিভারির পর ৮ দিনের সহজ এক্সচেঞ্জ পলিসি রয়েছে। আপনি My Orders-এ গিয়ে প্রোডাক্টের ছবি আপলোড ও হোয়াটসঅ্যাপ নম্বর দিয়ে সরাসরি এক্সচেঞ্জের অনুরোধ করতে পারবেন।'
+        : 'glamourgalleria.top offers an 8-day easy exchange policy after delivery! Simply open My Orders in your customer account, upload photos of the product, add your WhatsApp number, and submit your exchange request.';
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
+  // GG PASS Membership & Free Delivery Benefits
   if (
-    /\b(return|exchange|refund|policy)\b/i.test(lower) ||
-    /(রিটার্ন|এক্সচেঞ্জ|रिटर्न|एक्सचेंज)/i.test(lower)
+    /\b(gg pass|delivery pass|membership|subscription|free delivery|shipping fee|delivery charge)\b/i.test(
+      lower
+    ) ||
+    /(ডেলিভারি পাস|মেম্বারশিপ|ফ্রি ডেলিভারি|ডেলিভারি চার্জ|জিজি পাস|डिलीवरी पास|मेंबरशिप|फ्री डिलीवरी|डिलीवरी चार्ज)/i.test(
+      lower
+    )
   ) {
     const reply =
       lang === 'hi-IN'
-        ? 'हम 8-दिन के आसान एक्सचेंज की सुविधा देते हैं। डिलीवरी के बाद आप My Orders से सीधे एक्सचेंज रिक्वेस्ट कर सकते हैं!'
+        ? 'हमारे GG PASS की कीमत केवल ₹99 है और यह 28 दिनों के लिए वैलिड रहता है। एक बार एक्टिव होने पर यह एलिजिबल ऑर्डर्स पर ₹0 डिलीवरी चार्ज (फ्री डिलीवरी) का लाभ देता है! आप अपने कस्टमर अकाउंट से GG PASS एक्टिवेट कर सकते हैं।'
         : lang === 'bn-IN'
-        ? 'আমাদের 8 দিনের সহজ এক্সচেঞ্জ সুবিধা রয়েছে। ডেলিভারির পরে আপনি My Orders থেকে সরাসরি এক্সচেঞ্জ অনুরোধ করতে পারবেন!'
-        : 'Every eligible order comes with our 8-day easy exchange assurance! Just open My Orders after delivery if you ever need a size or product exchange.';
+        ? 'আমাদের GG PASS মেম্বারশিপ মাত্র ₹99 এবং এর মেয়াদ ২৮ দিন। অ্যাক্টিভেট করলে যোগ্য অর্ডারগুলোতে ফ্রি ডেলিভারি (₹0 ডেলিভারি চার্জ) সুবিধা পাবেন। সাইন-ইন করা অ্যাকাউন্ট থেকেই এটি চালু করা যায়।'
+        : 'Our GG PASS membership is ₹99 for 28 days and unlocks Free Delivery on eligible orders! Once activated and verified from your signed-in customer account, you enjoy ₹0 delivery charges for the full 28-day pass period.';
+    return { action: 'faq', spokenReply: reply, displayReply: reply };
+  }
+
+  // Payment Methods (COD / Online Checkout)
+  if (
+    /\b(cod|cash on delivery|payment|pay|upi|checkout|online payment)\b/i.test(lower) ||
+    /(ক্যাশ অন ডেলিভারি|পেমেন্ট|অনলাইন পেমেন্ট|চেকআউট|টাকা দেবো|कैश ऑन डिलीवरी|पेमेंट|ऑनलाइन पेमेंट|यूपीआई)/i.test(
+      lower
+    )
+  ) {
+    const reply =
+      lang === 'hi-IN'
+        ? 'glamourgalleria.top पर आप कैश ऑन डिलीवरी (COD) और ऑनलाइन UPI पेमेंट दोनों तरीकों से सुरक्षित चेकआउट कर सकते हैं। GG PASS के साथ एलिजिबल ऑर्डर्स पर फ्री डिलीवरी भी मिलती है।'
+        : lang === 'bn-IN'
+        ? 'glamourgalleria.top-এ আপনি ক্যাশ অন ডেলিভারি (COD) এবং অনলাইন UPI চেকআউট—উভয় মাধ্যমেই সহজে অর্ডার করতে পারবেন। সাথে যোগ্য অর্ডারে GG PASS ফ্রি ডেলিভারি সুবিধাও রয়েছে।'
+        : 'glamourgalleria.top supports both Cash on Delivery (COD) and convenient online UPI checkout! Simply add items to your cart and choose your preferred payment method at checkout.';
+    return { action: 'faq', spokenReply: reply, displayReply: reply };
+  }
+
+  // Support & Contact Guidance
+  if (
+    /\b(support|customer care|customer service|contact|helpline|complaint|report|issue|problem|whatsapp)\b/i.test(
+      lower
+    ) ||
+    /(সাপোর্ট|কাস্টমার কেয়ার|যোগাযোগ|হেল্পলাইন|সমস্যা|অভিযোগ|হোয়াটসঅ্যাপ|सपोर्ट|कस्टमर केयर|संपर्क|शिकायत|समस्या)/i.test(
+      lower
+    )
+  ) {
+    const reply =
+      lang === 'hi-IN'
+        ? 'सहायता के लिए आप अपने कस्टमर अकाउंट के Support Chat में मैसेज भेज सकते हैं या My Orders से फोटो के साथ एक्सचेंज/हेल्प रिक्वेस्ट सबमिट कर सकते हैं। हमारी टीम व्हाट्सऐप और सपोर्ट टिकट के ज़रिए तुरंत मदद करती है।'
+        : lang === 'bn-IN'
+        ? 'যেকোনো সাহায্যের জন্য আপনার অ্যাকাউন্টের Support Chat-এ মেসেজ করতে পারেন অথবা My Orders থেকে ছবি আপলোড করে সরাসরি এক্সচেঞ্জ বা হেল্প রিকোয়েস্ট পাঠাতে পারেন।'
+        : 'For help with orders, sizing, or exchanges, open Support Chat inside your customer account on glamourgalleria.top or submit an exchange/help request with photos directly from My Orders.';
+    return { action: 'faq', spokenReply: reply, displayReply: reply };
+  }
+
+  // Website Overview & Available Categories
+  if (
+    /\b(categories|category|what do you sell|what is this website|about website|about site|about glamourgalleria|glamour galleria|glamourgalleria)\b/i.test(
+      lower
+    ) ||
+    /(কী কী ক্যাটাগরি|কি কি ক্যাটাগরি|কী কী পাওয়া যায়|কি কি পাওয়া যায়|ওয়েবসাইট সম্পর্কে|ওয়েবসাইটে কী আছে|क्या क्या मिलता|कौन सी कैटेगरी|वेबसाइट के बारे)/i.test(
+      lower
+    )
+  ) {
+    const reply =
+      lang === 'hi-IN'
+        ? 'glamourgalleria.top आपका फैशन और लाइफस्टाइल स्टोर है! यहाँ महिलाओं और पुरुषों के लिए साड़ी, कुर्ती व एथनिक वियर, विंटर वियर, टॉप्स, जूते, कॉस्मेटिक्स, परफ्यूम और ज्वेलरी उपलब्ध हैं — साथ ही कैश ऑन डिलीवरी, GG PASS फ्री डिलीवरी और 8-दिन की एक्सचेंज सुविधा भी मिलती है।'
+        : lang === 'bn-IN'
+        ? 'glamourgalleria.top হলো আপনার পছন্দের ফ্যাশন ও লাইফস্টাইল স্টোর! এখানে নারী ও পুরুষদের ফ্যাশন, শাড়ি, কুর্তি ও এথনিক ওয়্যার, উইন্টার ওয়্যার, টপস, জুতো, কসমেটিকস, পারফিউম এবং জুয়েলারি পাওয়া যায় — সাথে ক্যাশ অন ডেলিভারি, GG PASS ও ৮ দিনের এক্সচেঞ্জ সুবিধা রয়েছে।'
+        : "Welcome to glamourgalleria.top (Glamour Galleria)! We offer Women's & Men's fashion, Sarees, Kurtis & Ethnic Wear, Winter Wear, Tops, Shoes, Cosmetics, Perfumes, and Jewellery — backed by COD & online checkout, ₹99 28-day GG PASS benefits, and our 8-day photo exchange policy.";
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
@@ -612,6 +706,38 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
   currencySymbol?: string;
   isBangladesh?: boolean;
   bdtRate?: number;
+  isFirstInteraction?: boolean;
+  externalResponder?: GgExternalAiResponder;
+}): Promise<GgAssistantResult<T>> {
+  const result = await evaluateGgAiVoiceQuery(params);
+  if (
+    params.isFirstInteraction &&
+    result.userQuery &&
+    !/glamourgalleria\.top/i.test(result.spokenReply)
+  ) {
+    const prefix =
+      result.replyLanguage === 'bn-IN'
+        ? 'নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম! '
+        : result.replyLanguage === 'hi-IN'
+        ? 'नमस्ते, glamourgalleria.top में आपका स्वागत है! '
+        : 'Hello, welcome to glamourgalleria.top! ';
+    return {
+      ...result,
+      spokenReply: `${prefix}${result.spokenReply}`,
+      displayReply: `${prefix}${result.displayReply}`,
+    };
+  }
+  return result;
+}
+
+async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
+  rawText: string;
+  language: GgVoiceLanguage;
+  catalogItems: T[];
+  currencySymbol?: string;
+  isBangladesh?: boolean;
+  bdtRate?: number;
+  isFirstInteraction?: boolean;
   externalResponder?: GgExternalAiResponder;
 }): Promise<GgAssistantResult<T>> {
   const {

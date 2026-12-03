@@ -27,7 +27,10 @@ import {
   processGgAiVoiceQuery,
   speakAssistantReply,
   supportsBrowserSpeechSynthesis,
+  WEBSITE_WELCOME_BENGALI,
 } from '../utils/ggVoiceAssistant';
+
+const GG_AI_SESSION_GREETED_KEY = 'gg_ai_session_greeted_v1';
 
 interface GgAiAssistantModalProps<T extends GgVoiceProductItem> {
   open: boolean;
@@ -60,22 +63,25 @@ const QUICK_VOICE_PROMPTS: Record<
 > = {
   'en-IN': [
     { label: 'Hi!', query: 'Hi' },
+    { label: 'Categories', query: 'What categories are available on glamourgalleria.top?' },
+    { label: 'GG PASS', query: 'What is GG PASS membership?' },
+    { label: '8-Day Exchange', query: 'What is your exchange policy?' },
     { label: 'Red Saree', query: 'Red silk saree' },
-    { label: 'Kurti under ₹599', query: 'Kurti under 599' },
     { label: 'Today Offers', query: 'Show discount offers' },
-    { label: 'Exchange Policy', query: 'What is return and exchange policy' },
   ],
   'hi-IN': [
     { label: 'नमस्ते!', query: 'नमस्ते' },
+    { label: 'कैटेगरी', query: 'इस वेबसाइट में कौन सी कैटेगरी हैं?' },
+    { label: 'GG PASS', query: 'GG PASS क्या है?' },
+    { label: '8-दिन एक्सचेंज', query: 'एक्सचेंज पॉलिसी क्या है?' },
     { label: 'लाल साड़ी', query: 'लाल साड़ी दिखाओ' },
-    { label: '599 के अंदर कुर्ती', query: 'कुर्ती 599 के अंदर' },
-    { label: 'आज के ऑफ़र', query: 'डिस्काउंट ऑफ़र दिखाओ' },
   ],
   'bn-IN': [
-    { label: 'হাই!', query: 'হাই' },
+    { label: 'নমস্কার!', query: 'নমস্কার' },
+    { label: 'কী কী ক্যাটাগরি', query: 'এই ওয়েবসাইটে কী কী ক্যাটাগরি পাওয়া যায়?' },
+    { label: 'GG PASS', query: 'GG PASS কী?' },
+    { label: '৮ দিন এক্সচেঞ্জ', query: 'এক্সচেঞ্জ পলিসি কী?' },
     { label: 'লাল শাড়ি', query: 'লাল শাড়ি দেখাও' },
-    { label: '৫৯৯ এর মধ্যে কুর্তি', query: 'কুর্তি ৫৯৯ এর মধ্যে' },
-    { label: 'আজকের অফার', query: 'ডিসকাউন্ট অফার দেখাও' },
   ],
 };
 
@@ -101,14 +107,16 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     {
       id: 'welcome-init',
       role: 'assistant',
-      text: getWelcomeMessage('en-IN'),
-      lang: 'en-IN',
+      text: WEBSITE_WELCOME_BENGALI,
+      lang: 'bn-IN',
     },
   ]);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const hasAutoGreetedRef = useRef(false);
+  const hasUserInteractedRef = useRef(false);
   const voiceMutedRef = useRef(voiceMuted);
   voiceMutedRef.current = voiceMuted;
 
@@ -141,6 +149,32 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       return;
     }
 
+    // Speak the warm Bengali welcome automatically on first open in the session
+    let alreadyGreeted = hasAutoGreetedRef.current;
+    try {
+      if (!alreadyGreeted && sessionStorage.getItem(GG_AI_SESSION_GREETED_KEY) === '1') {
+        alreadyGreeted = true;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    if (!alreadyGreeted) {
+      hasAutoGreetedRef.current = true;
+      try {
+        sessionStorage.setItem(GG_AI_SESSION_GREETED_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      if (!voiceMutedRef.current && ttsSupported) {
+        speakAssistantReply(WEBSITE_WELCOME_BENGALI, 'bn-IN', {
+          onStart: () => setIsSpeaking(true),
+          onEnd: () => setIsSpeaking(false),
+          onError: () => setIsSpeaking(false),
+        });
+      }
+    }
+
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -152,7 +186,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       stopRecognition();
       cancelSpeechSynthesis();
     };
-  }, [open, onClose]);
+  }, [open, onClose, ttsSupported]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,21 +204,33 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     });
   };
 
-  const handleResetChat = (nextLang: GgVoiceLanguage = language) => {
+  const handleResetChat = (
+    nextLang: GgVoiceLanguage = language,
+    shouldSpeak = false
+  ) => {
     stopRecognition();
     cancelSpeechSynthesis();
     setIsSpeaking(false);
     setInterimTranscript('');
     setTextInput('');
     setMicError('');
+    hasUserInteractedRef.current = false;
+    const nextWelcome = getWelcomeMessage(nextLang);
     setMessages([
       {
         id: `welcome-${Date.now()}`,
         role: 'assistant',
-        text: getWelcomeMessage(nextLang),
+        text: nextWelcome,
         lang: nextLang,
       },
     ]);
+    if (shouldSpeak && !voiceMutedRef.current && ttsSupported) {
+      speakAssistantReply(nextWelcome, nextLang, {
+        onStart: () => setIsSpeaking(true),
+        onEnd: () => setIsSpeaking(false),
+        onError: () => setIsSpeaking(false),
+      });
+    }
   };
 
   const runAssistantQuery = async (
@@ -193,6 +239,12 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   ) => {
     const clean = rawQuery.trim();
     if (!clean) return;
+
+    cancelSpeechSynthesis();
+    setIsSpeaking(false);
+
+    const isFirstInteraction = !hasUserInteractedRef.current;
+    hasUserInteractedRef.current = true;
 
     const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setMessages((prev) => [
@@ -217,6 +269,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         currencySymbol,
         isBangladesh,
         bdtRate,
+        isFirstInteraction,
       });
 
       const assistantMsgId = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -422,7 +475,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
             )}
             <button
               type="button"
-              onClick={() => handleResetChat(language)}
+              onClick={() => handleResetChat(language, true)}
               aria-label="Reset conversation"
               title="Reset conversation"
               className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
@@ -459,7 +512,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                   setIsSpeaking(false);
                   setLanguage(opt.code);
                   if (messages.length <= 1) {
-                    handleResetChat(opt.code);
+                    handleResetChat(opt.code, true);
                   }
                 }}
                 className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
