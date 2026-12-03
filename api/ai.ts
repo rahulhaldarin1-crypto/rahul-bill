@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import dns from 'node:dns';
 import net from 'node:net';
@@ -26,7 +26,105 @@ const ALLOWED_PRODUCT_CATEGORIES = [
   'Hair Care & Styling',
   'Personal Care & Hygiene',
   'Bags & Wallets',
+  // Men & Unisex categories matching storefront catalog
+  'Jacket',
+  'Sweater',
+  'Trouser',
+  'Half Pant',
+  'Full Pant',
+  'Shirts',
+  'T-Shirts',
+  'Jeans',
+  "Men's Ethnic / Kurta",
+  'Watches & Accessories',
+  "Men's Perfumes & Grooming",
+  'Footwear',
+  'Sunglasses & Eyewear',
+  'Bags & Backpacks',
+  'Caps & Hats',
 ] as const;
+
+const CATEGORY_SYNONYMS: Record<string, (typeof ALLOWED_PRODUCT_CATEGORIES)[number]> = {
+  sari: 'Saree',
+  saree: 'Saree',
+  sarees: 'Saree',
+  kurta: 'Kurti',
+  kurti: 'Kurti',
+  kurtis: 'Kurti',
+  "men's kurta": "Men's Ethnic / Kurta",
+  'mens kurta': "Men's Ethnic / Kurta",
+  sherwani: "Men's Ethnic / Kurta",
+  'nehru jacket': "Men's Ethnic / Kurta",
+  lehenga: 'Bridal & Ethnic Wear',
+  bridal: 'Bridal & Ethnic Wear',
+  ethnic: 'Bridal & Ethnic Wear',
+  jewellery: "Women's Jewellery",
+  jewelry: "Women's Jewellery",
+  earrings: "Women's Jewellery",
+  necklace: "Women's Jewellery",
+  bangles: "Women's Jewellery",
+  jhumka: "Women's Jewellery",
+  footwear: 'Footwear',
+  shoes: 'Shoes',
+  sneakers: 'Shoes',
+  heels: 'Shoes',
+  sandals: 'Shoes',
+  loafers: 'Shoes',
+  boots: 'Shoes',
+  jutti: 'Shoes',
+  makeup: 'Cosmetics & Beauty Products',
+  cosmetic: 'Cosmetics & Beauty Products',
+  cosmetics: 'Cosmetics & Beauty Products',
+  lipstick: 'Cosmetics',
+  foundation: 'Cosmetics',
+  eyeliner: 'Cosmetics',
+  mascara: 'Cosmetics',
+  perfume: 'Perfumes & Fragrances',
+  fragrance: 'Perfumes & Fragrances',
+  cologne: "Men's Perfumes & Grooming",
+  deodorant: 'Perfumes & Fragrances',
+  handbag: 'Bags & Wallets',
+  purse: 'Bags & Wallets',
+  wallet: 'Bags & Wallets',
+  clutch: 'Bags & Wallets',
+  sling: 'Bags & Wallets',
+  backpack: 'Bags & Backpacks',
+  watch: 'Watches & Accessories',
+  watches: 'Watches & Accessories',
+  sunglasses: 'Sunglasses & Eyewear',
+  eyewear: 'Sunglasses & Eyewear',
+  cap: 'Caps & Hats',
+  hat: 'Caps & Hats',
+  beanie: 'Caps & Hats',
+  jacket: 'Jacket',
+  hoodie: 'Winter Collection',
+  sweater: 'Sweater',
+  cardigan: 'Winter Collection',
+  shawl: 'Winter Collection',
+  shirt: 'Shirts',
+  't-shirt': 'T-Shirts',
+  tshirt: 'T-Shirts',
+  tee: 'T-Shirts',
+  jeans: 'Jeans',
+  denim: 'Jeans',
+  trouser: 'Trouser',
+  trousers: 'Trouser',
+  chinos: 'Trouser',
+  shorts: 'Half Pant',
+  pants: 'Full Pant',
+  top: 'Top',
+  blouse: 'Top',
+  gown: "Women's Clothing",
+  dress: "Women's Clothing",
+  leggings: 'Bottom Wear',
+  palazzo: 'Bottom Wear',
+  nightwear: 'Nightwear & Loungewear',
+  lingerie: "Women's Innerwear",
+  bra: "Women's Innerwear",
+  skincare: 'Skincare',
+  shampoo: 'Hair Care & Styling',
+  serum: 'Skincare',
+};
 
 const SUBCATEGORY_MAP: Record<string, readonly string[]> = {
   "Women's Clothing": ['Lehenga', 'Gown', 'Salwar Kameez', 'Jeans', 'Trousers', 'Skirt', 'Co-ord Sets', 'Dress'],
@@ -50,10 +148,25 @@ const SUBCATEGORY_MAP: Record<string, readonly string[]> = {
   'Perfumes & Fragrances': ['Perfume (EDP/EDT)', 'Body Mist', 'Deodorant', 'Roll-On', 'Attar'],
   'Fashion Accessories': ['Sunglasses', 'Watch', 'Belt', 'Hair Clip', 'Scrunchie', 'Dupatta / Scarf'],
   'Bags & Wallets': ['Handbag', 'Sling Bag', 'Tote Bag', 'Backpack', 'Clutch Bag', 'Wallet', 'Cosmetic Pouch', 'Card Holder'],
+  Jacket: ['Puffer Jacket', 'Denim Jacket', 'Leather / Faux Leather Jacket', 'Bomber Jacket', 'Windcheater'],
+  Sweater: ['Crew Neck Sweater', 'V-Neck Sweater', 'Turtleneck', 'Knitted Pullover', 'Zipper Sweater'],
+  Trouser: ['Formal Trouser', 'Chinos', 'Cargo Trouser', 'Pleated Trouser'],
+  'Half Pant': ['Cotton Shorts', 'Denim Shorts', 'Sports / Gym Shorts', 'Cargo Shorts'],
+  'Full Pant': ['Casual Full Pant', 'Track / Jogger Pant', 'Cargo Pant', 'Formal Pant'],
+  Shirts: ['Formal Shirt', 'Casual Shirt', 'Checked Shirt', 'Denim Shirt', 'Linen Shirt'],
+  'T-Shirts': ['Round Neck T-Shirt', 'Polo T-Shirt', 'Oversized T-Shirt', 'Printed T-Shirt', 'Full Sleeve T-Shirt'],
+  Jeans: ['Slim Fit Jeans', 'Regular Fit Jeans', 'Relaxed / Baggy Jeans', 'Stretch Jeans'],
+  "Men's Ethnic / Kurta": ['Cotton Kurta', 'Kurta Pajama Set', 'Nehru Jacket', 'Festive Sherwani / Kurta'],
+  'Watches & Accessories': ['Analog Watch', 'Digital / Smart Watch', 'Leather Belt', 'Wallet & Combo', 'Bracelet / Chain'],
+  "Men's Perfumes & Grooming": ['Perfume (EDP/EDT)', 'Deodorant / Body Spray', 'Beard Oil & Grooming', 'Face Wash & Grooming Kit'],
+  Footwear: ['Sneakers', 'Sports Shoes', 'Formal Shoes', 'Loafers', 'Sandals & Slippers', 'Boots'],
+  'Sunglasses & Eyewear': ['Aviator Sunglasses', 'Wayfarer Sunglasses', 'Polarized Sunglasses', 'Blue-Cut / Fashion Frames'],
+  'Bags & Backpacks': ['Travel Backpack', 'Laptop Backpack', 'Sling / Crossbody Bag', 'Duffel Bag', 'Wallet & Pouch'],
+  'Caps & Hats': ['Baseball Cap', 'Bucket Hat', 'Beanie / Winter Cap', 'Sports Visor'],
 };
 
 const CATEGORY_CLASSIFICATION_GUIDE = `
-Choose the SINGLE best matching category from the exact allowed list below based on the product photo (and optional filename), and also pick the closest English subCategory if applicable:
+Choose the SINGLE best matching category from the exact allowed list below based on the foreground product in the photo (ignoring background objects/surfaces), and pick the closest English subCategory if applicable:
 - "Saree": Silk Saree, Cotton Saree, Georgette Saree, Chiffon Saree, Banarasi Saree, Tant Saree, Organza Saree, Party Wear Saree.
 - "Kurti": Straight Kurti, Anarkali Kurti, Alia Cut Kurti, Naira Cut Kurti, Short Kurti, Kurti Pant Dupatta Set.
 - "Top": Crop Top, T-Shirt, Shirt, Tunic, Off-Shoulder Top, Party Top.
@@ -67,14 +180,18 @@ Choose the SINGLE best matching category from the exact allowed list below based
 - "Women's Innerwear": Bra, Panty, Camisole, Shapewear, Thermal Innerwear.
 - "Women's Jewellery": Necklace, Earrings (Jhumka, Stud), Bangles, Bracelet, Ring, Anklet, Jewellery Set.
 - "Bags & Wallets": Handbag, Sling Bag, Tote Bag, Backpack, Clutch Bag, Wallet, Cosmetic Pouch, Card Holder.
-- "Shoes": Heels, Flat Sandals, Sneakers, Loafers, Boots, Ethnic Jutti, Kolhapuri.
+- "Bags & Backpacks": Travel Backpack, Laptop Backpack, Sling / Crossbody Bag, Duffel Bag, Wallet & Pouch.
+- "Shoes" or "Footwear": Heels, Flat Sandals, Sneakers, Sports Shoes, Formal Shoes, Loafers, Boots, Ethnic Jutti, Kolhapuri, Sandals & Slippers.
 - "Fashion Accessories": Sunglasses, Watch, Belt, Hair Clip, Scrunchie, Dupatta / Scarf.
-- "Cosmetics": Foundation, Lipstick, Kajal, Eyeliner, Mascara, Blush, Compact Powder, Nail Polish.
-- "Cosmetics & Beauty Products": Foundation, Lipstick, Kajal, Eyeliner, Mascara, Blush, Compact Powder, Nail Polish.
+- "Watches & Accessories": Analog Watch, Digital / Smart Watch, Leather Belt, Wallet & Combo, Bracelet / Chain.
+- "Sunglasses & Eyewear": Aviator Sunglasses, Wayfarer Sunglasses, Polarized Sunglasses, Fashion Frames.
+- "Caps & Hats": Baseball Cap, Bucket Hat, Beanie / Winter Cap, Sports Visor.
+- "Cosmetics" or "Cosmetics & Beauty Products": Foundation, Lipstick, Kajal, Eyeliner, Mascara, Blush, Compact Powder, Nail Polish.
 - "Skincare": Face Wash, Moisturizer, Sunscreen, Face Serum, Sheet Mask, Lip Balm, Body Lotion, Scrub.
 - "Hair Care & Styling": Shampoo, Conditioner, Hair Oil, Hair Serum, Hair Dryer, Straightener, Curler.
-- "Perfumes & Fragrances": Perfume (EDP/EDT), Body Mist, Deodorant, Roll-On, Attar.
+- "Perfumes & Fragrances" or "Men's Perfumes & Grooming": Perfume (EDP/EDT), Body Mist, Deodorant, Roll-On, Attar, Beard Oil.
 - "Personal Care & Hygiene": Sanitary Pad, Menstrual Cup, Panty Liner, Intimate Wash, Razor, Hair Removal Cream.
+- "Jacket", "Sweater", "Shirts", "T-Shirts", "Jeans", "Trouser", "Half Pant", "Full Pant", "Men's Ethnic / Kurta": Men's & unisex apparel items.
 `.trim();
 
 const ALLOWED_CORS_ORIGINS = new Set([
@@ -255,10 +372,18 @@ function normalizeDetectedCategory(rawCategory?: string | null): string | null {
     }
   }
 
+  for (const [syn, mapped] of Object.entries(CATEGORY_SYNONYMS)) {
+    if (cleaned === syn) return mapped;
+  }
+
   for (const cat of ALLOWED_PRODUCT_CATEGORIES) {
     if (cleaned.includes(cat.toLowerCase()) || cat.toLowerCase().includes(cleaned)) {
       return cat;
     }
+  }
+
+  for (const [syn, mapped] of Object.entries(CATEGORY_SYNONYMS)) {
+    if (cleaned.includes(syn)) return mapped;
   }
 
   return null;
@@ -280,6 +405,15 @@ function normalizeDetectedSubCategory(
     }
   }
   return '';
+}
+
+function normalizeAudience(raw?: unknown): 'Women' | 'Men' | 'Unisex' {
+  const cleaned = String(raw || '').trim().toLowerCase();
+  if (cleaned === 'men' || cleaned === 'male' || cleaned === 'gents') return 'Men';
+  if (cleaned === 'unisex' || cleaned === 'both' || cleaned === 'both / unisex') {
+    return 'Unisex';
+  }
+  return 'Women';
 }
 
 function isRetryableGeminiError(err: unknown): boolean {
@@ -396,6 +530,7 @@ export async function handleDetectCategory(
             ],
           },
           config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
               'You are an accurate fashion and beauty product catalog classifier. Always pick the exact matching category name from the allowed list and return valid JSON.',
             responseMimeType: 'application/json',
@@ -536,11 +671,12 @@ export async function handleVisualSearch(
       .join('\n');
 
     const promptText = [
-      'Analyze this customer-uploaded shopping photo to help match similar fashion, beauty, jewellery, footwear, or bag products in an online women-focused boutique (even when products are ~50-60% visually similar rather than identical).',
-      filename ? `Filename hint: ${filename}` : '',
-      `Main Categories: ${ALLOWED_PRODUCT_CATEGORIES.join(' | ')}`,
-      `Sub-Categories per Main Category:\n${subCatGuide}`,
-      'Return matching category, best matching subCategory from the list above (if clear), primary and close shade colors (lowercase English, e.g. ["pink", "rose", "magenta"]), visual pattern (e.g. "solid", "floral", "embroidered", "printed", "striped", "zari", "sequin", "plain"), overall style (e.g. "ethnic", "western", "bridal", "casual", "party", "traditional"), brightness ("light", "medium", or "dark"), 6-12 descriptive search keywords (fabric, cut/shape, sleeve/fit, pattern, item type, occasion), whether it appears to be gold/gold-plated jewellery or gold-toned ethnic wear (isGold boolean), and a concise 3-6 word summary.',
+      'Analyze this customer-uploaded shopping photo to identify the PRIMARY FOREGROUND PRODUCT and extract structured visual attributes for matching against an Indian fashion, jewellery, beauty, footwear, winter wear, and accessories store catalog.',
+      'CRITICAL FOREGROUND RULE: Completely ignore cluttered backgrounds (walls, bedsheets, wooden tables, floors, grass, hands, hangers, mannequins, shadows, packaging boxes). Extract primaryColor and secondaryColors ONLY from the main product itself.',
+      filename ? `Secondary filename hint: ${filename}` : '',
+      `Allowed Categories: ${ALLOWED_PRODUCT_CATEGORIES.join(' | ')}`,
+      `Sub-Categories per Category:\n${subCatGuide}`,
+      'Return JSON with:\n- category: single exact category from Allowed Categories (or "" only if no retail fashion/beauty/accessory product is visible).\n- subCategory: closest matching sub-category from the list above.\n- productType: concise product name/type (e.g. "Silk Saree", "Anarkali Kurti", "Block Heels", "Matte Lipstick", "Perfume Bottle", "Gold Jhumka", "Knitted Sweater", "Leather Handbag").\n- audience: "Women", "Men", or "Unisex".\n- primaryColor: single dominant lowercase color of the foreground product only (e.g. "maroon", "pink", "navy", "black", "gold").\n- secondaryColors: 0-3 accent/border/trim colors on the foreground product (e.g. ["gold", "cream"]).\n- material: primary fabric/material (e.g. "silk", "cotton", "georgette", "denim", "wool", "leather", "metal", "glass", "matte").\n- pattern: surface pattern/work (e.g. "solid", "floral", "embroidered", "zari", "printed", "striped", "checked", "sequin", "knitted").\n- style: fashion style (e.g. "ethnic", "bridal", "festive", "western", "casual", "party", "formal", "winter", "traditional").\n- brightness: "light", "medium", or "dark".\n- keywords: 6-12 concise visual attribute tags describing neckline/collar, sleeve/cut, silhouette, heel/sole, clasp, embellishment, motif, finish.\n- isGold: true only if it is gold/gold-plated jewellery or strongly gold-toned ethnic/bridal piece.\n- confidence: "high", "medium", or "low".\n- summary: crisp 3-5 word summary of the foreground product.',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -563,49 +699,70 @@ export async function handleVisualSearch(
             ],
           },
           config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
-              'You are a visual product search assistant for an Indian fashion & beauty storefront. Return strict valid JSON matching the schema.',
+              'You are a precision visual product search classifier for an Indian multi-category boutique storefront. Focus strictly on the foreground item, ignore backgrounds, and return strict valid JSON matching the schema.',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
                 category: {
                   type: Type.STRING,
-                  description: 'Best matching main category from the allowed list.',
+                  description: 'Best matching main category from Allowed Categories.',
                 },
                 subCategory: {
                   type: Type.STRING,
                   description: 'Best matching English sub-category from the list.',
                 },
-                colors: {
+                productType: {
+                  type: Type.STRING,
+                  description: 'Short foreground item type such as Banarasi Saree, Anarkali Kurti, Block Heels, Jhumka Earrings.',
+                },
+                audience: {
+                  type: Type.STRING,
+                  description: 'Target audience: Women, Men, or Unisex.',
+                },
+                primaryColor: {
+                  type: Type.STRING,
+                  description: 'Primary lowercase color of the foreground product only (ignoring background).',
+                },
+                secondaryColors: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
-                  description: 'Primary and closely related colors visible in the product (lowercase).',
+                  description: 'Secondary/border/accent colors on the foreground product (lowercase).',
+                },
+                material: {
+                  type: Type.STRING,
+                  description: 'Fabric or material such as silk, cotton, denim, wool, leather, metal, glass.',
                 },
                 pattern: {
                   type: Type.STRING,
-                  description: 'Visual surface pattern such as solid, floral, embroidered, printed, zari, striped, sequin.',
+                  description: 'Visual pattern such as solid, floral, embroidered, zari, printed, striped, knitted, sequin.',
                 },
                 style: {
                   type: Type.STRING,
-                  description: 'Fashion style such as ethnic, western, bridal, casual, party, traditional.',
+                  description: 'Fashion style such as ethnic, western, bridal, casual, party, formal, winter, traditional.',
                 },
                 brightness: {
                   type: Type.STRING,
-                  description: 'Overall brightness tone: light, medium, or dark.',
+                  description: 'Overall brightness tone of the foreground product: light, medium, or dark.',
                 },
                 keywords: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
-                  description: 'Descriptive fashion/beauty/material/shape/style keywords.',
+                  description: 'Descriptive foreground visual attributes: silhouette, sleeve, neckline, motif, craft, occasion.',
                 },
                 isGold: {
                   type: Type.BOOLEAN,
-                  description: 'True if this is gold jewellery or gold-toned item.',
+                  description: 'True if gold/gold-plated jewellery or prominently gold-toned ethnic item.',
+                },
+                confidence: {
+                  type: Type.STRING,
+                  description: 'Classification confidence: high, medium, or low.',
                 },
                 summary: {
                   type: Type.STRING,
-                  description: 'Short 3-6 word summary of what is in the photo.',
+                  description: 'Short 3-5 word summary of the foreground product.',
                 },
               },
             },
@@ -634,46 +791,88 @@ export async function handleVisualSearch(
     const parsed = JSON.parse(responseText || '{}') as {
       category?: string;
       subCategory?: string;
+      productType?: string;
+      audience?: string;
+      primaryColor?: string;
+      secondaryColors?: unknown;
       colors?: unknown;
+      material?: unknown;
       pattern?: unknown;
       style?: unknown;
       brightness?: unknown;
       keywords?: unknown;
       isGold?: unknown;
+      confidence?: unknown;
       summary?: string;
     };
 
-    const category = normalizeDetectedCategory(parsed.category) || '';
+    const productType = String(parsed.productType || '').trim().slice(0, 60);
+    const category =
+      normalizeDetectedCategory(parsed.category) ||
+      normalizeDetectedCategory(productType) ||
+      '';
     const subCategory = category
       ? normalizeDetectedSubCategory(category, parsed.subCategory)
       : '';
-    const colors = Array.isArray(parsed.colors)
+    const audience = normalizeAudience(parsed.audience);
+    const primaryColor = String(parsed.primaryColor || '')
+      .trim()
+      .toLowerCase()
+      .slice(0, 30);
+    const secondaryColors = Array.isArray(parsed.secondaryColors)
+      ? parsed.secondaryColors
+          .map((c) => String(c || '').trim().toLowerCase())
+          .filter((c) => Boolean(c) && c !== primaryColor)
+          .slice(0, 4)
+      : [];
+    const legacyColors = Array.isArray(parsed.colors)
       ? parsed.colors
           .map((c) => String(c || '').trim().toLowerCase())
           .filter(Boolean)
-          .slice(0, 6)
       : [];
+    const colors = Array.from(
+      new Set([primaryColor, ...secondaryColors, ...legacyColors].filter(Boolean))
+    ).slice(0, 5);
+
+    const material = String(parsed.material || '').trim().toLowerCase().slice(0, 40);
     const pattern = String(parsed.pattern || '').trim().toLowerCase().slice(0, 40);
     const style = String(parsed.style || '').trim().toLowerCase().slice(0, 40);
     const brightness = String(parsed.brightness || '').trim().toLowerCase().slice(0, 20);
-    const keywords = Array.isArray(parsed.keywords)
-      ? parsed.keywords
-          .map((k) => String(k || '').trim().toLowerCase())
-          .filter(Boolean)
-          .slice(0, 14)
-      : [];
+    const keywords = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(parsed.keywords)
+            ? parsed.keywords.map((k) => String(k || '').trim().toLowerCase())
+            : []),
+          material,
+          pattern,
+          style,
+          productType.toLowerCase(),
+        ].filter((k) => k && k.length >= 2)
+      )
+    ).slice(0, 14);
+
     const isGold = Boolean(parsed.isGold);
+    const rawConf = String(parsed.confidence || 'medium').trim().toLowerCase();
+    const confidence =
+      rawConf === 'high' || rawConf === 'low' ? rawConf : 'medium';
     const summary = String(parsed.summary || '').trim().slice(0, 80);
 
     res.status(200).json({
       category,
       subCategory,
+      productType,
+      audience,
+      primaryColor: primaryColor || colors[0] || '',
+      secondaryColors,
       colors,
+      material,
       pattern,
       style,
       brightness,
       keywords,
       isGold,
+      confidence,
       summary,
     });
   } catch (err) {

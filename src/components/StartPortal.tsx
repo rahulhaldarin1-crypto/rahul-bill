@@ -127,10 +127,13 @@ import {
 } from '../utils/smartDiscovery';
 import {
   VISUAL_SIMILARITY_FALLBACK_THRESHOLD,
+  VisualCategoryTier,
   VisualSignature,
+  areCategoriesEquivalent,
   classifyHueColorBin,
   computeVisualSimilarityMatch,
   extractVisualSignatureFromCanvas,
+  isVisualCategoryCandidate,
   loadCatalogVisualSignatures,
 } from '../utils/visualSimilarity';
 import {
@@ -302,13 +305,20 @@ interface VisualSearchState {
   loading: boolean;
   category: string;
   subCategory: string;
+  productType?: string;
+  audience?: string;
+  primaryColor?: string;
+  secondaryColors?: string[];
   colors: string[];
+  material?: string;
   keywords: string[];
   pattern?: string;
   style?: string;
   brightness?: string;
   isGold: boolean;
+  confidence?: 'high' | 'medium' | 'low';
   summary: string;
+  aiError?: string;
   signature?: VisualSignature | null;
 }
 
@@ -329,7 +339,7 @@ async function prepareVisualSearchPayload(file: File): Promise<{
     const img = new Image();
     img.onload = () => {
       try {
-        const maxSide = 640;
+        const maxSide = 512;
         const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
         const targetW = Math.max(1, Math.round((img.width || 320) * scale));
         const targetH = Math.max(1, Math.round((img.height || 320) * scale));
@@ -366,12 +376,13 @@ async function prepareVisualSearchPayload(file: File): Promise<{
           signature = null;
         }
 
+        // Tight central foreground crop to minimize cluttered background pixels
         const colorCounts = new Map<string, number>();
         try {
-          const sx = Math.floor(targetW * 0.15);
-          const sy = Math.floor(targetH * 0.15);
-          const sw = Math.max(1, Math.floor(targetW * 0.7));
-          const sh = Math.max(1, Math.floor(targetH * 0.7));
+          const sx = Math.floor(targetW * 0.22);
+          const sy = Math.floor(targetH * 0.2);
+          const sw = Math.max(1, Math.floor(targetW * 0.56));
+          const sh = Math.max(1, Math.floor(targetH * 0.6));
           const pixels = ctx.getImageData(sx, sy, sw, sh).data;
           for (let i = 0; i < pixels.length; i += 16) {
             if (pixels[i + 3] < 128) continue;
@@ -390,7 +401,7 @@ async function prepareVisualSearchPayload(file: File): Promise<{
                 .map(([c]) => c)
                 .slice(0, 3);
 
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.78);
         resolve({
           imageBase64: compressedUrl,
           mimeType: 'image/jpeg',
@@ -1096,24 +1107,37 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     }
 
     const visualScores = new Map<string, number>();
+    const visualTiers = new Map<string, VisualCategoryTier>();
     if (visualSearch && !visualSearch.loading) {
       const queryProfile = {
         category: visualSearch.category,
         subCategory: visualSearch.subCategory,
+        productType: visualSearch.productType,
+        audience: visualSearch.audience,
+        primaryColor: visualSearch.primaryColor,
+        secondaryColors: visualSearch.secondaryColors,
         colors: visualSearch.colors,
+        material: visualSearch.material,
         keywords: visualSearch.keywords,
         pattern: visualSearch.pattern,
         style: visualSearch.style,
         brightness: visualSearch.brightness,
         isGold: visualSearch.isGold,
+        confidence: visualSearch.confidence,
         signature: visualSearch.signature,
       };
 
-      const primaryMatches: PublicShopProduct[] = [];
+      const exactMatches: Array<{ item: PublicShopProduct; rankScore: number }> = [];
+      const relatedMatches: Array<{
+        item: PublicShopProduct;
+        similarityPct: number;
+        rankScore: number;
+      }> = [];
       const fallbackCandidates: Array<{
         item: PublicShopProduct;
         similarityPct: number;
         rankScore: number;
+        categoryTier: VisualCategoryTier;
       }> = [];
 
       for (const item of list) {
@@ -1122,28 +1146,66 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           item,
           catalogVisualSignatures.get(item.id)
         );
+        visualTiers.set(item.id, res.categoryTier);
         if (res.matched) {
-          primaryMatches.push(item);
           visualScores.set(item.id, res.rankScore);
-        } else if (res.similarityPct >= VISUAL_SIMILARITY_FALLBACK_THRESHOLD) {
+          if (res.categoryTier === 'exact') {
+            exactMatches.push({ item, rankScore: res.rankScore });
+          } else if (res.categoryTier === 'related') {
+            relatedMatches.push({
+              item,
+              similarityPct: res.similarityPct,
+              rankScore: res.rankScore,
+            });
+          }
+        } else if (
+          res.categoryTier !== 'mismatch' &&
+          res.similarityPct >= VISUAL_SIMILARITY_FALLBACK_THRESHOLD
+        ) {
           fallbackCandidates.push({
             item,
             similarityPct: res.similarityPct,
             rankScore: res.rankScore,
+            categoryTier: res.categoryTier,
           });
         }
       }
 
-      if (primaryMatches.length < 3 && fallbackCandidates.length > 0) {
-        fallbackCandidates.sort((a, b) => b.similarityPct - a.similarityPct);
-        const needed = Math.max(0, 6 - primaryMatches.length);
-        for (const extra of fallbackCandidates.slice(0, needed)) {
-          primaryMatches.push(extra.item);
-          visualScores.set(extra.item.id, extra.rankScore);
+      exactMatches.sort((a, b) => b.rankScore - a.rankScore);
+      relatedMatches.sort((a, b) => b.rankScore - a.rankScore);
+
+      const finalVisualMatches: PublicShopProduct[] = exactMatches.map((m) => m.item);
+
+      // Show related-category matches below exact-category matches only when helpful
+      if (exactMatches.length === 0) {
+        for (const rm of relatedMatches) {
+          finalVisualMatches.push(rm.item);
+        }
+      } else if (exactMatches.length < 4 && relatedMatches.length > 0) {
+        const extraLimit = Math.max(0, 6 - exactMatches.length);
+        for (const rm of relatedMatches.slice(0, extraLimit)) {
+          finalVisualMatches.push(rm.item);
         }
       }
 
-      list = primaryMatches;
+      // Close within-category / related fallback ONLY if strict match had fewer than 3
+      // (never fills with unrelated-category items)
+      if (finalVisualMatches.length < 3 && fallbackCandidates.length > 0) {
+        fallbackCandidates.sort((a, b) => {
+          const tierDiff =
+            (b.categoryTier === 'exact' ? 1 : 0) - (a.categoryTier === 'exact' ? 1 : 0);
+          if (tierDiff !== 0) return tierDiff;
+          return b.similarityPct - a.similarityPct;
+        });
+        const needed = Math.max(0, 5 - finalVisualMatches.length);
+        for (const extra of fallbackCandidates.slice(0, needed)) {
+          finalVisualMatches.push(extra.item);
+          visualScores.set(extra.item.id, extra.rankScore);
+          visualTiers.set(extra.item.id, extra.categoryTier);
+        }
+      }
+
+      list = finalVisualMatches;
     }
 
     if (genderFilter !== 'ALL') {
@@ -1281,6 +1343,19 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       placementRule,
       selectedCategory: shoppingCategory,
     };
+
+    if (visualSearch && !visualSearch.loading && !q) {
+      const rankedVisual = [...list].sort((a, b) => {
+        const tierRank = (id: string) =>
+          visualTiers.get(id) === 'exact' ? 2 : visualTiers.get(id) === 'related' ? 1 : 0;
+        const tierDiff = tierRank(b.id) - tierRank(a.id);
+        if (tierDiff !== 0) return tierDiff;
+        const scoreDiff = (visualScores.get(b.id) || 0) - (visualScores.get(a.id) || 0);
+        if (scoreDiff !== 0) return scoreDiff;
+        return computeCompositeSmartScore(b, rankingCtx) - computeCompositeSmartScore(a, rankingCtx);
+      });
+      return { items: rankedVisual, fuzzyUsed };
+    }
 
     if (q || (visualSearch && !visualSearch.loading)) {
       const rankedSearch = [...list].sort((a, b) => {
@@ -2657,6 +2732,10 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     if (sectionTab === 'discount') {
       setSectionTab('all');
     }
+    setShoppingCategory('ALL');
+    setShoppingSubCategory('ALL');
+    setSubCategoryMenuOpen(false);
+    setSearchQuery('');
     setPortalView('shop');
 
     const reqId = ++visualSearchReqIdRef.current;
@@ -2681,15 +2760,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       colors: [],
       keywords: cleanFileTokens,
       isGold: false,
-      summary: 'Analyzing image...',
+      summary: 'Detecting product category & visual details...',
     });
 
     try {
       const cancellation = { cancelled: false };
-      const catalogSigPromise = loadCatalogVisualSignatures(
-        shoppingItems,
-        cancellation
-      );
       const { imageBase64, mimeType, dominantColors, signature } =
         await prepareVisualSearchPayload(file);
       if (visualSearchReqIdRef.current !== reqId) {
@@ -2711,14 +2786,21 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       let aiData: {
         category?: string;
         subCategory?: string;
+        productType?: string;
+        audience?: string;
+        primaryColor?: string;
+        secondaryColors?: string[];
         colors?: string[];
+        material?: string;
         pattern?: string;
         style?: string;
         brightness?: string;
         keywords?: string[];
         isGold?: boolean;
+        confidence?: 'high' | 'medium' | 'low';
         summary?: string;
       } | null = null;
+      let aiErrorMsg = '';
 
       try {
         const res = await fetch(resolveApiUrl('/api/ai?action=visual-search'), {
@@ -2735,58 +2817,145 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           aiData = (await res.json()) as {
             category?: string;
             subCategory?: string;
+            productType?: string;
+            audience?: string;
+            primaryColor?: string;
+            secondaryColors?: string[];
             colors?: string[];
+            material?: string;
             pattern?: string;
             style?: string;
             brightness?: string;
             keywords?: string[];
             isGold?: boolean;
+            confidence?: 'high' | 'medium' | 'low';
             summary?: string;
           };
+        } else {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          aiErrorMsg = String(errBody.error || 'Smart photo analysis was unavailable.').trim();
         }
       } catch {
-        // graceful fallback to local color + image signature matching
+        aiErrorMsg = 'Smart photo analysis was unavailable offline.';
       }
 
-      const loadedSignatures = await catalogSigPromise;
       if (visualSearchReqIdRef.current !== reqId) {
         cancellation.cancelled = true;
         return;
       }
-      if (loadedSignatures.size > 0) {
-        setCatalogVisualSignatures(loadedSignatures);
-      }
 
-      const mergedColors = Array.from(
-        new Set([
-          ...(Array.isArray(aiData?.colors) ? aiData.colors : []),
-          ...dominantColors,
-        ])
-      ).filter(Boolean);
-      const mergedKeywords = Array.from(
+      const detectedCategory = String(aiData?.category || '').trim();
+      const detectedSubCategory = String(aiData?.subCategory || '').trim();
+      const detectedProductType = String(aiData?.productType || '').trim();
+      const detectedAudience = String(aiData?.audience || '').trim();
+      const aiPrimaryColor = String(aiData?.primaryColor || '').trim().toLowerCase();
+      const aiSecondaryColors = Array.isArray(aiData?.secondaryColors)
+        ? aiData.secondaryColors
+            .map((c) => String(c || '').trim().toLowerCase())
+            .filter((c) => Boolean(c) && c !== aiPrimaryColor)
+        : [];
+      const aiAllColors = Array.from(
+        new Set(
+          [
+            aiPrimaryColor,
+            ...aiSecondaryColors,
+            ...(Array.isArray(aiData?.colors)
+              ? aiData.colors.map((c) => String(c || '').trim().toLowerCase())
+              : []),
+          ].filter(Boolean)
+        )
+      );
+
+      // Do not dilute AI-detected foreground product colors with cluttered canvas background colors
+      const finalColors = aiAllColors.length > 0 ? aiAllColors : dominantColors;
+      const resolvedPrimaryColor = aiPrimaryColor || finalColors[0] || '';
+      const resolvedSecondaryColors =
+        aiSecondaryColors.length > 0
+          ? aiSecondaryColors
+          : finalColors.filter((c) => c !== resolvedPrimaryColor).slice(0, 3);
+
+      const finalKeywords = Array.from(
         new Set([
           ...(Array.isArray(aiData?.keywords) ? aiData.keywords : []),
-          ...mergedColors,
+          ...(aiData?.material ? [aiData.material] : []),
+          ...(aiData?.pattern ? [aiData.pattern] : []),
+          ...(aiData?.style ? [aiData.style] : []),
+          ...(detectedProductType ? [detectedProductType.toLowerCase()] : []),
+          ...finalColors,
           ...cleanFileTokens,
         ])
       ).filter(Boolean);
 
+      // Prioritize loading product thumbnail visual signatures for matching/related category candidates first
+      const candidatePool = detectedCategory
+        ? [
+            ...shoppingItems.filter((it) => areCategoriesEquivalent(detectedCategory, it.category)),
+            ...shoppingItems.filter(
+              (it) =>
+                !areCategoriesEquivalent(detectedCategory, it.category) &&
+                isVisualCategoryCandidate(detectedCategory, it.category)
+            ),
+          ]
+        : shoppingItems;
+
+      const sigLoadPromise = loadCatalogVisualSignatures(candidatePool, cancellation, {
+        maxItems: 42,
+        timeoutMs: 2000,
+        concurrency: 8,
+      });
+
+      // Wait briefly (up to 650ms) so fast/cached thumbnails rank right away without blocking mobile UX
+      const initialSigs = await Promise.race<Map<string, VisualSignature> | null>([
+        sigLoadPromise,
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 650)),
+      ]);
+
+      if (visualSearchReqIdRef.current !== reqId) {
+        cancellation.cancelled = true;
+        return;
+      }
+
+      if (initialSigs && initialSigs.size > 0) {
+        setCatalogVisualSignatures((prev) => {
+          const merged = new Map(prev);
+          initialSigs.forEach((v, k) => merged.set(k, v));
+          return merged;
+        });
+      } else {
+        void sigLoadPromise.then((loadedSigs) => {
+          if (visualSearchReqIdRef.current !== reqId || loadedSigs.size === 0) return;
+          setCatalogVisualSignatures((prev) => {
+            const merged = new Map(prev);
+            loadedSigs.forEach((v, k) => merged.set(k, v));
+            return merged;
+          });
+        });
+      }
+
       setVisualSearch({
         previewUrl,
         loading: false,
-        category: String(aiData?.category || '').trim(),
-        subCategory: String(aiData?.subCategory || '').trim(),
-        colors: mergedColors,
+        category: detectedCategory,
+        subCategory: detectedSubCategory,
+        productType: detectedProductType,
+        audience: detectedAudience,
+        primaryColor: resolvedPrimaryColor,
+        secondaryColors: resolvedSecondaryColors,
+        colors: finalColors,
+        material: String(aiData?.material || '').trim().toLowerCase(),
         pattern: String(aiData?.pattern || '').trim().toLowerCase(),
         style: String(aiData?.style || '').trim().toLowerCase(),
         brightness: String(aiData?.brightness || '').trim().toLowerCase(),
-        keywords: mergedKeywords,
+        keywords: finalKeywords,
         isGold: Boolean(aiData?.isGold),
+        confidence: aiData?.confidence,
+        aiError: !aiData && aiErrorMsg ? aiErrorMsg : undefined,
         signature,
         summary:
           String(aiData?.summary || '').trim() ||
-          (mergedColors.length > 0
-            ? `Similar ${mergedColors.slice(0, 2).join(' & ')} styles`
+          detectedProductType ||
+          (finalColors.length > 0
+            ? `Similar ${finalColors.slice(0, 2).join(' & ')} styles`
             : 'Visual matches'),
       });
     } catch {
@@ -5009,33 +5178,66 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                       </form>
 
                       {visualSearch && (
-                        <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#FBCFE8] bg-[#FDF2F8] px-2.5 py-1.5 text-xs">
-                          <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-start sm:items-center justify-between gap-2.5 rounded-xl border border-[#FBCFE8] bg-[#FDF2F8] px-2.5 py-2 text-xs">
+                          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
                             <img
                               src={visualSearch.previewUrl}
                               alt="Visual search preview"
-                              className="w-8 h-8 rounded-lg object-cover border border-[#F9A8D4] shrink-0"
+                              className="w-10 h-10 rounded-lg object-cover border border-[#F9A8D4] shrink-0"
                             />
-                            <div className="min-w-0">
-                              <div className="font-bold text-[#9D174D] truncate">
-                                {visualSearch.loading
-                                  ? 'Searching matching products...'
-                                  : visualSearch.summary || 'Photo Search Active'}
-                              </div>
-                              {!visualSearch.loading &&
-                                (visualSearch.category ||
-                                  visualSearch.subCategory ||
-                                  visualSearch.colors.length > 0) && (
-                                  <div className="text-[11px] text-[#6B5B7B] truncate">
-                                    {[
-                                      visualSearch.category,
-                                      visualSearch.subCategory,
-                                      visualSearch.colors.slice(0, 2).join(', '),
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </div>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-[#9D174D] truncate">
+                                  {visualSearch.loading
+                                    ? 'Detecting product, color & style...'
+                                    : visualSearch.productType ||
+                                      visualSearch.summary ||
+                                      'Photo Search Active'}
+                                </span>
+                                {!visualSearch.loading && (
+                                  <span className="rounded bg-white border border-[#F9A8D4] px-1.5 py-0.5 text-[10px] font-bold text-[#BE185D] font-mono-num shrink-0">
+                                    {filteredShoppingItems.length}{' '}
+                                    {filteredShoppingItems.length === 1 ? 'match' : 'matches'}
+                                  </span>
                                 )}
+                              </div>
+                              {!visualSearch.loading && (
+                                <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                                  {visualSearch.category && (
+                                    <span className="rounded bg-[#F3E8FF] border border-[#E9D5FF] px-1.5 py-0.5 font-semibold text-[#6D28D9]">
+                                      {visualSearch.category}
+                                    </span>
+                                  )}
+                                  {visualSearch.subCategory && (
+                                    <span className="rounded bg-white border border-[#E6D9EE] px-1.5 py-0.5 font-medium text-[#5B4B6B]">
+                                      {visualSearch.subCategory}
+                                    </span>
+                                  )}
+                                  {visualSearch.colors.slice(0, 2).map((col) => (
+                                    <span
+                                      key={col}
+                                      className="rounded bg-white border border-[#FBCFE8] px-1.5 py-0.5 font-medium text-[#9D174D] capitalize"
+                                    >
+                                      {col}
+                                    </span>
+                                  ))}
+                                  {visualSearch.material && (
+                                    <span className="rounded bg-white border border-[#E6D9EE] px-1.5 py-0.5 font-medium text-[#5B4B6B] capitalize">
+                                      {visualSearch.material}
+                                    </span>
+                                  )}
+                                  {visualSearch.pattern && (
+                                    <span className="rounded bg-white border border-[#E6D9EE] px-1.5 py-0.5 font-medium text-[#5B4B6B] capitalize">
+                                      {visualSearch.pattern}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {!visualSearch.loading && visualSearch.aiError && (
+                                <div className="text-[10px] text-[#B45309]">
+                                  Matching by visual colors &amp; keywords ({visualSearch.aiError})
+                                </div>
+                              )}
                             </div>
                           </div>
                           <button
@@ -5526,18 +5728,84 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         </div>
                       ) : hasActiveCatalogFilter && filteredShoppingItems.length === 0 ? (
                         <div className="space-y-4">
-                          <div className="rounded-2xl border border-[#EFE2F5] bg-white/95 py-10 px-4 text-center space-y-2.5">
-                            <div className="text-xs sm:text-sm font-semibold text-[#5B4B6B]">
-                              No products match your current search or filter selection.
+                          {visualSearch && !visualSearch.loading ? (
+                            <div className="rounded-2xl border border-[#FBCFE8] bg-white/95 py-8 px-4 text-center space-y-3">
+                              <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#FDF2F8] border border-[#FBCFE8] text-[#DB2777]">
+                                <Camera className="w-5 h-5" />
+                              </div>
+                              <div className="space-y-1 max-w-md mx-auto">
+                                <div className="text-sm font-bold text-[#1F122B]">
+                                  No close visual matches found in our catalog
+                                </div>
+                                <p className="text-xs text-[#6B5B7B]">
+                                  {[
+                                    visualSearch.productType || visualSearch.category
+                                      ? `Detected: ${visualSearch.productType || visualSearch.category}`
+                                      : '',
+                                    visualSearch.colors.length > 0
+                                      ? `Colors: ${visualSearch.colors.slice(0, 2).join(', ')}`
+                                      : '',
+                                    visualSearch.material || visualSearch.pattern
+                                      ? `Style: ${[visualSearch.material, visualSearch.pattern].filter(Boolean).join(' · ')}`
+                                      : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') ||
+                                    'Try a clearer, close-up product photo or browse matching categories below.'}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                {(() => {
+                                  if (!visualSearch.category) return null;
+                                  const matchedCatOption = storefrontCategoryOptions.find((opt) =>
+                                    areCategoriesEquivalent(opt, visualSearch.category)
+                                  );
+                                  if (!matchedCatOption) return null;
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        clearVisualSearch();
+                                        setShoppingCategory(matchedCatOption);
+                                        setShoppingSubCategory('ALL');
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-4 py-2 text-xs font-bold text-white shadow-xs cursor-pointer"
+                                    >
+                                      <span>Browse {matchedCatOption}</span>
+                                    </button>
+                                  );
+                                })()}
+                                <button
+                                  type="button"
+                                  onClick={() => visualSearchInputRef.current?.click()}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#D8B4FE] px-4 py-2 text-xs font-bold text-[#6D28D9] cursor-pointer"
+                                >
+                                  <Camera className="w-3.5 h-3.5" />
+                                  <span>Try Another Photo</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={resetAllShoppingFilters}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-[#E6D9EE] px-4 py-2 text-xs font-bold text-[#5B4B6B] cursor-pointer"
+                                >
+                                  Clear Photo Search
+                                </button>
+                              </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={resetAllShoppingFilters}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#D8B4FE] px-4 py-2 text-xs font-bold text-[#6D28D9] cursor-pointer"
-                            >
-                              Reset All Filters
-                            </button>
-                          </div>
+                          ) : (
+                            <div className="rounded-2xl border border-[#EFE2F5] bg-white/95 py-10 px-4 text-center space-y-2.5">
+                              <div className="text-xs sm:text-sm font-semibold text-[#5B4B6B]">
+                                No products match your current search or filter selection.
+                              </div>
+                              <button
+                                type="button"
+                                onClick={resetAllShoppingFilters}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#D8B4FE] px-4 py-2 text-xs font-bold text-[#6D28D9] cursor-pointer"
+                              >
+                                Reset All Filters
+                              </button>
+                            </div>
+                          )}
 
                           {trendingFallbackItems.length > 0 && (
                             <div className="space-y-2.5">
