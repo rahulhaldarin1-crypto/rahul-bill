@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mic,
   MicOff,
@@ -20,6 +20,7 @@ import {
   getSpeechRecognitionConstructor,
   getWelcomeMessage,
   GgAssistantResult,
+  GgConversationMemory,
   GgGenderFilter,
   GgPriceRangeFilter,
   GgVoiceLanguage,
@@ -29,6 +30,10 @@ import {
   supportsBrowserSpeechSynthesis,
   WEBSITE_WELCOME_BENGALI,
 } from '../utils/ggVoiceAssistant';
+import {
+  getAdaptiveQuickPrompts,
+  recordGgAiProductSelection,
+} from '../utils/ggAiLearningEngine';
 
 const GG_AI_SESSION_GREETED_KEY = 'gg_ai_session_greeted_v1';
 
@@ -57,34 +62,6 @@ interface ChatMessageEntry<T extends GgVoiceProductItem> {
   result?: GgAssistantResult<T>;
 }
 
-const QUICK_VOICE_PROMPTS: Record<
-  GgVoiceLanguage,
-  ReadonlyArray<{ label: string; query: string }>
-> = {
-  'en-IN': [
-    { label: 'Hi!', query: 'Hi' },
-    { label: 'Categories', query: 'What categories are available on glamourgalleria.top?' },
-    { label: 'GG PASS', query: 'What is GG PASS membership?' },
-    { label: '8-Day Exchange', query: 'What is your exchange policy?' },
-    { label: 'Red Saree', query: 'Red silk saree' },
-    { label: 'Today Offers', query: 'Show discount offers' },
-  ],
-  'hi-IN': [
-    { label: 'नमस्ते!', query: 'नमस्ते' },
-    { label: 'कैटेगरी', query: 'इस वेबसाइट में कौन सी कैटेगरी हैं?' },
-    { label: 'GG PASS', query: 'GG PASS क्या है?' },
-    { label: '8-दिन एक्सचेंज', query: 'एक्सचेंज पॉलिसी क्या है?' },
-    { label: 'लाल साड़ी', query: 'लाल साड़ी दिखाओ' },
-  ],
-  'bn-IN': [
-    { label: 'নমস্কার!', query: 'নমস্কার' },
-    { label: 'কী কী ক্যাটাগরি', query: 'এই ওয়েবসাইটে কী কী ক্যাটাগরি পাওয়া যায়?' },
-    { label: 'GG PASS', query: 'GG PASS কী?' },
-    { label: '৮ দিন এক্সচেঞ্জ', query: 'এক্সচেঞ্জ পলিসি কী?' },
-    { label: 'লাল শাড়ি', query: 'লাল শাড়ি দেখাও' },
-  ],
-};
-
 export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   open,
   onClose,
@@ -103,6 +80,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   const [textInput, setTextInput] = useState('');
   const [micError, setMicError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [learningTick, setLearningTick] = useState(0);
   const [messages, setMessages] = useState<ChatMessageEntry<T>[]>(() => [
     {
       id: 'welcome-init',
@@ -117,6 +95,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const hasAutoGreetedRef = useRef(false);
   const hasUserInteractedRef = useRef(false);
+  const conversationMemoryRef = useRef<GgConversationMemory>({ turnCount: 0 });
   const voiceMutedRef = useRef(voiceMuted);
   voiceMutedRef.current = voiceMuted;
 
@@ -215,6 +194,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     setTextInput('');
     setMicError('');
     hasUserInteractedRef.current = false;
+    conversationMemoryRef.current = { turnCount: 0 };
     const nextWelcome = getWelcomeMessage(nextLang);
     setMessages([
       {
@@ -270,7 +250,13 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         isBangladesh,
         bdtRate,
         isFirstInteraction,
+        conversationMemory: conversationMemoryRef.current,
       });
+
+      if (evaluated.updatedMemory) {
+        conversationMemoryRef.current = evaluated.updatedMemory;
+      }
+      setLearningTick((n) => n + 1);
 
       const assistantMsgId = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setMessages((prev) => [
@@ -418,9 +404,13 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     onClose();
   };
 
-  if (!open) return null;
+  const quickPrompts = useMemo(
+    () => getAdaptiveQuickPrompts(language),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [language, learningTick]
+  );
 
-  const quickPrompts = QUICK_VOICE_PROMPTS[language];
+  if (!open) return null;
 
   return (
     <div
@@ -620,6 +610,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                             key={`${msg.id}-${item.id}`}
                             type="button"
                             onClick={() => {
+                              recordGgAiProductSelection(item.category);
+                              setLearningTick((n) => n + 1);
                               cancelSpeechSynthesis();
                               stopRecognition();
                               onSelectProduct(item);

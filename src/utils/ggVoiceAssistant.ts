@@ -5,6 +5,16 @@ import {
 } from './calculations';
 import { convertInrToBdt, formatBdt } from './region';
 import { scoreProductSearchMatch, SmartDiscoverableItem } from './smartDiscovery';
+import {
+  analyzeUserTone,
+  applyLearnedAndRegionalSynonyms,
+  GgConversationMemory,
+  GgUserTone,
+  readGgAiLearningProfile,
+  recordGgAiLearnedInteraction,
+} from './ggAiLearningEngine';
+
+export type { GgConversationMemory, GgUserTone };
 
 export type GgVoiceLanguage = 'en-IN' | 'hi-IN' | 'bn-IN';
 
@@ -52,7 +62,10 @@ export interface GgAssistantResult<T extends GgVoiceProductItem = GgVoiceProduct
   detectedGender?: GgGenderFilter;
   detectedPriceRange?: GgPriceRangeFilter;
   detectedSize?: string;
+  detectedColor?: string;
+  detectedTone?: GgUserTone;
   maxPrice?: number;
+  updatedMemory?: GgConversationMemory;
   spokenReply: string;
   displayReply: string;
 }
@@ -269,11 +282,16 @@ const STOP_FILLER_WORDS = new Set([
   'a', 'an', 'of', 'on', 'to', 'and', 'or', 'price', 'rupees', 'rs', 'inr', 'bdt',
   'taka', 'under', 'below', 'less', 'than', 'within', 'above', 'over', 'from', 'do',
   'have', 'any', 'is', 'there', 'available', 'stock', 'size', 'color', 'colour',
+  'among', 'these', 'those', 'which', 'one', 'ones', 'more', 'other', 'else', 'cheaper',
+  'lowest', 'lower', 'budget', 'affordable', 'tell', 'about', 'what', 'are',
   'dikhao', 'dikhaiye', 'chahiye', 'batao', 'karo', 'ke', 'andar', 'tak', 'wala',
   'wali', 'ka', 'ki', 'ko', 'dekhau', 'dekhao', 'chai', 'dao', 'er', 'modhye',
-  'niche', 'daam', 'ache', 'achhe', 'ki', 'kono', 'hai', 'kya', 'mil', 'milega',
+  'niche', 'daam', 'ache', 'achhe', 'kono', 'hai', 'kya', 'mil', 'milega',
+  'egulor', 'ogulor', 'etar', 'konta', 'kongulo', 'sosta', 'kom', 'aro',
   'টাকা', 'টাকার', 'মধ্যে', 'নিচে', 'উপরে', 'দেখাও', 'দিন', 'চাই', 'খুঁজে', 'আছে', 'কোনো',
+  'এগুলোর', 'ওগুলোর', 'এর', 'কোনটা', 'কোনগুলো', 'একটু', 'কম', 'দামে', 'সস্তা', 'আরো', 'ভালো',
   'दिखाओ', 'दिखाइए', 'चाहिए', 'बताओ', 'के', 'अंदर', 'तक', 'नीचे', 'रुपये', 'वाला', 'वाली', 'है', 'क्या',
+  'इनमें', 'उनमें', 'इसमें', 'कौन', 'सा', 'सी', 'से', 'सस्ता', 'और', 'कम',
 ]);
 
 const RELATED_CATEGORY_GROUPS: Record<string, readonly string[]> = {
@@ -393,6 +411,18 @@ function extractPriceConstraint(normalized: string): {
   return {};
 }
 
+const COLOR_TERM_REGEX =
+  /\b(red|pink|black|white|blue|green|yellow|gold|golden|maroon|purple|peach|orange|silver|navy|beige|brown|grey|gray|cream|emerald|crimson)\b/i;
+
+function extractColorConstraint(text: string): string | undefined {
+  const m = text.match(COLOR_TERM_REGEX);
+  if (!m) return undefined;
+  const c = m[1].toLowerCase();
+  if (c === 'golden') return 'gold';
+  if (c === 'gray') return 'grey';
+  return c;
+}
+
 function detectCategoryFromTerms(text: string): string | undefined {
   const lower = text.toLowerCase();
   const sortedCats = [...ALL_PRESET_PRODUCT_CATEGORIES].sort(
@@ -404,12 +434,12 @@ function detectCategoryFromTerms(text: string): string | undefined {
     }
   }
   const keywordCatMap: Array<[RegExp, string]> = [
-    [/\b(saree|sarees|banarasi|tant|organza saree)\b/i, 'Saree'],
-    [/\b(kurti|kurtis|anarkali|alia cut|naira cut)\b/i, 'Kurti'],
+    [/\b(saree|sarees|banarasi|tant|jamdani|kanjivaram|organza saree)\b/i, 'Saree'],
+    [/\b(kurti|kurtis|anarkali|alia cut|naira cut|salwar)\b/i, 'Kurti'],
     [/\b(lehenga|bridal|dulhan|wedding ethnic)\b/i, 'Bridal & Ethnic Wear'],
     [/\b(jewellery|jewelry|jhumka|earring|earrings|necklace|bangle|bangles|payel|anklet)\b/i, "Women's Jewellery"],
     [/\b(lipstick|kajal|eyeliner|mascara|foundation|makeup|blush|cosmetic|cosmetics)\b/i, 'Cosmetics & Beauty Products'],
-    [/\b(perfume|perfumes|fragrance|attar|mist|deodorant)\b/i, 'Perfumes & Fragrances'],
+    [/\b(perfume|perfumes|fragrance|attar|mist|deodorant|scent)\b/i, 'Perfumes & Fragrances'],
     [/\b(handbag|sling bag|tote|wallet|clutch|purse)\b/i, 'Bags & Wallets'],
     [/\b(backpack|duffel)\b/i, 'Bags & Backpacks'],
     [/\b(heels|sandals|jutti|kolhapuri|shoes|sneakers|loafers|boots|footwear)\b/i, 'Shoes'],
@@ -514,21 +544,107 @@ function detectConversationalIntent(
   };
 }
 
-function buildFaqResponse(
+function buildLiveCatalogSummary<T extends GgVoiceProductItem>(
+  catalogItems: T[],
+  mentionedCategory?: string
+): {
+  totalActive: number;
+  inStockCount: number;
+  categoryCount: number;
+  topCategoriesText: string;
+  minPrice: number;
+  maxPrice: number;
+  discountedCount: number;
+  catInStockCount: number;
+  catMinPrice: number;
+  catMaxPrice: number;
+  catSizesText: string;
+} {
+  const inStock = catalogItems.filter(isItemInStock);
+  const categories = Array.from(
+    new Set(inStock.map((it) => it.category).filter(Boolean))
+  );
+  const prices = inStock.map((it) => Number(it.price)).filter((p) => p > 0);
+  const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+  const maxPrice = prices.length > 0 ? Math.max(...prices) : 0;
+  const discountedCount = inStock.filter(
+    (it) => it.originalPrice && it.originalPrice > it.price
+  ).length;
+
+  const catItems = mentionedCategory
+    ? inStock.filter((it) => it.category === mentionedCategory)
+    : [];
+  const catPrices = catItems.map((it) => Number(it.price)).filter((p) => p > 0);
+  const catSizes = Array.from(
+    new Set(
+      catItems
+        .flatMap((it) =>
+          String(it.size || '')
+            .split(/[\s,/|-]+/)
+            .map((s) => s.trim().toUpperCase())
+        )
+        .filter((s) => s.length > 0 && s.length <= 6)
+    )
+  ).slice(0, 6);
+
+  return {
+    totalActive: catalogItems.length,
+    inStockCount: inStock.length,
+    categoryCount: categories.length,
+    topCategoriesText: categories.slice(0, 7).join(', '),
+    minPrice,
+    maxPrice,
+    discountedCount,
+    catInStockCount: catItems.length,
+    catMinPrice: catPrices.length > 0 ? Math.min(...catPrices) : 0,
+    catMaxPrice: catPrices.length > 0 ? Math.max(...catPrices) : 0,
+    catSizesText: catSizes.join(', '),
+  };
+}
+
+function buildFaqResponse<T extends GgVoiceProductItem>(
   lower: string,
-  lang: GgVoiceLanguage
+  lang: GgVoiceLanguage,
+  catalogItems: T[],
+  tone: GgUserTone
 ): { action: GgAssistantActionType; spokenReply: string; displayReply: string } | null {
+  const summary = buildLiveCatalogSummary(catalogItems);
+  const empathy =
+    tone === 'frustrated'
+      ? lang === 'bn-IN'
+        ? 'আপনার অসুবিধার জন্য সত্যিই দুঃখিত — চিন্তা করবেন না, এখনই সমাধান বলে দিচ্ছি। '
+        : lang === 'hi-IN'
+        ? 'असुविधा के लिए हमें खेद है — चिंता न करें, मैं तुरंत सही जानकारी दे रही हूँ। '
+        : "I'm really sorry for the trouble — let me help you right away. "
+      : '';
+
   if (
-    /\b(reset|clear all|clear filter|clear search|show all products|all products)\b/i.test(lower) ||
-    /(সব দেখাও|সব প্রোডাক্ট|फिल्टर हटाओ|सब दिखाओ)/i.test(lower)
+    (/\b(reset|clear all|clear filter|clear search|show all products|all products|start over|new search)\b/i.test(
+      lower
+    ) &&
+      !/\b(password|otp|account|pin)\b/i.test(lower)) ||
+    /(সব দেখাও|সব প্রোডাক্ট|নতুন করে শুরু|फिल्टर हटाओ|सब दिखाओ)/i.test(lower)
   ) {
     const reply =
       lang === 'hi-IN'
         ? 'सभी फ़िल्टर हटा दिए गए हैं। अब आप पूरा कैटलॉग देख सकते हैं।'
         : lang === 'bn-IN'
         ? 'সব ফিল্টার রিসেট করা হয়েছে। এখন আপনি glamourgalleria.top-এর সব প্রোডাক্ট দেখতে পারবেন।'
-        : 'Cleared all filters so you can browse the entire active collection on glamourgalleria.top.';
+        : 'Cleared all filters so you can explore the full live collection on glamourgalleria.top.';
     return { action: 'reset', spokenReply: reply, displayReply: reply };
+  }
+
+  if (
+    /\b(offers mail|offer mail|email offers|mail offers)\b/i.test(lower) ||
+    /(অফার মেল|অফার মেইল|ऑफर मेल)/i.test(lower)
+  ) {
+    const reply =
+      lang === 'hi-IN'
+        ? `glamourgalleria.top पर Offers Mail के ज़रिए कस्टमर्स को लेटेस्ट सेल और खास डिस्काउंट की जानकारी सीधे मिलती है! अभी हमारे स्टोर में ${summary.discountedCount} प्रोडक्ट्स पर शानदार डिस्काउंट चल रहा है।`
+        : lang === 'bn-IN'
+        ? `glamourgalleria.top-এর Offers Mail-এর মাধ্যমে গ্রাহকরা সরাসরি নতুন সেল ও এক্সক্লুসিভ ডিসকাউন্টের খবর পান! এই মুহূর্তে স্টোরে ${summary.discountedCount}টি প্রোডাক্টে লাইভ ডিসকাউন্ট চলছে।`
+        : `Our Offers Mail keeps shoppers updated with fresh deals on glamourgalleria.top! Right now we also have ${summary.discountedCount} live discounted items in stock ready to explore.`;
+    return { action: 'offers', spokenReply: reply, displayReply: reply };
   }
 
   if (
@@ -537,10 +653,10 @@ function buildFaqResponse(
   ) {
     const reply =
       lang === 'hi-IN'
-        ? 'यहाँ glamourgalleria.top के आज के खास डिस्काउंट और ऑफ़र प्रोडक्ट्स दिखाए जा रहे हैं।'
+        ? `यहाँ glamourgalleria.top के आज के ${summary.discountedCount || ''} खास डिस्काउंट और ऑफ़र प्रोडक्ट्स दिखाए जा रहे हैं।`
         : lang === 'bn-IN'
-        ? 'এখন glamourgalleria.top-এর আজকের সেরা ডিসকাউন্ট ও অফার প্রোডাক্টগুলো দেখানো হচ্ছে।'
-        : 'Here are the top active discount deals on glamourgalleria.top right now!';
+        ? `এখন glamourgalleria.top-এর আজকের সেরা ডিসকাউন্ট ও অফার প্রোডাক্টগুলো দেখানো হচ্ছে।`
+        : `Here are the top active discount deals on glamourgalleria.top right now!`;
     return { action: 'offers', spokenReply: reply, displayReply: reply };
   }
 
@@ -557,6 +673,40 @@ function buildFaqResponse(
     return { action: 'cart', spokenReply: reply, displayReply: reply };
   }
 
+  // Visual / Camera Image Search feature question
+  if (
+    /\b(camera|visual search|image search|photo search|search by photo|upload photo to search)\b/i.test(
+      lower
+    ) ||
+    /(ক্যামেরা সার্চ|ছবি দিয়ে খোঁজা|ফটো সার্চ|कैमरा सर्च|फोटो से खोज)/i.test(lower)
+  ) {
+    const reply =
+      lang === 'hi-IN'
+        ? 'जी हाँ! ऊपर सर्च बार में GG AI के बिल्कुल पास कैमरा आइकन है — उस पर टैप करके आप किसी भी ड्रेस, साड़ी, ज्वेलरी या जूते की फ़ोटो अपलोड या क्लिक करके उससे मिलते-जुलते प्रोडक्ट तुरंत ढूँढ सकते हैं।'
+        : lang === 'bn-IN'
+        ? 'হ্যাঁ অবশ্যই! উপরে সার্চ বারে GG AI-এর ঠিক পাশেই ক্যামেরা বাটন আছে — সেখানে যেকোনো পোশাক, শাড়ি, গয়না বা জুতোর ছবি আপলোড করলে বা তুললে রঙ ও স্টাইল মিলিয়ে একই রকম প্রোডাক্ট খুঁজে পাবেন।'
+        : 'Yes! Tap the Camera icon right beside GG AI inside the storefront search bar to upload or snap any photo — our visual search detects the category, style, and colors to find closely matching products automatically.';
+    return { action: 'faq', spokenReply: reply, displayReply: reply };
+  }
+
+  // Account Login, Google Sign-In, Phone/Password, & Email OTP Recovery
+  if (
+    /\b(login|log in|sign in|signup|sign up|register|create account|forgot password|reset password|otp|google sign|phone login)\b/i.test(
+      lower
+    ) ||
+    /(লগইন|সাইন ইন|অ্যাকাউন্ট খুল|রেজিস্টার|পাসওয়ার্ড ভুলে|ওটিপি|लॉगिन|साइन इन|रजिस्टर|पासवर्ड भूल|ओटीपी)/i.test(
+      lower
+    )
+  ) {
+    const reply =
+      lang === 'hi-IN'
+        ? 'glamourgalleria.top पर आप Google Sign-In से एक क्लिक में लॉगिन कर सकते हैं, या अपने मोबाइल नंबर और पासवर्ड से नया अकाउंट बना सकते हैं। अगर पासवर्ड भूल जाएँ, तो Email OTP वेरिफिकेशन से आसानी से रीसेट भी कर सकते हैं।'
+        : lang === 'bn-IN'
+        ? 'glamourgalleria.top-এ আপনি Google Sign-In দিয়ে এক ক্লিকে লগইন করতে পারবেন, অথবা ফোন নম্বর ও পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি করতে পারবেন। পাসওয়ার্ড ভুলে গেলে Email OTP-এর মাধ্যমে সহজেই রিসেট করা যায়।'
+        : 'You can sign in seamlessly on glamourgalleria.top using Google Sign-In or your Phone Number & Password! New shoppers can register in seconds, and if you ever forget your password, our Email OTP recovery helps you reset it safely.';
+    return { action: 'faq', spokenReply: reply, displayReply: reply };
+  }
+
   // Track orders & My Orders
   if (
     /\b(track order|track my order|open my orders|my order|my orders|order status|order tracking|where is my order)\b/i.test(
@@ -567,27 +717,31 @@ function buildFaqResponse(
     )
   ) {
     const reply =
-      lang === 'hi-IN'
+      empathy +
+      (lang === 'hi-IN'
         ? 'आप अपने साइन्ड-इन अकाउंट के My Orders सेक्शन से लाइव डिलीवरी स्टेटस ट्रैक कर सकते हैं, ऑर्डर डिटेल्स देख सकते हैं और डिलीवरी के बाद 8-दिन के एक्सचेंज की रिक्वेस्ट भी कर सकते हैं।'
         : lang === 'bn-IN'
         ? 'আপনি আপনার সাইন-ইন করা অ্যাকাউন্টের My Orders সেকশন থেকে সরাসরি লাইভ অর্ডার স্ট্যাটাস ট্র্যাক করতে পারবেন এবং ডেলিভারির পর ৮ দিনের এক্সচেঞ্জ অনুরোধও করতে পারবেন।'
-        : 'You can track live delivery status anytime from My Orders inside your signed-in glamourgalleria.top customer account, where you can also manage 8-day exchange requests after delivery.';
+        : 'You can track live delivery status anytime from My Orders inside your signed-in glamourgalleria.top customer account, where you can also manage 8-day exchange requests after delivery.');
     return { action: 'orders', spokenReply: reply, displayReply: reply };
   }
 
-  // 8-Day Exchange Policy with Photo Upload Support
+  // 8-Day Exchange Policy with Photo Upload Proof
   if (
-    /\b(return|exchange|refund|policy|damaged|wrong item|photo upload)\b/i.test(lower) ||
-    /(রিটার্ন|এক্সচেঞ্জ|ফেরত|পলিসি|নিয়ম|ছবি আপলোড|रिटर्न|एक्सचेंज|पॉलिसी|फोटो अपलोड)/i.test(
+    /\b(return|exchange|refund|policy|damaged|wrong item|photo proof|photo upload)\b/i.test(
+      lower
+    ) ||
+    /(রিটার্ন|এক্সচেঞ্জ|ফেরত|বদল|পলিসি|নিয়ম|ছবি আপলোড|रिटर्न|एक्सचेंज|वापसी|पॉलिसी|फोटो अपलोड)/i.test(
       lower
     )
   ) {
     const reply =
-      lang === 'hi-IN'
-        ? 'glamourgalleria.top पर डिलीवरी के बाद 8-दिन की आसान एक्सचेंज पॉलिसी मिलती है। आप अपने अकाउंट के My Orders से फोटो अपलोड और व्हाट्सऐप नंबर के साथ सीधे एक्सचेंज रिक्वेस्ट सबमिट कर सकते हैं!'
+      empathy +
+      (lang === 'hi-IN'
+        ? 'glamourgalleria.top पर डिलीवरी के बाद 8-दिन की आसान एक्सचेंज पॉलिसी मिलती है। आप अपने अकाउंट के My Orders से फोटो प्रूफ़ अपलोड और व्हाट्सऐप नंबर के साथ सीधे एक्सचेंज रिक्वेस्ट सबमिट कर सकते हैं!'
         : lang === 'bn-IN'
-        ? 'glamourgalleria.top-এ ডেলিভারির পর ৮ দিনের সহজ এক্সচেঞ্জ পলিসি রয়েছে। আপনি My Orders-এ গিয়ে প্রোডাক্টের ছবি আপলোড ও হোয়াটসঅ্যাপ নম্বর দিয়ে সরাসরি এক্সচেঞ্জের অনুরোধ করতে পারবেন।'
-        : 'glamourgalleria.top offers an 8-day easy exchange policy after delivery! Simply open My Orders in your customer account, upload photos of the product, add your WhatsApp number, and submit your exchange request.';
+        ? 'glamourgalleria.top-এ ডেলিভারির পর ৮ দিনের সহজ এক্সচেঞ্জ পলিসি রয়েছে। আপনি My Orders-এ গিয়ে প্রোডাক্টের ছবি (ফটো প্রুফ) ও হোয়াটসঅ্যাপ নম্বর দিয়ে সরাসরি এক্সচেঞ্জের অনুরোধ করতে পারবেন।'
+        : 'glamourgalleria.top provides an 8-day easy exchange policy after delivery! Just open My Orders in your customer account, upload photo proof of the item, add your WhatsApp number, and submit your request.');
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
@@ -602,17 +756,17 @@ function buildFaqResponse(
   ) {
     const reply =
       lang === 'hi-IN'
-        ? 'हमारे GG PASS की कीमत केवल ₹99 है और यह 28 दिनों के लिए वैलिड रहता है। एक बार एक्टिव होने पर यह एलिजिबल ऑर्डर्स पर ₹0 डिलीवरी चार्ज (फ्री डिलीवरी) का लाभ देता है! आप अपने कस्टमर अकाउंट से GG PASS एक्टिवेट कर सकते हैं।'
+        ? 'हमारे GG PASS मेंबरशिप की कीमत केवल ₹99 है और यह 28 दिनों के लिए वैलिड रहता है। एक बार एक्टिव होने पर आपको एलिजिबल ऑर्डर्स पर ₹0 डिलीवरी चार्ज (फ्री डिलीवरी) का लाभ मिलता है।'
         : lang === 'bn-IN'
-        ? 'আমাদের GG PASS মেম্বারশিপ মাত্র ₹99 এবং এর মেয়াদ ২৮ দিন। অ্যাক্টিভেট করলে যোগ্য অর্ডারগুলোতে ফ্রি ডেলিভারি (₹0 ডেলিভারি চার্জ) সুবিধা পাবেন। সাইন-ইন করা অ্যাকাউন্ট থেকেই এটি চালু করা যায়।'
-        : 'Our GG PASS membership is ₹99 for 28 days and unlocks Free Delivery on eligible orders! Once activated and verified from your signed-in customer account, you enjoy ₹0 delivery charges for the full 28-day pass period.';
+        ? 'আমাদের GG PASS মেম্বারশিপ কার্ডের দাম মাত্র ₹99 এবং এর মেয়াদ ২৮ দিন। অ্যাক্টিভেট করলে যোগ্য অর্ডারগুলোতে ফ্রি ডেলিভারি (₹0 ডেলিভারি চার্জ) সুবিধা পাবেন। সাইন-ইন করা অ্যাকাউন্ট থেকেই এটি চালু করা যায়।'
+        : 'Our GG PASS membership card is ₹99 for 28 days and unlocks Free Delivery on eligible orders! Once activated and verified from your signed-in customer account, you enjoy ₹0 delivery charges for 28 days.';
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
   // Payment Methods (COD / Online Checkout)
   if (
     /\b(cod|cash on delivery|payment|pay|upi|checkout|online payment)\b/i.test(lower) ||
-    /(ক্যাশ অন ডেলিভারি|পেমেন্ট|অনলাইন পেমেন্ট|চেকআউট|টাকা দেবো|कैश ऑन डिलीवरी|पेमेंट|ऑनलाइन पेमेंट|यूपीआई)/i.test(
+    /(ক্যাশ অন ডেলিভারি|পেমেন্ট|অনলাইন পেমেন্ট|চেকআউট|টাকা দেবো|হাতে টাকা|कैश ऑन डिलीवरी|पेमेंट|ऑनलाइन पेमेंट|यूपीआई)/i.test(
       lower
     )
   ) {
@@ -621,7 +775,7 @@ function buildFaqResponse(
         ? 'glamourgalleria.top पर आप कैश ऑन डिलीवरी (COD) और ऑनलाइन UPI पेमेंट दोनों तरीकों से सुरक्षित चेकआउट कर सकते हैं। GG PASS के साथ एलिजिबल ऑर्डर्स पर फ्री डिलीवरी भी मिलती है।'
         : lang === 'bn-IN'
         ? 'glamourgalleria.top-এ আপনি ক্যাশ অন ডেলিভারি (COD) এবং অনলাইন UPI চেকআউট—উভয় মাধ্যমেই সহজে অর্ডার করতে পারবেন। সাথে যোগ্য অর্ডারে GG PASS ফ্রি ডেলিভারি সুবিধাও রয়েছে।'
-        : 'glamourgalleria.top supports both Cash on Delivery (COD) and convenient online UPI checkout! Simply add items to your cart and choose your preferred payment method at checkout.';
+        : 'glamourgalleria.top supports both Cash on Delivery (COD) and secure online checkout via UPI! Just add products to your cart and pick your preferred payment option at checkout.';
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
@@ -635,15 +789,51 @@ function buildFaqResponse(
     )
   ) {
     const reply =
-      lang === 'hi-IN'
-        ? 'सहायता के लिए आप अपने कस्टमर अकाउंट के Support Chat में मैसेज भेज सकते हैं या My Orders से फोटो के साथ एक्सचेंज/हेल्प रिक्वेस्ट सबमिट कर सकते हैं। हमारी टीम व्हाट्सऐप और सपोर्ट टिकट के ज़रिए तुरंत मदद करती है।'
+      empathy +
+      (lang === 'hi-IN'
+        ? 'सहायता के लिए आप अपने कस्टमर अकाउंट के Support Chat में मैसेज भेज सकते हैं या My Orders से फोटो के साथ एक्सचेंज/हेल्प रिक्वेस्ट सबमिट कर सकते हैं।'
         : lang === 'bn-IN'
-        ? 'যেকোনো সাহায্যের জন্য আপনার অ্যাকাউন্টের Support Chat-এ মেসেজ করতে পারেন অথবা My Orders থেকে ছবি আপলোড করে সরাসরি এক্সচেঞ্জ বা হেল্প রিকোয়েস্ট পাঠাতে পারেন।'
-        : 'For help with orders, sizing, or exchanges, open Support Chat inside your customer account on glamourgalleria.top or submit an exchange/help request with photos directly from My Orders.';
+        ? 'যেকোনো সাহায্যের জন্য আপনার অ্যাকাউন্টের Support Chat-এ মেসেজ করতে পারেন অথবা My Orders থেকে ছবি আপলোড করে সরাসরি এক্সচেঞ্জ বা হেল্প রিক्वेস্ট পাঠাতে পারেন।'
+        : 'For help with any order, size, or exchange, open Support Chat inside your customer account on glamourgalleria.top or submit a help/exchange request with photos from My Orders.');
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
-  // Website Overview & Available Categories
+  // Live Inventory / Price Range / Available Sizes for a Category or Whole Store
+  const mentionedCat = detectCategoryFromTerms(lower);
+  const isLiveCatalogStatsQuestion =
+    /\b(how many|stock count|price range|starting price|available sizes|what sizes|how much does|total products)\b/i.test(
+      lower
+    ) ||
+    /(কতগুলো|কয়টা|কত টাকা থেকে|কোন কোন সাইজ|স্টকে কত|দাম কত থেকে|कितने प्रोडक्ट|प्राइस रेंज|कौन से साइज|कीमत कहाँ से)/i.test(
+      lower
+    );
+
+  if (isLiveCatalogStatsQuestion) {
+    if (mentionedCat) {
+      const catStats = buildLiveCatalogSummary(catalogItems, mentionedCat);
+      if (catStats.catInStockCount > 0) {
+        const sizeNote = catStats.catSizesText
+          ? ` Sizes in stock: ${catStats.catSizesText}.`
+          : '';
+        const reply =
+          lang === 'hi-IN'
+            ? `अभी हमारे पास ${mentionedCat} के ${catStats.catInStockCount} प्रोडक्ट्स इन-स्टॉक हैं, कीमत ₹${catStats.catMinPrice} से ₹${catStats.catMaxPrice} तक है।${catStats.catSizesText ? ` उपलब्ध साइज़: ${catStats.catSizesText}।` : ''} क्या मैं आपको ये दिखाऊँ?`
+            : lang === 'bn-IN'
+            ? `এই মুহূর্তে আমাদের স্টোরে ${mentionedCat}-এর ${catStats.catInStockCount}টি প্রোডাক্ট ইন-স্টক আছে, দাম ₹${catStats.catMinPrice} থেকে ₹${catStats.catMaxPrice} পর্যন্ত।${catStats.catSizesText ? ` উপলব্ধ সাইজ: ${catStats.catSizesText}।` : ''} চাইলে এখনই দেখিয়ে দিতে পারি!`
+            : `We currently have ${catStats.catInStockCount} in-stock items in ${mentionedCat}, priced from ₹${catStats.catMinPrice} to ₹${catStats.catMaxPrice}.${sizeNote} Want me to show you the top picks?`;
+        return { action: 'faq', spokenReply: reply, displayReply: reply };
+      }
+    }
+    const storeReply =
+      lang === 'hi-IN'
+        ? `अभी glamourgalleria.top पर ${summary.inStockCount} इन-स्टॉक प्रोडक्ट्स ${summary.categoryCount} कैटेगरी में उपलब्ध हैं, कीमत ₹${summary.minPrice} से शुरू होती है और ${summary.discountedCount} आइटम्स पर डिस्काउंट चल रहा है।`
+        : lang === 'bn-IN'
+        ? `এই মুহূর্তে glamourgalleria.top-এ ${summary.categoryCount}টি ক্যাটাগরিতে মোট ${summary.inStockCount}টি প্রোডাক্ট ইন-স্টক আছে, দাম শুরু হচ্ছে মাত্র ₹${summary.minPrice} থেকে এবং ${summary.discountedCount}টি প্রোডাক্টে চলছে বিশেষ ছাড়!`
+        : `Right now glamourgalleria.top has ${summary.inStockCount} in-stock products across ${summary.categoryCount} active categories, starting at ₹${summary.minPrice} (with ${summary.discountedCount} items currently on discount).`;
+    return { action: 'faq', spokenReply: storeReply, displayReply: storeReply };
+  }
+
+  // Website Overview & Available Categories (using live catalog data)
   if (
     /\b(categories|category|what do you sell|what is this website|about website|about site|about glamourgalleria|glamour galleria|glamourgalleria)\b/i.test(
       lower
@@ -652,12 +842,19 @@ function buildFaqResponse(
       lower
     )
   ) {
+    const liveCatList = summary.topCategoriesText
+      ? summary.topCategoriesText
+      : "Sarees, Kurtis & Ethnic Wear, Winter Wear, Tops, Shoes, Cosmetics, Perfumes, and Women's Jewellery";
+    const priceSnippet =
+      summary.inStockCount > 0 && summary.minPrice > 0
+        ? ` (${summary.inStockCount} live items in stock starting at ₹${summary.minPrice})`
+        : '';
     const reply =
       lang === 'hi-IN'
-        ? 'glamourgalleria.top आपका फैशन और लाइफस्टाइल स्टोर है! यहाँ महिलाओं और पुरुषों के लिए साड़ी, कुर्ती व एथनिक वियर, विंटर वियर, टॉप्स, जूते, कॉस्मेटिक्स, परफ्यूम और ज्वेलरी उपलब्ध हैं — साथ ही कैश ऑन डिलीवरी, GG PASS फ्री डिलीवरी और 8-दिन की एक्सचेंज सुविधा भी मिलती है।'
+        ? `glamourgalleria.top आपका फैशन और लाइफस्टाइल स्टोर है! अभी यहाँ ${summary.inStockCount} प्रोडक्ट्स स्टॉक में हैं — मुख्य कैटेगरी: ${liveCatList} (कीमत ₹${summary.minPrice} से शुरू), साथ ही COD व ऑनलाइन पेमेंट, ₹99 GG PASS, कैमरा सर्च और 8-दिन की एक्सचेंज सुविधा मिलती है।`
         : lang === 'bn-IN'
-        ? 'glamourgalleria.top হলো আপনার পছন্দের ফ্যাশন ও লাইফস্টাইল স্টোর! এখানে নারী ও পুরুষদের ফ্যাশন, শাড়ি, কুর্তি ও এথনিক ওয়্যার, উইন্টার ওয়্যার, টপস, জুতো, কসমেটিকস, পারফিউম এবং জুয়েলারি পাওয়া যায় — সাথে ক্যাশ অন ডেলিভারি, GG PASS ও ৮ দিনের এক্সচেঞ্জ সুবিধা রয়েছে।'
-        : "Welcome to glamourgalleria.top (Glamour Galleria)! We offer Women's & Men's fashion, Sarees, Kurtis & Ethnic Wear, Winter Wear, Tops, Shoes, Cosmetics, Perfumes, and Jewellery — backed by COD & online checkout, ₹99 28-day GG PASS benefits, and our 8-day photo exchange policy.";
+        ? `glamourgalleria.top হলো আপনার পছন্দের ফ্যাশন ও লাইফস্টাইল স্টোর! এখানে নারী ও পুরুষদের ফ্যাশন, শাড়ি, কুর্তি, উইন্টার ওয়্যার, টপস, জুতো, কসমেটিকস, পারফিউম ও জুয়েলারি-সহ ${summary.inStockCount}টি প্রোডাক্ট ইন-স্টক আছে (দাম শুরু ₹${summary.minPrice} থেকে)। সাথে থাকছে COD, ₹99 GG PASS, ক্যামেরা সার্চ ও ৮ দিনের এক্সচেঞ্জ সুবিধা।`
+        : `Welcome to glamourgalleria.top (Glamour Galleria)! We offer Women's & Men's fashion, Sarees, Kurtis & Ethnic Wear, Winter Wear, Tops, Shoes, Cosmetics, Perfumes, and Jewellery — including ${liveCatList}${priceSnippet}. Plus COD & online checkout, ₹99 28-day GG PASS, visual camera search, and 8-day photo exchange!`;
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
@@ -699,6 +896,51 @@ function buildPersuasiveReason<T extends GgVoiceProductItem>(
   return parts.slice(0, 3).join(' · ');
 }
 
+function applyToneToProductReply(
+  baseReply: string,
+  tone: GgUserTone,
+  lang: GgVoiceLanguage,
+  isFollowUpRefinement: boolean
+): string {
+  if (isFollowUpRefinement) {
+    const contextIntro =
+      lang === 'bn-IN'
+        ? 'আগের পছন্দের সাথে মিলিয়ে ফিল্টার করলাম — '
+        : lang === 'hi-IN'
+        ? 'आपकी पिछली पसंद के हिसाब से फ़िल्टर किया है — '
+        : 'Narrowing down from your earlier picks — ';
+    return `${contextIntro}${baseReply}`;
+  }
+  if (tone === 'confused') {
+    const intro =
+      lang === 'bn-IN'
+        ? 'একদম চিন্তা করবেন না, আমি সেরাটা বেছে দিচ্ছি — '
+        : lang === 'hi-IN'
+        ? 'बिल्कुल चिंता न करें, मैं आपके लिए सही विकल्प चुन देती हूँ — '
+        : 'No worries at all, let me help you decide — ';
+    return `${intro}${baseReply}`;
+  }
+  if (tone === 'urgent') {
+    const intro =
+      lang === 'bn-IN'
+        ? 'তাড়াতাড়ি দরকার বুঝেছি — '
+        : lang === 'hi-IN'
+        ? 'आपको जल्दी चाहिए, इसलिए तुरंत तैयार विकल्प देखें — '
+        : 'Got it, you need this soon — ';
+    return `${intro}${baseReply}`;
+  }
+  if (tone === 'price_sensitive') {
+    const intro =
+      lang === 'bn-IN'
+        ? 'বাজেটের মধ্যে সেরা ডিল খুঁজে দিলাম — '
+        : lang === 'hi-IN'
+        ? 'आपके बजट के हिसाब से शानदार बचत वाले विकल्प — '
+        : 'Picked great-value options with your budget in mind — ';
+    return `${intro}${baseReply}`;
+  }
+  return baseReply;
+}
+
 export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
   rawText: string;
   language: GgVoiceLanguage;
@@ -707,9 +949,12 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
   isBangladesh?: boolean;
   bdtRate?: number;
   isFirstInteraction?: boolean;
+  conversationMemory?: GgConversationMemory;
   externalResponder?: GgExternalAiResponder;
 }): Promise<GgAssistantResult<T>> {
   const result = await evaluateGgAiVoiceQuery(params);
+
+  let finalResult = result;
   if (
     params.isFirstInteraction &&
     result.userQuery &&
@@ -721,13 +966,14 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
         : result.replyLanguage === 'hi-IN'
         ? 'नमस्ते, glamourgalleria.top में आपका स्वागत है! '
         : 'Hello, welcome to glamourgalleria.top! ';
-    return {
+    finalResult = {
       ...result,
       spokenReply: `${prefix}${result.spokenReply}`,
       displayReply: `${prefix}${result.displayReply}`,
     };
   }
-  return result;
+
+  return finalResult;
 }
 
 async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
@@ -738,6 +984,7 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
   isBangladesh?: boolean;
   bdtRate?: number;
   isFirstInteraction?: boolean;
+  conversationMemory?: GgConversationMemory;
   externalResponder?: GgExternalAiResponder;
 }): Promise<GgAssistantResult<T>> {
   const {
@@ -747,11 +994,16 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
     currencySymbol = '₹',
     isBangladesh = false,
     bdtRate = 1.4,
+    conversationMemory,
     externalResponder,
   } = params;
 
+  const learningProfile = readGgAiLearningProfile();
   const userQuery = String(rawText || '').trim();
   const replyLanguage = resolveEffectiveLanguage(userQuery, language);
+  const detectedTone = analyzeUserTone(userQuery);
+
+  const prevMemory: GgConversationMemory = conversationMemory || { turnCount: 0 };
 
   if (!userQuery) {
     const emptyMsg = getWelcomeMessage(replyLanguage);
@@ -764,6 +1016,8 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
       recommendedReasons: {},
       totalMatchCount: 0,
       isAlternativeRecommendation: false,
+      detectedTone,
+      updatedMemory: prevMemory,
       spokenReply: emptyMsg,
       displayReply: emptyMsg,
     };
@@ -781,6 +1035,8 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
       recommendedReasons: {},
       totalMatchCount: 0,
       isAlternativeRecommendation: false,
+      detectedTone,
+      updatedMemory: { ...prevMemory, turnCount: prevMemory.turnCount + 1 },
       spokenReply: convIntent.reply,
       displayReply: convIntent.reply,
     };
@@ -788,19 +1044,32 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
 
   const effectiveInput = convIntent.remainderAfterGreeting || userQuery;
 
-  // Normalize Hindi/Bengali scripts & digits into searchable catalog language
+  // Normalize digits, built-in multilingual terms, AND learned regional Banglish/Hinglish synonyms
   let translated = normalizeBengaliHindiDigits(effectiveInput);
   for (const [pattern, replacement] of MULTILINGUAL_TERM_MAP) {
     translated = translated.replace(pattern, ` ${replacement} `);
   }
+  translated = applyLearnedAndRegionalSynonyms(translated, learningProfile);
   const lowerTranslated = translated.replace(/\s+/g, ' ').trim().toLowerCase();
 
-  // 2. Check store intent / FAQ commands
+  // 2. Check store intent & live-catalog Website Knowledge Base
   const faqMatch = buildFaqResponse(
     `${effectiveInput.toLowerCase()} ${lowerTranslated}`,
-    replyLanguage
+    replyLanguage,
+    catalogItems,
+    detectedTone
   );
   if (faqMatch && faqMatch.action !== 'offers') {
+    const nextMemory: GgConversationMemory =
+      faqMatch.action === 'reset'
+        ? { turnCount: prevMemory.turnCount + 1 }
+        : { ...prevMemory, lastAction: faqMatch.action, turnCount: prevMemory.turnCount + 1 };
+    recordGgAiLearnedInteraction({
+      rawQuery: effectiveInput,
+      language: replyLanguage,
+      action: faqMatch.action,
+      matchedTokensCount: 0,
+    });
     return {
       action: faqMatch.action,
       replyLanguage,
@@ -810,36 +1079,100 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
       recommendedReasons: {},
       totalMatchCount: 0,
       isAlternativeRecommendation: false,
+      detectedTone,
+      updatedMemory: nextMemory,
       spokenReply: faqMatch.spokenReply,
       displayReply: faqMatch.displayReply,
     };
   }
 
-  const { priceRangeFilter, maxPrice, minPrice } =
-    extractPriceConstraint(lowerTranslated);
-  const detectedSize = extractSizeConstraint(lowerTranslated);
+  const rawPrice = extractPriceConstraint(lowerTranslated);
+  let priceRangeFilter = rawPrice.priceRangeFilter;
+  let maxPrice = rawPrice.maxPrice;
+  let minPrice = rawPrice.minPrice;
 
-  let detectedGender: GgGenderFilter | undefined;
+  const rawSize = extractSizeConstraint(lowerTranslated);
+  const rawColor = extractColorConstraint(lowerTranslated);
+
+  let rawGender: GgGenderFilter | undefined;
   if (/\b(women|woman|womens|ladies|girl|girls)\b/i.test(lowerTranslated)) {
-    detectedGender = 'women';
+    rawGender = 'women';
   } else if (/\b(men|man|mens|gents|boy|boys)\b/i.test(lowerTranslated)) {
-    detectedGender = 'men';
+    rawGender = 'men';
   } else if (/\b(unisex|both)\b/i.test(lowerTranslated)) {
-    detectedGender = 'unisex';
+    rawGender = 'unisex';
   }
 
-  const detectedCategory = detectCategoryFromTerms(lowerTranslated);
+  const rawDetectedCategory = detectCategoryFromTerms(lowerTranslated);
 
-  const cleanTokens = lowerTranslated
+  const rawCleanTokens = lowerTranslated
     .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
     .split(/\s+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2 && !STOP_FILLER_WORDS.has(t))
     .filter((t) => !(maxPrice && t === String(maxPrice)))
     .filter((t) => !(minPrice && t === String(minPrice)))
-    .filter((t) => !(detectedSize && t.toUpperCase() === detectedSize));
+    .filter((t) => !(rawSize && t.toUpperCase() === rawSize));
 
-  const uniqueTokens = Array.from(new Set(cleanTokens));
+  const hasExplicitRefinementPhrase =
+    /\b(among these|from these|out of these|within these|in those|which one|which of these|any cheaper|cheaper one|lower price|less than that|more like)\b/i.test(
+      lowerTranslated
+    ) ||
+    /(এগুলোর মধ্যে|ওগুলোর মধ্যে|এর মধ্যে|এদের মধ্যে|সবচেয়ে কম দামে|কম দামে কোনটা|ইনমে সে|इनमें से|उनमें से|इससे सस्ता)/i.test(
+      `${effectiveInput} ${lowerTranslated}`
+    );
+
+  const isCheaperFollowUp =
+    /\b(cheaper|cheapest|lower price|low price|kom dame|sosta)\b/i.test(lowerTranslated) ||
+    /(কম দাম|সস্তা|কম টাকা|कम दाम|सस्ता)/i.test(effectiveInput);
+
+  const hasPreviousContext = Boolean(
+    prevMemory.category || prevMemory.color || prevMemory.gender
+  );
+
+  // Follow-up triggers when user keeps the previous item/category context and refines price, size, color, or gender
+  const isFollowUpRefinement = Boolean(
+    hasPreviousContext &&
+      !rawDetectedCategory &&
+      (hasExplicitRefinementPhrase ||
+        ((maxPrice !== undefined ||
+          minPrice !== undefined ||
+          rawSize !== undefined ||
+          rawColor !== undefined ||
+          rawGender !== undefined ||
+          isCheaperFollowUp) &&
+          rawCleanTokens.length <= 2))
+  );
+
+  const detectedCategory =
+    rawDetectedCategory || (isFollowUpRefinement ? prevMemory.category : undefined);
+  const detectedColor =
+    rawColor || (isFollowUpRefinement && !rawDetectedCategory ? prevMemory.color : undefined);
+  const detectedSize =
+    rawSize || (isFollowUpRefinement && !rawDetectedCategory ? prevMemory.size : undefined);
+  const detectedGender =
+    rawGender || (isFollowUpRefinement && !rawDetectedCategory ? prevMemory.gender : undefined);
+
+  if (isFollowUpRefinement && maxPrice === undefined && minPrice === undefined) {
+    if (!isCheaperFollowUp && prevMemory.maxPrice !== undefined) {
+      maxPrice = prevMemory.maxPrice;
+      priceRangeFilter = prevMemory.priceRange;
+    }
+  }
+
+  const combinedTokens = [...rawCleanTokens];
+  if (isFollowUpRefinement && detectedColor && !combinedTokens.includes(detectedColor)) {
+    combinedTokens.push(detectedColor);
+  }
+  if (
+    isFollowUpRefinement &&
+    detectedCategory &&
+    combinedTokens.length === 0
+  ) {
+    combinedTokens.push(detectedCategory.toLowerCase());
+  }
+
+  const uniqueTokens = Array.from(new Set(combinedTokens));
   const appliedSearchQuery = uniqueTokens.join(' ').trim();
 
   const genericCategoryTokens = new Set<string>();
@@ -898,6 +1231,15 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
           : `Great timing! I found ${discounted.length} in-stock deals on discount right now, starting with ${topDeals[0].name}.`
         : faqMatch.spokenReply;
 
+    recordGgAiLearnedInteraction({
+      rawQuery: effectiveInput,
+      language: replyLanguage,
+      detectedCategory,
+      detectedPriceRange: priceRangeFilter,
+      action: 'offers',
+      matchedTokensCount: topDeals.length,
+    });
+
     return {
       action: 'offers',
       replyLanguage,
@@ -908,7 +1250,15 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
       totalMatchCount: discounted.length,
       isAlternativeRecommendation: false,
       detectedPriceRange: priceRangeFilter,
+      detectedTone,
       maxPrice,
+      updatedMemory: {
+        ...prevMemory,
+        lastAction: 'offers',
+        maxPrice,
+        priceRange: priceRangeFilter,
+        turnCount: prevMemory.turnCount + 1,
+      },
       spokenReply,
       displayReply: spokenReply,
     };
@@ -996,11 +1346,21 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
         if (item.highlighted) score += 25;
         if (item.isGold) score += 10;
         if (item.originalPrice && item.originalPrice > item.price) score += 12;
+        const learnedCatWeight = Number(learningProfile.categoryAffinity[item.category] || 0);
+        if (learnedCatWeight > 0) {
+          score += Math.min(28, learnedCatWeight * 4);
+        }
+        if (isCheaperFollowUp || detectedTone === 'price_sensitive') {
+          score += Math.max(0, Math.round(40 - item.price / 80));
+        }
         scored.push({ item, score, specificHits, fullMatch });
       }
     }
     scored.sort((a, b) => {
       if (b.specificHits !== a.specificHits) return b.specificHits - a.specificHits;
+      if (isCheaperFollowUp && a.item.price !== b.item.price) {
+        return a.item.price - b.item.price;
+      }
       return b.score - a.score;
     });
     return scored;
@@ -1037,6 +1397,7 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
     });
 
     const topItem = matchedProducts[0];
+    const resolvedCategory = detectedCategory || topItem.category;
     const priceLabel = isBangladesh
       ? formatBdt(convertInrToBdt(topItem.price, bdtRate))
       : formatCurrency(topItem.price, currencySymbol);
@@ -1056,22 +1417,60 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
       } for you! A top pick is ${topItem.name} at ${priceLabel}${discountNote}, ready to ship with 8-day easy exchange.`;
     }
 
+    const humanReply = applyToneToProductReply(
+      spokenReply,
+      detectedTone,
+      replyLanguage,
+      isFollowUpRefinement
+    );
+
+    const unrecognizedTokens = uniqueTokens.filter((t) => {
+      const m = scoreProductSearchMatch(topItem, t);
+      return !m.matched;
+    });
+    recordGgAiLearnedInteraction({
+      rawQuery: effectiveInput,
+      language: replyLanguage,
+      detectedCategory: resolvedCategory,
+      detectedPriceRange: priceRangeFilter,
+      action: 'search',
+      matchedTokensCount: matchedProducts.length,
+      unrecognizedTokens,
+    });
+
+    const lowestMatchedPrice = Math.min(...matchedProducts.map((m) => Number(m.price) || Infinity));
+
     return {
       action: 'search',
       replyLanguage,
       userQuery,
-      appliedSearchQuery: appliedSearchQuery || detectedCategory || '',
+      appliedSearchQuery: appliedSearchQuery || resolvedCategory || '',
       matchedProducts,
       recommendedReasons: reasons,
       totalMatchCount: primaryInStock.length,
       isAlternativeRecommendation: false,
-      detectedCategory,
+      detectedCategory: resolvedCategory,
       detectedGender,
       detectedPriceRange: priceRangeFilter,
       detectedSize,
+      detectedColor,
+      detectedTone,
       maxPrice,
-      spokenReply,
-      displayReply: spokenReply,
+      updatedMemory: {
+        category: resolvedCategory,
+        gender: detectedGender,
+        color: detectedColor,
+        size: detectedSize,
+        maxPrice,
+        minPrice,
+        priceRange: priceRangeFilter,
+        lastMatchedProductIds: matchedProducts.map((m) => m.id),
+        lastLowestMatchedPrice: Number.isFinite(lowestMatchedPrice) ? lowestMatchedPrice : undefined,
+        lastAction: 'search',
+        turnCount: prevMemory.turnCount + 1,
+      },
+      spokenReply: humanReply,
+      displayReply: humanReply,
     };
   }
 
@@ -1246,6 +1645,22 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
     }
   }
 
+  recordGgAiLearnedInteraction({
+    rawQuery: effectiveInput,
+    language: replyLanguage,
+    detectedCategory: targetCat,
+    detectedPriceRange: priceRangeFilter,
+    action: 'alternatives',
+    matchedTokensCount: rankedAlts.length,
+  });
+
+  const finalAltReply = applyToneToProductReply(
+    persuasiveReply,
+    detectedTone,
+    replyLanguage,
+    isFollowUpRefinement
+  );
+
   return {
     action: 'alternatives',
     replyLanguage,
@@ -1260,8 +1675,22 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
     detectedGender,
     detectedPriceRange: priceRangeFilter,
     detectedSize,
+    detectedColor,
+    detectedTone,
     maxPrice,
-    spokenReply: persuasiveReply,
-    displayReply: persuasiveReply,
+    updatedMemory: {
+      category: targetCat,
+      gender: detectedGender,
+      color: detectedColor,
+      size: detectedSize,
+      maxPrice,
+      minPrice,
+      priceRange: priceRangeFilter,
+      lastMatchedProductIds: rankedAlts.map((m) => m.id),
+      lastAction: 'alternatives',
+      turnCount: prevMemory.turnCount + 1,
+    },
+    spokenReply: finalAltReply,
+    displayReply: finalAltReply,
   };
 }
