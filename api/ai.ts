@@ -1125,10 +1125,9 @@ CATALOG GROUNDING & OUT-OF-STOCK PERSUASION:
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const result = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: 'gemini-2.5-flash',
           contents,
           config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: {
@@ -1335,7 +1334,7 @@ CATALOG GROUNDING & OUT-OF-STOCK PERSUASION:
 
     res.status(200).json({
       source: 'gemini',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-2.5-flash',
       reply: cleanReply,
       replyLanguage,
       action: normalizedAction,
