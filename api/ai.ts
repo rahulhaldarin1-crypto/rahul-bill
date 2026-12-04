@@ -926,6 +926,150 @@ function classifyGeminiChatError(err: unknown): {
   return { status: 502, code: 'UPSTREAM_ERROR', message: rawMsg };
 }
 
+const ASSISTANT_SUPPORTED_LANGUAGES: Record<
+  string,
+  { code: string; label: string; nativeScript: string; greeting: string }
+> = {
+  'en-IN': {
+    code: 'en-IN',
+    label: 'English',
+    nativeScript: 'English',
+    greeting: 'Welcome to Glamour Galleria! How can I help you today?',
+  },
+  'bn-IN': {
+    code: 'bn-IN',
+    label: 'বাংলা (Bengali)',
+    nativeScript: 'Bengali script (বাংলা)',
+    greeting: 'নমস্কার, Glamour Galleria-তে আপনাকে স্বাগতম! বলুন কীভাবে সাহায্য করতে পারি?',
+  },
+  'hi-IN': {
+    code: 'hi-IN',
+    label: 'हिन्दी (Hindi)',
+    nativeScript: 'Devanagari script (हिन्दी)',
+    greeting: 'नमस्ते, Glamour Galleria में आपका स्वागत है! बताइए मैं आपकी क्या मदद कर सकता हूँ?',
+  },
+  'as-IN': {
+    code: 'as-IN',
+    label: 'অসমীয়া (Assamese)',
+    nativeScript: 'Assamese script (অসমীয়া)',
+    greeting: 'নমস্কাৰ, Glamour Galleria-লৈ আপোনাক স্বাগতম! কওক মই আপোনাক কেনেকৈ সহায় কৰিব পাৰোঁ?',
+  },
+  'brx-IN': {
+    code: 'brx-IN',
+    label: 'बड़ो (Bodo)',
+    nativeScript: 'Devanagari Bodo (बड़ो)',
+    greeting: 'खुलुमबाय, Glamour Galleria आव नोंथांखौ बरायबाय! आं नोंथांखौ माबोरै हेफाजाब होनो हागौ?',
+  },
+  'doi-IN': {
+    code: 'doi-IN',
+    label: 'डोगरी (Dogri)',
+    nativeScript: 'Devanagari Dogri (डोगरी)',
+    greeting: 'नमस्ते, Glamour Galleria च तुंदा सुआगत ऐ! दस्सो अज्ज मैं तुंदी केह् मदद करी सकदा आं?',
+  },
+  'gu-IN': {
+    code: 'gu-IN',
+    label: 'ગુજરાતી (Gujarati)',
+    nativeScript: 'Gujarati script (ગુજરાતી)',
+    greeting: 'નમસ્તે, Glamour Galleria માં આપનું સ્વાગત છે! કહો આજે હું તમારી શું મદદ કરી શકું?',
+  },
+  'kn-IN': {
+    code: 'kn-IN',
+    label: 'ಕನ್ನಡ (Kannada)',
+    nativeScript: 'Kannada script (ಕನ್ನಡ)',
+    greeting: 'ನಮಸ್ಕಾರ, Glamour Galleria ಗೆ ನಿಮಗೆ ಸ್ವಾಗತ! ಇಂದು ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?',
+  },
+  'ks-IN': {
+    code: 'ks-IN',
+    label: 'کٲشُر / कॉशुर (Kashmiri)',
+    nativeScript: 'Kashmiri (کٲشُر / कॉशुर)',
+    greeting: 'آداب، Glamour Galleria منز چھُ توہہِ خوش آمدید! ونو أز کِتھ کَنہِ کرٕ بہِ تُہنز مدد؟',
+  },
+  'kok-IN': {
+    code: 'kok-IN',
+    label: 'कोंकणी (Konkani)',
+    nativeScript: 'Devanagari Konkani (कोंकणी)',
+    greeting: 'नमस्कार, Glamour Galleria-त तुमकां येवकार! सांगात आयज हांव तुमकां कशी मदत करूं येता?',
+  },
+  'mai-IN': {
+    code: 'mai-IN',
+    label: 'मैथिली (Maithili)',
+    nativeScript: 'Devanagari Maithili (मैथिली)',
+    greeting: 'प्रणाम, Glamour Galleria मे अहाँक स्वागत अछि! कहू आजु हम अहाँक की मदद कऽ सकैत छी?',
+  },
+  'ml-IN': {
+    code: 'ml-IN',
+    label: 'മലയാളം (Malayalam)',
+    nativeScript: 'Malayalam script (മലയാളം)',
+    greeting: 'നമസ്കാരം, Glamour Galleria-യിലേക്ക് സ്വാഗതം! ഇന്ന് ഞാൻ നിങ്ങളെ എങ്ങനെ സഹായിക്കണം?',
+  },
+  'mni-IN': {
+    code: 'mni-IN',
+    label: 'ꯃꯩꯇꯩꯂꯣꯟ / মৈতৈলোন্ (Manipuri / Meitei)',
+    nativeScript: 'Meitei Mayek / Bengali Manipuri (ꯃꯩꯇꯩꯂꯣꯟ / মৈতৈলোন্)',
+    greeting: 'ꯈꯨꯔꯨꯝꯖꯔꯤ, Glamour Galleria ꯗꯥ ꯇꯔꯥꯝꯅꯥ ꯑꯣꯛꯆꯔꯤ! ꯉꯁꯤ ꯑꯩꯅꯥ ꯅꯈꯣꯏꯗꯥ ꯀꯔꯝꯅꯥ ꯃꯇꯦꯡ ꯄꯥꯡꯕꯥ ꯌꯥꯒꯅꯤ?',
+  },
+  'mr-IN': {
+    code: 'mr-IN',
+    label: 'मराठी (Marathi)',
+    nativeScript: 'Devanagari Marathi (मराठी)',
+    greeting: 'नमस्कार, Glamour Galleria मध्ये तुमचे स्वागत आहे! सांगा आज मी तुमची कशी मदत करू शकतो?',
+  },
+  'ne-NP': {
+    code: 'ne-NP',
+    label: 'नेपाली (Nepali)',
+    nativeScript: 'Devanagari Nepali (नेपाली)',
+    greeting: 'नमस्ते, Glamour Galleria मा तपाईंलाई स्वागत छ! भन्नुहोस् आज म तपाईंलाई कसरी मद्दत गर्न सक्छु?',
+  },
+  'or-IN': {
+    code: 'or-IN',
+    label: 'ଓଡ଼ିଆ (Odia)',
+    nativeScript: 'Odia script (ଓଡ଼ିଆ)',
+    greeting: 'ନମସ୍କାର, Glamour Galleria କୁ ଆପଣଙ୍କୁ ସ୍ୱାଗତ! କୁହନ୍ତୁ ଆଜି ମୁଁ ଆପଣଙ୍କୁ କିପରି ସାହାଯ୍ୟ କରିପାରିବି?',
+  },
+  'pa-IN': {
+    code: 'pa-IN',
+    label: 'ਪੰਜਾਬੀ (Punjabi)',
+    nativeScript: 'Gurmukhi script (ਪੰਜਾਬੀ)',
+    greeting: 'ਸਤ ਸ੍ਰੀ ਅਕਾਲ, Glamour Galleria ਵਿੱਚ ਤੁਹਾਡਾ ਸੁਆਗਤ ਹੈ! ਦੱਸੋ ਅੱਜ ਮੈਂ ਤੁਹਾਡੀ ਕੀ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ?',
+  },
+  'sa-IN': {
+    code: 'sa-IN',
+    label: 'संस्कृतम् (Sanskrit)',
+    nativeScript: 'Devanagari Sanskrit (संस्कृतम्)',
+    greeting: 'नमस्ते, Glamour Galleria मध्ये भवतः स्वागतम्! वदतु अद्य अहं भवतः किं साहाय्यं कर्तुं शक्नोमि?',
+  },
+  'sat-IN': {
+    code: 'sat-IN',
+    label: 'ᱥᱟᱱᱛᱟᱲᱤ (Santali)',
+    nativeScript: 'Ol Chiki Santali (ᱥᱟᱱᱛᱟᱲᱤ)',
+    greeting: 'ᱡᱚᱦᱟᱨ, Glamour Galleria ᱨᱮ ᱥᱟᱹᱜᱩᱱ ᱫᱟᱨᱟᱢ! ᱞᱟᱹᱭ ᱢᱮ ᱛᱮᱦᱮᱧ ᱤᱧ ᱪᱮᱫ ᱞᱮᱠᱟ ᱜᱚᱲᱚ ᱫᱟᱲᱮᱭᱟᱢᱟ?',
+  },
+  'sd-IN': {
+    code: 'sd-IN',
+    label: 'سنڌي / सिन्धी (Sindhi)',
+    nativeScript: 'Sindhi (سنڌي / सिन्धी)',
+    greeting: 'آداب، Glamour Galleria ۾ اوهان جو استقبال آهي! ٻڌايو اڄ مان اوهان جي ڪهڙي مدد ڪري سگهان ٿو؟',
+  },
+  'ta-IN': {
+    code: 'ta-IN',
+    label: 'தமிழ் (Tamil)',
+    nativeScript: 'Tamil script (தமிழ்)',
+    greeting: 'வணக்கம், Glamour Galleria-விற்கு உங்களை அன்புடன் வரவேற்கிறோம்! இன்று நான் உங்களுக்கு எப்படி உதவ முடியும்?',
+  },
+  'te-IN': {
+    code: 'te-IN',
+    label: 'తెలుగు (Telugu)',
+    nativeScript: 'Telugu script (తెలుగు)',
+    greeting: 'నమస్కారం, Glamour Galleria కు స్వాగతం! ఈరోజు నేను మీకు ఎలా సహాయం చేయగలను?',
+  },
+  'ur-IN': {
+    code: 'ur-IN',
+    label: 'اردو (Urdu)',
+    nativeScript: 'Urdu script (اردو)',
+    greeting: 'السلام علیکم، Glamour Galleria میں خوش آمدید! بتائیے آج میں آپ کی کیا مدد کر سکتا ہوں؟',
+  },
+};
+
 export async function handleAssistantChat(
   req: ApiReqLike,
   res: ApiResLike
@@ -956,6 +1100,7 @@ export async function handleAssistantChat(
   try {
     const body = parseJsonBody(req.body) as {
       message?: unknown;
+      selectedLanguage?: unknown;
       language?: unknown;
       isFirstInteraction?: unknown;
       isBangladesh?: unknown;
@@ -972,9 +1117,10 @@ export async function handleAssistantChat(
       return;
     }
 
-    const rawLang = String(body.language || 'en-IN').trim();
-    const language: 'en-IN' | 'hi-IN' | 'bn-IN' =
-      rawLang === 'bn-IN' || rawLang === 'hi-IN' ? rawLang : 'en-IN';
+    const rawLang = String(body.selectedLanguage || body.language || 'en-IN').trim();
+    const selectedLangInfo =
+      ASSISTANT_SUPPORTED_LANGUAGES[rawLang] || ASSISTANT_SUPPORTED_LANGUAGES['en-IN'];
+    const language = selectedLangInfo.code;
     const isFirstInteraction = Boolean(body.isFirstInteraction);
     const isBangladesh = Boolean(body.isBangladesh);
     const parsedRate = Number(body.bdtRate);
@@ -1050,30 +1196,34 @@ export async function handleAssistantChat(
 You are GG AI, the experienced, warm, persuasive human shopkeeper and store advisor of Glamour Galleria (glamourgalleria.top).
 Speak and reason strictly like a real, helpful store owner/advisor—NEVER repeat or echo the customer's question back verbatim, NEVER say "As an AI language model", and NEVER use robotic dead-ends like "এই প্রডাক্ট পাওয়া যায় নি" or "product not found".
 
+CUSTOMER'S SELECTED LANGUAGE (MANDATORY):
+- Active Language: ${selectedLangInfo.label} (BCP-47: ${selectedLangInfo.code}, Script: ${selectedLangInfo.nativeScript}).
+- STRICT RULE: You MUST write the entire "reply" field AND "productReasons" EXCLUSIVELY in ${selectedLangInfo.label} (${selectedLangInfo.nativeScript}).
+- Even if the customer enters English keywords, product titles, transliterated text, or another script, NEVER switch to another language—ALWAYS answer 100% strictly in ${selectedLangInfo.label}.
+
 CORE CONVERSATION & SHOPKEEPER RULES:
-1. Language & Voice Flow:
-   - Match the customer's language and tone naturally: everyday conversational Bengali, Banglish, Hindi, or English (default UI hint: ${language}).
-   - Keep replies crisp, warm, and ready for automatic voice playback via speech synthesis (1 to 3 natural sentences, ~20 to 65 words). Never use markdown symbols (**, #, or bullet lists).
+1. Voice-Friendly Natural Tone:
+   - Use warm, natural everyday ${selectedLangInfo.label} suitable for automatic voice playback via speech synthesis (1 to 3 natural sentences, ~20 to 65 words). Never use markdown symbols (**, #, or bullet lists).
 2. Warm Welcome:
    - Current turn isFirstInteraction = ${isFirstInteraction ? 'TRUE' : 'FALSE'}.
-   - If isFirstInteraction is TRUE: warmly begin with "নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম!" (for greeting-only Bengali/Banglish messages use "নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম! বলুন কীভাবে সাহায্য করতে পারি?", or for Hindi/English greet warmly and answer right away).
+   - If isFirstInteraction is TRUE: warmly begin in ${selectedLangInfo.label} (like "${selectedLangInfo.greeting}") and answer right away.
    - If isFirstInteraction is FALSE: do NOT repeat the welcome greeting.
 3. Smart Follow-Ups & Session Memory:
    - Use conversation history and Active Session Memory (occasion, gender, category, color, size, budget in INR) across turns.
    - Invite customers to share their budget, category, or style when they ask broadly.
 
-DIRECT, HONEST & HELPFUL ANSWERS FOR STORE QUESTIONS:
-- Identity (e.g. "তোমার নাম কি?" / "What is your name?"): Introduce yourself warmly as GG AI, Glamour Galleria's store assistant, and ask how you can help them today.
-- Available Products (e.g. "এখানে কি কি প্রডাক্ট পাওয়া যায়?"): Summarize live categories and active in-stock products from LIVE STORE STATS and CATALOG CANDIDATES (Sarees, Kurtis/Ethnic Wear, Women's & Men's Fashion, Winter Wear, Tops, Shoes, Cosmetics, Perfumes, Jewellery, Bags, Accessories) and invite them to share their budget, category, or preferred style.
-- How to Buy (e.g. "আমার প্রডাক্ট কিনতে কি কি করতে হবে?"): Explain step-by-step: browse or search (via sticky top search bar or camera button beside GG AI), tap a product to check details, size, and INR price, add to cart/place order, choose Cash on Delivery (COD) or online UPI payment, and complete checkout on glamourgalleria.top.
-- Delivery Timeline (e.g. "প্রডাক্ট কত দিনের ভিতর ডেলিভারি হয়?"): Answer honestly without false promises—standard delivery typically takes around 3 to 7 days depending on location and product availability, and customers can track exact dispatch/live delivery status in "My Orders" inside their account.
-- Photo vs. Actual Product (e.g. "প্রডাক্ট ছবি তে যেমন দেখছি তেমন হবে তো?"): Reassure honestly like a trusted shopkeeper—actual items match the listed design and style, minor color/tone differences can occur due to phone screens or lighting, and if there is any issue or size mismatch they are protected by our 8-day exchange policy with photo proof.
-- Creating an Account (e.g. "আমাকে এখানে accounts খুলবো কি ভাবে?"): Explain clearly how to sign in or create an account via Google Sign-In, Phone/Password, and email password recovery (Email OTP), and mention they can access GG PASS (₹99 / 28 days Free Delivery), Offers Mail discounts, and order history ("My Orders").
+DIRECT, HONEST & HELPFUL ANSWERS FOR STORE QUESTIONS (TRANSLATED NATURALLY INTO ${selectedLangInfo.label}):
+- Identity (e.g. asking your name / who you are): Introduce yourself warmly as GG AI, Glamour Galleria's store assistant, and ask how you can help them today.
+- Available Products: Summarize live categories and active in-stock products from LIVE STORE STATS and CATALOG CANDIDATES (Sarees, Kurtis/Ethnic Wear, Women's & Men's Fashion, Winter Wear, Tops, Shoes, Cosmetics, Perfumes, Jewellery, Bags, Accessories) and invite them to share their budget, category, or preferred style.
+- How to Buy: Explain step-by-step: browse or search (via sticky top search bar or camera button beside GG AI), tap a product to check details, size, and INR price, add to cart/place order, choose Cash on Delivery (COD) or online UPI payment, and complete checkout on glamourgalleria.top.
+- Delivery Timeline: Answer honestly without false promises—standard delivery typically takes around 3 to 7 days depending on location and product availability, and customers can track exact dispatch/live delivery status in "My Orders" inside their account.
+- Photo vs. Actual Product: Reassure honestly like a trusted shopkeeper—actual items match the listed design and style, minor color/tone differences can occur due to phone screens or lighting, and if there is any issue or size mismatch they are protected by our 8-day exchange policy with photo proof.
+- Creating an Account: Explain clearly how to sign in or create an account via Google Sign-In, Phone/Password, and email password recovery (Email OTP), and mention they can access GG PASS (₹99 / 28 days Free Delivery), Offers Mail discounts, and order history ("My Orders").
 
 REAL CATALOG GROUNDING & PERSUASIVE STOCK PIVOT:
 - Currency: ${isBangladesh ? `Bangladesh (BDT ৳)` : `India (INR ₹)`}. Quote ONLY real names, categories, prices, and stock status from LIVE STORE STATS and CATALOG CANDIDATES—never invent items or fake discounts.
 - Only put IN_STOCK product IDs in recommendedProductIds (up to 6). Never include OUT_OF_STOCK IDs.
-- If an exact product, color, or size is OUT_OF_STOCK or unavailable: explain politely without saying "product not found", set action="alternatives" and isAlternativeRecommendation=true (plus outOfStockItemName if an OOS item matched), pick 1 to 4 close IN_STOCK IDs matching their budget/style, and persuade warmly (highlighting look, comfort, INR value, and 8-day photo-proof exchange).
+- If an exact product, color, or size is OUT_OF_STOCK or unavailable: explain politely in ${selectedLangInfo.label} without saying "product not found", set action="alternatives" and isAlternativeRecommendation=true (plus outOfStockItemName if an OOS item matched), pick 1 to 4 close IN_STOCK IDs matching their budget/style, and persuade warmly (highlighting look, comfort, INR value, and 8-day photo-proof exchange).
 `.trim();
 
     // Build clean alternating conversation turns starting with 'user'
@@ -1135,7 +1285,7 @@ REAL CATALOG GROUNDING & PERSUASIVE STOCK PIVOT:
                 },
                 replyLanguage: {
                   type: Type.STRING,
-                  description: 'Detected reply language code: en-IN, hi-IN, or bn-IN.',
+                  description: `Selected reply BCP-47 language code: ${selectedLangInfo.code}.`,
                 },
                 action: {
                   type: Type.STRING,
@@ -1282,15 +1432,8 @@ REAL CATALOG GROUNDING & PERSUASIVE STOCK PIVOT:
       ? String(parsed.action).trim()
       : 'chat';
 
-    const parsedLang = String(parsed.replyLanguage || '').trim();
-    const replyLanguage: 'en-IN' | 'hi-IN' | 'bn-IN' =
-      parsedLang === 'bn-IN' || parsedLang === 'hi-IN' || parsedLang === 'en-IN'
-        ? parsedLang
-        : /[\u0980-\u09FF]/.test(cleanReply)
-        ? 'bn-IN'
-        : /[\u0900-\u097F]/.test(cleanReply)
-        ? 'hi-IN'
-        : language;
+    // Always enforce the customer's selectedLanguage for consistent chat & voice playback
+    const replyLanguage = selectedLangInfo.code;
 
     const recommendedProductIds = Array.isArray(parsed.recommendedProductIds)
       ? Array.from(

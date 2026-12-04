@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Globe,
   Mic,
   MicOff,
   RotateCcw,
@@ -17,25 +18,56 @@ import { convertInrToBdt, formatBdt } from '../utils/region';
 import {
   BrowserSpeechRecognition,
   cancelSpeechSynthesis,
+  getGgLanguageOption,
   getSpeechRecognitionConstructor,
+  getSpeechRecognitionLocale,
   getWelcomeMessage,
+  GG_AI_LANGUAGE_OPTIONS,
+  GG_LANGUAGE_PROMPT_HI,
   GgAssistantResult,
   GgConversationMemory,
   GgGenderFilter,
   GgPriceRangeFilter,
   GgVoiceLanguage,
   GgVoiceProductItem,
+  isSupportedGgLanguage,
   processGgAiVoiceQuery,
   speakAssistantReply,
   supportsBrowserSpeechSynthesis,
-  WEBSITE_WELCOME_BENGALI,
 } from '../utils/ggVoiceAssistant';
 import {
   getAdaptiveQuickPrompts,
   recordGgAiProductSelection,
 } from '../utils/ggAiLearningEngine';
 
-const GG_AI_SESSION_GREETED_KEY = 'gg_ai_session_greeted_v1';
+const GG_AI_LOCAL_LANG_KEY = 'gg_ai_selected_language_v1';
+const GG_AI_SESSION_LANG_KEY = 'gg_ai_session_language_v1';
+
+function readSavedLanguage(storage: 'local' | 'session'): GgVoiceLanguage | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw =
+      storage === 'session'
+        ? sessionStorage.getItem(GG_AI_SESSION_LANG_KEY)
+        : localStorage.getItem(GG_AI_LOCAL_LANG_KEY);
+    return isSupportedGgLanguage(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistSelectedLanguage(code: GgVoiceLanguage): void {
+  try {
+    localStorage.setItem(GG_AI_LOCAL_LANG_KEY, code);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    sessionStorage.setItem(GG_AI_SESSION_LANG_KEY, code);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface GgAiAssistantModalProps<T extends GgVoiceProductItem> {
   open: boolean;
@@ -72,7 +104,15 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   onSelectProduct,
   onApplySearchFilters,
 }: GgAiAssistantModalProps<T>) {
-  const [language, setLanguage] = useState<GgVoiceLanguage>('en-IN');
+  const [language, setLanguage] = useState<GgVoiceLanguage>(
+    () => readSavedLanguage('session') || readSavedLanguage('local') || 'hi-IN'
+  );
+  const [hasSelectedLanguage, setHasSelectedLanguage] = useState<boolean>(
+    () => Boolean(readSavedLanguage('session'))
+  );
+  const [showLanguageSelector, setShowLanguageSelector] = useState<boolean>(
+    () => !readSavedLanguage('session')
+  );
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
@@ -81,19 +121,22 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   const [micError, setMicError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [learningTick, setLearningTick] = useState(0);
-  const [messages, setMessages] = useState<ChatMessageEntry<T>[]>(() => [
-    {
-      id: 'welcome-init',
-      role: 'assistant',
-      text: WEBSITE_WELCOME_BENGALI,
-      lang: 'bn-IN',
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessageEntry<T>[]>(() => {
+    const initialLang =
+      readSavedLanguage('session') || readSavedLanguage('local') || 'hi-IN';
+    return [
+      {
+        id: 'welcome-init',
+        role: 'assistant',
+        text: getWelcomeMessage(initialLang),
+        lang: initialLang,
+      },
+    ];
+  });
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
-  const hasAutoGreetedRef = useRef(false);
   const hasUserInteractedRef = useRef(false);
   const conversationMemoryRef = useRef<GgConversationMemory>({ turnCount: 0 });
   const voiceMutedRef = useRef(voiceMuted);
@@ -101,6 +144,10 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
 
   const speechSupported = Boolean(getSpeechRecognitionConstructor());
   const ttsSupported = supportsBrowserSpeechSynthesis();
+  const activeLanguageOption = useMemo(
+    () => getGgLanguageOption(language),
+    [language]
+  );
 
   const stopRecognition = () => {
     if (recognitionRef.current) {
@@ -128,30 +175,9 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       return;
     }
 
-    // Speak the warm Bengali welcome automatically on first open in the session
-    let alreadyGreeted = hasAutoGreetedRef.current;
-    try {
-      if (!alreadyGreeted && sessionStorage.getItem(GG_AI_SESSION_GREETED_KEY) === '1') {
-        alreadyGreeted = true;
-      }
-    } catch {
-      // ignore storage errors
-    }
-
-    if (!alreadyGreeted) {
-      hasAutoGreetedRef.current = true;
-      try {
-        sessionStorage.setItem(GG_AI_SESSION_GREETED_KEY, '1');
-      } catch {
-        // ignore storage errors
-      }
-      if (!voiceMutedRef.current && ttsSupported) {
-        speakAssistantReply(WEBSITE_WELCOME_BENGALI, 'bn-IN', {
-          onStart: () => setIsSpeaking(true),
-          onEnd: () => setIsSpeaking(false),
-          onError: () => setIsSpeaking(false),
-        });
-      }
+    // Always show Hindi language selector screen first if no language has been picked this session
+    if (!readSavedLanguage('session')) {
+      setShowLanguageSelector(true);
     }
 
     const handleEsc = (e: KeyboardEvent) => {
@@ -165,12 +191,12 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       stopRecognition();
       cancelSpeechSynthesis();
     };
-  }, [open, onClose, ttsSupported]);
+  }, [open, onClose]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || showLanguageSelector) return;
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, open, interimTranscript, isProcessing]);
+  }, [messages, open, showLanguageSelector, interimTranscript, isProcessing]);
 
   const handleToggleMute = () => {
     setVoiceMuted((prev) => {
@@ -211,6 +237,22 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         onError: () => setIsSpeaking(false),
       });
     }
+  };
+
+  const handleSelectLanguage = (chosenLang: GgVoiceLanguage) => {
+    persistSelectedLanguage(chosenLang);
+    setLanguage(chosenLang);
+    setHasSelectedLanguage(true);
+    setShowLanguageSelector(false);
+    handleResetChat(chosenLang, true);
+  };
+
+  const handleOpenLanguageSelector = () => {
+    stopRecognition();
+    cancelSpeechSynthesis();
+    setIsSpeaking(false);
+    setMicError('');
+    setShowLanguageSelector(true);
   };
 
   const runAssistantQuery = async (
@@ -313,7 +355,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
 
     try {
       const recognition = new RecognitionCtor();
-      recognition.lang = language;
+      recognition.lang = getSpeechRecognitionLocale(language);
       recognition.continuous = false;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
@@ -356,6 +398,10 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           setMicError(
             'Microphone permission was denied. Please allow mic access or type below.'
+          );
+        } else if (code === 'language-not-supported') {
+          setMicError(
+            `Browser speech recognition does not support ${activeLanguageOption.label} on this device. Please type your message below.`
           );
         } else if (code === 'no-speech') {
           setMicError('No voice heard. Tap the microphone and speak clearly.');
@@ -430,110 +476,150 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#EFE2F5] bg-[#FDF9FC] shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#7E22CE] to-[#DB2777] text-white flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" />
+        <div className="border-b border-[#EFE2F5] bg-[#FDF9FC] shrink-0">
+          <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#7E22CE] to-[#DB2777] text-white flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2
+                  id="gg-ai-assistant-title"
+                  className="text-sm sm:text-base font-bold text-[#1F122B] truncate"
+                >
+                  GG AI · Store Advisor
+                </h2>
+                <p className="text-[11px] text-[#6B5B7B] truncate">
+                  {showLanguageSelector
+                    ? 'भाषा चुनें · Select language'
+                    : activeLanguageOption.label}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2
-                id="gg-ai-assistant-title"
-                className="text-sm sm:text-base font-bold text-[#1F122B] truncate"
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {ttsSupported && (
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  aria-label={voiceMuted ? 'Unmute GG AI voice' : 'Mute GG AI voice'}
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 min-h-[36px] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    voiceMuted
+                      ? 'border-[#E6D9EE] bg-white text-[#6B5B7B]'
+                      : 'border-[#F9A8D4] bg-[#FDF2F8] text-[#9D174D]'
+                  }`}
+                >
+                  {voiceMuted ? (
+                    <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{voiceMuted ? 'Muted' : isSpeaking ? 'Speaking' : 'Voice On'}</span>
+                </button>
+              )}
+              {!showLanguageSelector && (
+                <button
+                  type="button"
+                  onClick={() => handleResetChat(language, true)}
+                  aria-label="Reset conversation"
+                  title="Reset conversation"
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close GG AI Assistant"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
               >
-                GG AI · Store Advisor
-              </h2>
-              <p className="text-[11px] text-[#6B5B7B] truncate">
-                Glamour Galleria personal shopping advisor
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Header Language Bar */}
+          {!showLanguageSelector ? (
+            <div className="px-4 pb-2.5 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[#6B5B7B] truncate">
+                Active: <strong className="text-[#4A3B59]">{activeLanguageOption.label}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={handleOpenLanguageSelector}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8B4FE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                <span>भाषा बदलें / Language</span>
+              </button>
+            </div>
+          ) : hasSelectedLanguage ? (
+            <div className="px-4 pb-2.5 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[#6B5B7B] truncate">
+                Current: <strong className="text-[#4A3B59]">{activeLanguageOption.label}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowLanguageSelector(false)}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#E6D9EE] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>Back to Chat</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {showLanguageSelector ? (
+          /* Initial Language Selector Screen (Hindi Prompt + 23 Native Script Language Buttons) */
+          <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5 bg-[#FDFBFE]">
+            <div className="rounded-2xl border border-[#EFE2F5] bg-white p-3.5 shadow-xs space-y-1">
+              <p className="text-sm sm:text-base font-bold text-[#1F122B] leading-snug">
+                {GG_LANGUAGE_PROMPT_HI}
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#6B5B7B]">
+                अपनी भाषा चुनते ही GG AI उसी भाषा में बात करेगा और आवाज़ सुनाएगा।
               </p>
             </div>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {ttsSupported && (
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={voiceMuted ? 'Unmute GG AI voice' : 'Mute GG AI voice'}
-                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 min-h-[36px] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  voiceMuted
-                    ? 'border-[#E6D9EE] bg-white text-[#6B5B7B]'
-                    : 'border-[#F9A8D4] bg-[#FDF2F8] text-[#9D174D]'
-                }`}
-              >
-                {voiceMuted ? (
-                  <VolumeX className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>{voiceMuted ? 'Muted' : isSpeaking ? 'Speaking' : 'Voice On'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleResetChat(language, true)}
-              aria-label="Reset conversation"
-              title="Reset conversation"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close GG AI Assistant"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pb-2">
+              {GG_AI_LANGUAGE_OPTIONS.map((opt) => {
+                const isSelected = hasSelectedLanguage && language === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    dir="auto"
+                    onClick={() => handleSelectLanguage(opt.code)}
+                    className={`min-h-[46px] rounded-xl border px-3 py-2 text-left text-xs sm:text-[13px] font-semibold transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                      isSelected
+                        ? 'border-[#9333EA] bg-[#FAF5FF] text-[#6D28D9] ring-1 ring-[#D8B4FE]'
+                        : 'border-[#E6D9EE] bg-white text-[#1F122B] hover:border-[#C084FC] hover:bg-[#FDF9FC]'
+                    }`}
+                  >
+                    <span className="leading-snug">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-
-        {/* Language Toggle Bar */}
-        <div className="px-4 pt-2.5 pb-2 border-b border-[#F4ECF8] bg-white shrink-0">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F6EFFA] border border-[#EFE2F5]">
-            {(
-              [
-                { code: 'en-IN', label: 'English' },
-                { code: 'hi-IN', label: 'हिन्दी' },
-                { code: 'bn-IN', label: 'বাংলা' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.code}
-                type="button"
-                onClick={() => {
-                  stopRecognition();
-                  cancelSpeechSynthesis();
-                  setIsSpeaking(false);
-                  setLanguage(opt.code);
-                  if (messages.length <= 1) {
-                    handleResetChat(opt.code, true);
-                  }
-                }}
-                className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  language === opt.code
-                    ? 'bg-white text-[#7E22CE] shadow-xs'
-                    : 'text-[#5B4B6B] hover:text-[#1F122B]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Conversation Feed */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-[#FDFBFE]">
-          {messages.map((msg) => {
-            if (msg.role === 'user') {
-              return (
-                <div key={msg.id} className="flex justify-end">
-                  <div className="max-w-[82%] rounded-2xl rounded-br-sm bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3.5 py-2 text-xs sm:text-sm font-medium text-white shadow-xs">
-                    {msg.text}
-                  </div>
-                </div>
-              );
-            }
+        ) : (
+          <>
+            {/* Conversation Feed */}
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-[#FDFBFE]">
+              {messages.map((msg) => {
+                if (msg.role === 'user') {
+                  return (
+                    <div key={msg.id} className="flex justify-end">
+                      <div
+                        dir="auto"
+                        className="max-w-[82%] rounded-2xl rounded-br-sm bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3.5 py-2 text-xs sm:text-sm font-medium text-white shadow-xs"
+                      >
+                        {msg.text}
+                      </div>
+                    </div>
+                  );
+                }
 
             const res = msg.result;
             return (
@@ -560,7 +646,10 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                       )}
                     </div>
 
-                    <p className="text-xs sm:text-sm text-[#1F122B] leading-relaxed">
+                    <p
+                      dir="auto"
+                      className="text-xs sm:text-sm text-[#1F122B] leading-relaxed"
+                    >
                       {msg.text}
                     </p>
 
@@ -740,6 +829,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
             <input
               ref={inputRef}
               type="text"
+              dir="auto"
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
               placeholder={
@@ -762,6 +852,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
             </button>
           </form>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

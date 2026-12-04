@@ -1,4 +1,4 @@
-export type GgLearnedLanguage = 'en-IN' | 'hi-IN' | 'bn-IN';
+export type GgLearnedLanguage = string;
 
 export type GgLearnedPriceRange =
   | 'ALL'
@@ -130,13 +130,18 @@ export function readGgAiLearningProfile(): GgAiLearningProfile {
     if (!raw) return createEmptyLearningProfile();
     const parsed = JSON.parse(raw) as Partial<GgAiLearningProfile>;
     const base = createEmptyLearningProfile();
+    const parsedLangCounts: Record<string, number> = {};
+    if (parsed.languageCounts && typeof parsed.languageCounts === 'object') {
+      for (const [k, v] of Object.entries(parsed.languageCounts)) {
+        parsedLangCounts[k] = Number(v) || 0;
+      }
+    }
     return {
       version: 1,
       totalInteractions: Number(parsed.totalInteractions) || 0,
       languageCounts: {
-        'en-IN': Number(parsed.languageCounts?.['en-IN']) || 0,
-        'hi-IN': Number(parsed.languageCounts?.['hi-IN']) || 0,
-        'bn-IN': Number(parsed.languageCounts?.['bn-IN']) || 0,
+        ...base.languageCounts,
+        ...parsedLangCounts,
       },
       categoryAffinity:
         parsed.categoryAffinity && typeof parsed.categoryAffinity === 'object'
@@ -366,40 +371,105 @@ export function getAdaptiveQuickPrompts(
   profile: GgAiLearningProfile = readGgAiLearningProfile()
 ): ReadonlyArray<{ label: string; query: string }> {
   const basePrompts: Record<
-    GgLearnedLanguage,
+    string,
     ReadonlyArray<{ label: string; query: string }>
   > = {
     'en-IN': [
       { label: 'Hi!', query: 'Hi' },
-      { label: 'Categories', query: 'What categories are available on glamourgalleria.top?' },
+      { label: 'Products', query: 'What products are available?' },
+      { label: 'How to Buy', query: 'How do I buy a product?' },
+      { label: 'Delivery', query: 'How many days does delivery take?' },
       { label: 'GG PASS', query: 'What is GG PASS membership?' },
-      { label: '8-Day Exchange', query: 'What is your exchange policy?' },
-      { label: 'Today Offers', query: 'Show discount offers' },
     ],
     'hi-IN': [
       { label: 'नमस्ते!', query: 'नमस्ते' },
-      { label: 'कैटेगरी', query: 'इस वेबसाइट में कौन सी कैटेगरी हैं?' },
+      { label: 'प्रोडक्ट्स', query: 'यहाँ कौन-कौन से प्रोडक्ट उपलब्ध हैं?' },
+      { label: 'कैसे खरीदें', query: 'प्रोडक्ट खरीदने के लिए क्या करना होगा?' },
+      { label: 'डिलीवरी', query: 'प्रोडक्ट कितने दिन में डिलीवर होता है?' },
       { label: 'GG PASS', query: 'GG PASS क्या है?' },
-      { label: '8-दिन एक्सचेंज', query: 'एक्सचेंज पॉलिसी क्या है?' },
-      { label: 'आज के ऑफ़र', query: 'डिस्काउंट ऑफ़र दिखाओ' },
     ],
     'bn-IN': [
       { label: 'নমস্কার!', query: 'নমস্কার' },
-      { label: 'কী কী ক্যাটাগরি', query: 'এই ওয়েবসাইটে কী কী ক্যাটাগরি পাওয়া যায়?' },
-      { label: 'GG PASS', query: 'GG PASS কী?' },
+      { label: 'কী কী প্রোডাক্ট', query: 'এখানে কি কি প্রডাক্ট পাওয়া যায়?' },
+      { label: 'কীভাবে কিনব', query: 'আমার প্রডাক্ট কিনতে কি কি করতে হবে?' },
+      { label: 'ডেলিভারি সময়', query: 'প্রডাক্ট কত দিনের ভিতর ডেলিভারি হয়?' },
       { label: '৮ দিন এক্সচেঞ্জ', query: 'এক্সচেঞ্জ পলিসি কী?' },
-      { label: 'আজকের অফার', query: 'ডিসকাউন্ট অফার দেখাও' },
+    ],
+    'as-IN': [
+      { label: 'নমস্কাৰ!', query: 'নমস্কাৰ' },
+      { label: 'সামগ্ৰীসমূহ', query: 'ইয়াত কি কি সামগ্ৰী পোৱা যায়?' },
+      { label: 'কেনেকৈ কিনিম', query: 'সামগ্ৰী কেনেকৈ অৰ্ডাৰ কৰিম?' },
+      { label: 'ডেলিভাৰী', query: 'ডেলিভাৰী কিমান দিনত হয়?' },
+    ],
+    'gu-IN': [
+      { label: 'નમસ્તે!', query: 'નમસ્તે' },
+      { label: 'પ્રોડક્ટ્સ', query: 'અહીં કઈ કઈ પ્રોડક્ટ્સ ઉપલબ્ધ છે?' },
+      { label: 'કેવી રીતે ખરીદવું', query: 'પ્રોડક્ટ કેવી રીતે ઓર્ડર કરવી?' },
+      { label: 'ડિલિવરી', query: 'ડિલિવરી કેટલા દિવસમાં થાય છે?' },
+    ],
+    'kn-IN': [
+      { label: 'ನಮಸ್ಕಾರ!', query: 'ನಮಸ್ಕಾರ' },
+      { label: 'ಉತ್ಪನ್ನಗಳು', query: 'ಇಲ್ಲಿ ಯಾವ ಉತ್ಪನ್ನಗಳು ಲಭ್ಯವಿವೆ?' },
+      { label: 'ಹೇಗೆ ಖರೀದಿಸುವುದು', query: 'ಉತ್ಪನ್ನವನ್ನು ಹೇಗೆ ಆರ್ਡರ್ ಮಾಡುವುದು?' },
+      { label: 'ಡೆಲಿವರಿ', query: 'ಡೆಲಿವರಿ ಎಷ್ಟು ದಿನಗಳಲ್ಲಿ ಆಗುತ್ತದೆ?' },
+    ],
+    'ml-IN': [
+      { label: 'നമസ്കാരം!', query: 'നമസ്കാരം' },
+      { label: 'ഉൽപ്പന്നങ്ങൾ', query: 'ഇവിടെ എന്തെല്ലാം ഉൽപ്പന്നങ്ങൾ ലഭ്യമാണ്?' },
+      { label: 'എങ്ങനെ വാങ്ങാം', query: 'ഉൽപ്പന്നം എങ്ങനെ ഓർഡർ ചെയ്യാം?' },
+      { label: 'ഡെലിവറി', query: 'ഡെലിവറി എത്ര ദിവസത്തിനുള്ളിൽ കിട്ടും?' },
+    ],
+    'mr-IN': [
+      { label: 'नमस्कार!', query: 'नमस्कार' },
+      { label: 'प्रॉडक्ट्स', query: 'येथे कोणकोणती उत्पादने उपलब्ध आहेत?' },
+      { label: 'कसे खरेदी करावे', query: 'प्रॉडक्ट कसे ऑर्डर करायचे?' },
+      { label: 'डिलिव्हरी', query: 'डिलिव्हरी किती दिवसांत होते?' },
+    ],
+    'ne-NP': [
+      { label: 'नमस्ते!', query: 'नमस्ते' },
+      { label: 'उत्पादनहरू', query: 'यहाँ के के सामानहरू उपलब्ध छन्?' },
+      { label: 'कसरी किन्ने', query: 'सामान कसरी अर्डर गर्ने?' },
+      { label: 'डेलिभरी', query: 'डेलिभरी कति दिनमा हुन्छ?' },
+    ],
+    'or-IN': [
+      { label: 'ନମସ୍କାର!', query: 'ନମସ୍କାର' },
+      { label: 'ପ୍ରଡକ୍ଟସ୍', query: 'ଏଠାରେ କଣ କଣ ପ୍ରଡକ୍ଟ ମିଳେ?' },
+      { label: 'କିପରି କିଣିବେ', query: 'ପ୍ରଡକ୍ଟ କିପରି ଅର୍ଡର କରିବି?' },
+      { label: 'ଡେଲିଭରି', query: 'ଡେଲିଭରି କେତେ ଦିନରେ ହେବ?' },
+    ],
+    'pa-IN': [
+      { label: 'ਸਤ ਸ੍ਰੀ ਅਕਾਲ!', query: 'ਸਤ ਸ੍ਰੀ ਅਕਾਲ' },
+      { label: 'ਪ੍ਰੋਡਕਟਸ', query: 'ਇੱਥੇ ਕਿਹੜੇ ਕਿਹੜੇ ਪ੍ਰੋਡਕਟ ਮਿਲਦੇ ਹਨ?' },
+      { label: 'ਕਿਵੇਂ ਖਰੀਦਣਾ', query: 'ਪ੍ਰੋਡਕਟ ਕਿਵੇਂ ਆਰਡਰ ਕਰਨਾ ਹੈ?' },
+      { label: 'ਡਿਲੀਵਰੀ', query: 'ਡਿਲੀਵਰੀ ਕਿੰਨੇ ਦਿਨਾਂ ਵਿੱਚ ਹੁੰਦੀ ਹੈ?' },
+    ],
+    'ta-IN': [
+      { label: 'வணக்கம்!', query: 'வணக்கம்' },
+      { label: 'பொருட்கள்', query: 'இங்கே என்னென்ன பொருட்கள் கிடைக்கும்?' },
+      { label: 'வாங்குவது எப்படி', query: 'பொருட்களை எப்படி ஆர்டர் செய்வது?' },
+      { label: 'டெலிவரி', query: 'டெலிவரி எத்தனை நாட்களில் கிடைக்கும்?' },
+    ],
+    'te-IN': [
+      { label: 'నమస్కారం!', query: 'నమస్కారం' },
+      { label: 'ఉత్పత్తులు', query: 'ఇక్కడ ఏమేమి ప్రొడక్ట్స్ లభిస్తాయి?' },
+      { label: 'ఎలా కొనాలి', query: 'ప్రొడక్ట్ ఎలా ఆర్డర్ చేయాలి?' },
+      { label: 'డెలివరీ', query: 'డెలివరీ ఎన్ని రోజుల్లో వస్తుంది?' },
+    ],
+    'ur-IN': [
+      { label: 'السلام علیکم!', query: 'السلام علیکم' },
+      { label: 'پروڈکٹس', query: 'یہاں کون کون سی چیزیں دستیاب ہیں؟' },
+      { label: 'خریداری کا طریقہ', query: 'آرڈر کیسے کرنا ہے؟' },
+      { label: 'ڈیلیوری', query: 'ڈیلیوری کتنے دنوں میں ہوتی ہے؟' },
     ],
   };
 
-  // Add top 2 learned category/frequent patterns at the front (right after greeting)
+  // Add top 2 learned category/frequent patterns matching active language
   const learnedChips = Object.values(profile.frequentPatterns)
-    .filter((p) => p.count >= 2 && (p.lang === lang || lang === 'en-IN'))
+    .filter((p) => p.count >= 2 && p.lang === lang)
     .sort((a, b) => b.count - a.count || b.lastUsedAt - a.lastUsedAt)
     .slice(0, 2)
     .map((p) => ({ label: p.label, query: p.query }));
 
-  // If no repeated patterns yet, fall back to top affinity category or classic saree quick prompt
   if (learnedChips.length === 0) {
     const topCats = Object.entries(profile.categoryAffinity)
       .sort((a, b) => b[1] - a[1])
@@ -407,18 +477,16 @@ export function getAdaptiveQuickPrompts(
       .map(([cat]) => ({ label: cat, query: `Show me ${cat}` }));
     if (topCats.length > 0) {
       learnedChips.push(...topCats);
-    } else {
-      learnedChips.push(
-        lang === 'bn-IN'
-          ? { label: 'লাল শাড়ি', query: 'লাল শাড়ি দেখাও' }
-          : lang === 'hi-IN'
-          ? { label: 'लाल साड़ी', query: 'लाल साड़ी दिखाओ' }
-          : { label: 'Red Saree', query: 'Red silk saree' }
-      );
+    } else if (lang === 'bn-IN') {
+      learnedChips.push({ label: 'লাল শাড়ি', query: 'লাল শাড়ি দেখাও' });
+    } else if (lang === 'hi-IN') {
+      learnedChips.push({ label: 'लाल साड़ी', query: 'लाल साड़ी दिखाओ' });
+    } else if (lang === 'en-IN') {
+      learnedChips.push({ label: 'Red Saree', query: 'Red silk saree' });
     }
   }
 
-  const defaults = basePrompts[lang];
+  const defaults = basePrompts[lang] || basePrompts['en-IN'];
   const merged = [defaults[0], ...learnedChips, ...defaults.slice(1)];
   const seen = new Set<string>();
   return merged.filter((item) => {
