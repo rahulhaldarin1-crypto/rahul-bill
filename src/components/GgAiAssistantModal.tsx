@@ -170,7 +170,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   useEffect(() => {
     if (!open) return;
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, open, interimTranscript]);
+  }, [messages, open, interimTranscript, isProcessing]);
 
   const handleToggleMute = () => {
     setVoiceMuted((prev) => {
@@ -226,6 +226,10 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     const isFirstInteraction = !hasUserInteractedRef.current;
     hasUserInteractedRef.current = true;
 
+    const recentHistory = messages
+      .slice(-10)
+      .map((m) => ({ role: m.role, text: m.text }));
+
     const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setMessages((prev) => [
       ...prev,
@@ -251,6 +255,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         bdtRate,
         isFirstInteraction,
         conversationMemory: conversationMemoryRef.current,
+        conversationHistory: recentHistory,
       });
 
       if (evaluated.updatedMemory) {
@@ -668,6 +673,14 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
             <div className="flex justify-end">
               <div className="max-w-[82%] rounded-2xl rounded-br-sm border border-[#FBCFE8] bg-[#FDF2F8] px-3.5 py-2 text-xs font-medium text-[#9D174D]">
                 Listening: &ldquo;{interimTranscript}&rdquo;
+              </div>
+            </div>
+          )}
+
+          {isProcessing && (
+            <div className="flex justify-start">
+              <div className="rounded-2xl rounded-bl-sm border border-[#EFE2F5] bg-white px-3.5 py-2 text-xs font-medium text-[#6B5B7B] shadow-xs">
+                GG AI is thinking...
               </div>
             </div>
           )}

@@ -1,3 +1,4 @@
+import { resolveApiUrl } from './appMode';
 import {
   ALL_PRESET_PRODUCT_CATEGORIES,
   formatCurrency,
@@ -941,6 +942,321 @@ function applyToneToProductReply(
   return baseReply;
 }
 
+function selectCatalogCandidatesForGemini<T extends GgVoiceProductItem>(
+  catalogItems: T[],
+  rawText: string,
+  localResult: GgAssistantResult<T>,
+  memory?: GgConversationMemory
+): {
+  catalogSummary: {
+    totalActive: number;
+    inStockCount: number;
+    categoryCount: number;
+    categories: string[];
+    minPrice: number;
+    maxPrice: number;
+    discountedCount: number;
+  };
+  catalogCandidates: Array<{
+    id: string;
+    name: string;
+    category: string;
+    price: number;
+    originalPrice?: number;
+    stockQty?: number;
+    size?: string;
+    audience?: string;
+    snippet?: string;
+  }>;
+} {
+  const summary = buildLiveCatalogSummary(catalogItems, localResult.detectedCategory || memory?.category);
+  const inStock = catalogItems.filter(isItemInStock);
+  const categories = Array.from(new Set(inStock.map((it) => it.category).filter(Boolean)));
+
+  const chosenMap = new Map<string, T>();
+  const addItem = (item?: T) => {
+    if (!item || !item.id || chosenMap.has(item.id) || chosenMap.size >= 45) return;
+    chosenMap.set(item.id, item);
+  };
+
+  // 1. Prioritize products matched locally (in-stock search or alternative picks)
+  for (const it of localResult.matchedProducts) {
+    addItem(it);
+  }
+
+  // 2. Include relevant OUT_OF_STOCK matches so Gemini knows exact OOS titles
+  const cleanTokens = normalizeBengaliHindiDigits(rawText)
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  for (const it of catalogItems) {
+    if (isItemInStock(it)) continue;
+    const hay = `${it.name} ${it.category} ${it.description || ''}`.toLowerCase();
+    if (
+      (localResult.outOfStockItemName && it.name === localResult.outOfStockItemName) ||
+      cleanTokens.some((tok) => hay.includes(tok))
+    ) {
+      addItem(it);
+    }
+    if (chosenMap.size >= 16) break;
+  }
+
+  // 3. Include in-stock items from active or remembered category
+  const activeCat = localResult.detectedCategory || memory?.category;
+  if (activeCat) {
+    for (const it of inStock) {
+      if (it.category === activeCat) addItem(it);
+      if (chosenMap.size >= 28) break;
+    }
+  }
+
+  // 4. Fill remaining slots with highlighted, discounted, and diverse category picks
+  const sortedRest = [...inStock].sort((a, b) => {
+    const scoreB =
+      (b.highlighted ? 40 : 0) +
+      (b.originalPrice && b.originalPrice > b.price ? 25 : 0) +
+      (Number(b.orderCount) || 0) * 3;
+    const scoreA =
+      (a.highlighted ? 40 : 0) +
+      (a.originalPrice && a.originalPrice > a.price ? 25 : 0) +
+      (Number(a.orderCount) || 0) * 3;
+    return scoreB - scoreA;
+  });
+  for (const it of sortedRest) {
+    addItem(it);
+    if (chosenMap.size >= 45) break;
+  }
+
+  const catalogCandidates = Array.from(chosenMap.values()).map((it) => ({
+    id: it.id,
+    name: it.name,
+    category: it.category,
+    price: Number(it.price || 0),
+    ...(it.originalPrice && it.originalPrice > it.price
+      ? { originalPrice: Number(it.originalPrice) }
+      : {}),
+    ...(it.stockQty !== undefined ? { stockQty: Number(it.stockQty) } : {}),
+    ...(it.size ? { size: String(it.size) } : {}),
+    audience: inferProductAudience(it),
+    ...(it.description ? { snippet: String(it.description).replace(/\s+/g, ' ').slice(0, 90) } : {}),
+  }));
+
+  return {
+    catalogSummary: {
+      totalActive: summary.totalActive,
+      inStockCount: summary.inStockCount,
+      categoryCount: summary.categoryCount,
+      categories,
+      minPrice: summary.minPrice,
+      maxPrice: summary.maxPrice,
+      discountedCount: summary.discountedCount,
+    },
+    catalogCandidates,
+  };
+}
+
+async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
+  rawText: string;
+  language: GgVoiceLanguage;
+  catalogItems: T[];
+  isBangladesh: boolean;
+  bdtRate: number;
+  isFirstInteraction: boolean;
+  conversationMemory?: GgConversationMemory;
+  conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  localResult: GgAssistantResult<T>;
+}): Promise<GgAssistantResult<T> | null> {
+  const {
+    rawText,
+    language,
+    catalogItems,
+    isBangladesh,
+    bdtRate,
+    isFirstInteraction,
+    conversationMemory,
+    conversationHistory,
+    localResult,
+  } = params;
+
+  const cleanUserText = String(rawText || '').trim();
+  if (!cleanUserText) return null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 11_000);
+
+  try {
+    const { catalogSummary, catalogCandidates } = selectCatalogCandidatesForGemini(
+      catalogItems,
+      cleanUserText,
+      localResult,
+      conversationMemory
+    );
+
+    const response = await fetch(resolveApiUrl('/api/ai?action=chat'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        message: cleanUserText,
+        language,
+        isFirstInteraction,
+        isBangladesh,
+        bdtRate,
+        history: (conversationHistory || []).slice(-10),
+        memory: conversationMemory || { turnCount: 0 },
+        catalogSummary,
+        catalogCandidates,
+      }),
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const data = (await response.json()) as {
+      source?: string;
+      reply?: string;
+      replyLanguage?: string;
+      action?: string;
+      recommendedProductIds?: unknown;
+      recommendedReasons?: Record<string, string>;
+      isAlternativeRecommendation?: boolean;
+      outOfStockItemName?: string;
+      searchQuery?: string;
+      detectedCategory?: string;
+      detectedGender?: GgGenderFilter;
+      detectedColor?: string;
+      detectedSize?: string;
+      maxPrice?: number;
+    };
+
+    const replyText = String(data?.reply || '').trim();
+    if (!replyText) return null;
+
+    // Anti-echo protection: never surface a verbatim echo of the customer's prompt
+    if (replyText.toLowerCase() === cleanUserText.toLowerCase()) {
+      return null;
+    }
+
+    const allowedActions = new Set<GgAssistantActionType>([
+      'chat',
+      'search',
+      'alternatives',
+      'offers',
+      'reset',
+      'cart',
+      'orders',
+      'faq',
+    ]);
+    const action: GgAssistantActionType = allowedActions.has(data.action as GgAssistantActionType)
+      ? (data.action as GgAssistantActionType)
+      : localResult.action;
+
+    const replyLanguage: GgVoiceLanguage =
+      data.replyLanguage === 'bn-IN' || data.replyLanguage === 'hi-IN' || data.replyLanguage === 'en-IN'
+        ? data.replyLanguage
+        : localResult.replyLanguage;
+
+    const catalogById = new Map<string, T>();
+    for (const item of catalogItems) {
+      catalogById.set(item.id, item);
+    }
+
+    const geminiIds = Array.isArray(data.recommendedProductIds)
+      ? data.recommendedProductIds.map((id) => String(id || '').trim()).filter(Boolean)
+      : [];
+
+    let matchedProducts = geminiIds
+      .map((id) => catalogById.get(id))
+      .filter((item): item is T => Boolean(item && isItemInStock(item)))
+      .slice(0, 6);
+
+    if (
+      matchedProducts.length === 0 &&
+      (action === 'search' || action === 'alternatives' || action === 'offers') &&
+      localResult.matchedProducts.length > 0
+    ) {
+      matchedProducts = localResult.matchedProducts;
+    }
+
+    const detectedCategory = data.detectedCategory || localResult.detectedCategory;
+    const detectedGender = data.detectedGender || localResult.detectedGender;
+    const detectedColor = data.detectedColor || localResult.detectedColor;
+    const detectedSize = data.detectedSize || localResult.detectedSize;
+    const maxPrice =
+      typeof data.maxPrice === 'number' && data.maxPrice > 0
+        ? data.maxPrice
+        : localResult.maxPrice;
+
+    const isAlternativeRecommendation =
+      Boolean(data.isAlternativeRecommendation) || action === 'alternatives';
+
+    const recommendedReasons: Record<string, string> = {};
+    for (const item of matchedProducts) {
+      const geminiReason = data.recommendedReasons?.[item.id];
+      recommendedReasons[item.id] =
+        geminiReason ||
+        localResult.recommendedReasons[item.id] ||
+        buildPersuasiveReason(item, {
+          detectedCategory,
+          detectedSize,
+          isAlternative: isAlternativeRecommendation,
+        });
+    }
+
+    const prevTurnCount = conversationMemory?.turnCount || 0;
+    const mergedMemory: GgConversationMemory =
+      action === 'reset'
+        ? { turnCount: prevTurnCount + 1 }
+        : {
+            ...(localResult.updatedMemory || {}),
+            category: detectedCategory,
+            gender: detectedGender,
+            color: detectedColor,
+            size: detectedSize,
+            maxPrice,
+            lastMatchedProductIds: matchedProducts.map((m) => m.id),
+            lastAction: action,
+            turnCount: prevTurnCount + 1,
+          };
+
+    recordGgAiLearnedInteraction({
+      rawQuery: cleanUserText,
+      language: replyLanguage,
+      detectedCategory,
+      detectedPriceRange: localResult.detectedPriceRange,
+      action,
+      matchedTokensCount: matchedProducts.length,
+    });
+
+    return {
+      action,
+      replyLanguage,
+      userQuery: cleanUserText,
+      appliedSearchQuery: data.searchQuery || localResult.appliedSearchQuery || detectedCategory || '',
+      matchedProducts,
+      recommendedReasons,
+      totalMatchCount: Math.max(matchedProducts.length, localResult.totalMatchCount),
+      isAlternativeRecommendation,
+      outOfStockItemName: data.outOfStockItemName || localResult.outOfStockItemName,
+      detectedCategory,
+      detectedGender,
+      detectedPriceRange: localResult.detectedPriceRange,
+      detectedSize,
+      detectedColor,
+      detectedTone: localResult.detectedTone,
+      maxPrice,
+      updatedMemory: mergedMemory,
+      spokenReply: replyText,
+      displayReply: replyText,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
   rawText: string;
   language: GgVoiceLanguage;
@@ -950,9 +1266,31 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
   bdtRate?: number;
   isFirstInteraction?: boolean;
   conversationMemory?: GgConversationMemory;
+  conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  useServerAi?: boolean;
   externalResponder?: GgExternalAiResponder;
 }): Promise<GgAssistantResult<T>> {
-  const result = await evaluateGgAiVoiceQuery(params);
+  const localResult = await evaluateGgAiVoiceQuery(params);
+  const shouldUseServerAi =
+    params.useServerAi !== undefined ? params.useServerAi : typeof window !== 'undefined';
+
+  let result = localResult;
+  if (shouldUseServerAi && localResult.userQuery) {
+    const geminiResult = await tryServerGeminiAssistant({
+      rawText: params.rawText,
+      language: params.language,
+      catalogItems: params.catalogItems,
+      isBangladesh: Boolean(params.isBangladesh),
+      bdtRate: params.bdtRate ?? 1.4,
+      isFirstInteraction: Boolean(params.isFirstInteraction),
+      conversationMemory: params.conversationMemory,
+      conversationHistory: params.conversationHistory,
+      localResult,
+    });
+    if (geminiResult) {
+      result = geminiResult;
+    }
+  }
 
   let finalResult = result;
   if (

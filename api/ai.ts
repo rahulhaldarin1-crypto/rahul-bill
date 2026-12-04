@@ -882,6 +882,484 @@ export async function handleVisualSearch(
   }
 }
 
+interface AssistantCatalogCandidate {
+  id?: unknown;
+  name?: unknown;
+  category?: unknown;
+  price?: unknown;
+  originalPrice?: unknown;
+  stockQty?: unknown;
+  size?: unknown;
+  audience?: unknown;
+  snippet?: unknown;
+}
+
+interface AssistantChatHistoryTurn {
+  role?: unknown;
+  text?: unknown;
+}
+
+function classifyGeminiChatError(err: unknown): {
+  status: number;
+  code: 'RATE_LIMITED' | 'INVALID_API_KEY' | 'UPSTREAM_ERROR';
+  message: string;
+} {
+  const rawMsg = err instanceof Error ? err.message : String(err || 'Gemini request failed.');
+  const lower = rawMsg.toLowerCase();
+  if (
+    lower.includes('429') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    return { status: 429, code: 'RATE_LIMITED', message: rawMsg };
+  }
+  if (
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied')
+  ) {
+    return { status: 403, code: 'INVALID_API_KEY', message: rawMsg };
+  }
+  return { status: 502, code: 'UPSTREAM_ERROR', message: rawMsg };
+}
+
+export async function handleAssistantChat(
+  req: ApiReqLike,
+  res: ApiResLike
+): Promise<void> {
+  applyCorsHeaders(req, res);
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed. Use POST.' });
+    return;
+  }
+
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    res.status(503).json({
+      error: 'GG AI Gemini service is not configured yet (missing GEMINI_API_KEY).',
+      code: 'MISSING_API_KEY',
+      fallbackRecommended: true,
+    });
+    return;
+  }
+
+  try {
+    const body = parseJsonBody(req.body) as {
+      message?: unknown;
+      language?: unknown;
+      isFirstInteraction?: unknown;
+      isBangladesh?: unknown;
+      bdtRate?: unknown;
+      history?: unknown;
+      memory?: unknown;
+      catalogSummary?: unknown;
+      catalogCandidates?: unknown;
+    };
+
+    const userMessage = String(body.message || '').trim().slice(0, 1000);
+    if (!userMessage) {
+      res.status(400).json({ error: 'A message is required.' });
+      return;
+    }
+
+    const rawLang = String(body.language || 'en-IN').trim();
+    const language: 'en-IN' | 'hi-IN' | 'bn-IN' =
+      rawLang === 'bn-IN' || rawLang === 'hi-IN' ? rawLang : 'en-IN';
+    const isFirstInteraction = Boolean(body.isFirstInteraction);
+    const isBangladesh = Boolean(body.isBangladesh);
+    const parsedRate = Number(body.bdtRate);
+    const bdtRate =
+      Number.isFinite(parsedRate) && parsedRate > 0.1 && parsedRate < 20
+        ? parsedRate
+        : 1.4;
+
+    const rawHistory = Array.isArray(body.history)
+      ? (body.history as AssistantChatHistoryTurn[]).slice(-10)
+      : [];
+    const memoryObj =
+      body.memory && typeof body.memory === 'object'
+        ? (body.memory as Record<string, unknown>)
+        : {};
+    const summaryObj =
+      body.catalogSummary && typeof body.catalogSummary === 'object'
+        ? (body.catalogSummary as Record<string, unknown>)
+        : {};
+
+    const rawCandidates = Array.isArray(body.catalogCandidates)
+      ? (body.catalogCandidates as AssistantCatalogCandidate[]).slice(0, 48)
+      : [];
+
+    const validCandidateIdSet = new Set<string>();
+    const candidateLines = rawCandidates
+      .map((item) => {
+        const id = String(item.id || '').trim();
+        const name = String(item.name || '').trim().slice(0, 90);
+        if (!id || !name) return '';
+        validCandidateIdSet.add(id);
+        const cat = String(item.category || '').trim().slice(0, 50);
+        const priceInr = Number(item.price || 0);
+        const origInr = Number(item.originalPrice || 0);
+        const stockQty =
+          item.stockQty === undefined || item.stockQty === null
+            ? undefined
+            : Number(item.stockQty);
+        const stockLabel =
+          stockQty !== undefined && stockQty <= 0
+            ? 'OUT_OF_STOCK'
+            : `IN_STOCK(${stockQty ?? 'available'})`;
+        const displayPrice = isBangladesh
+          ? `৳${Math.round(priceInr * bdtRate)}`
+          : `₹${priceInr}`;
+        const origNote =
+          origInr > priceInr
+            ? ` (was ${isBangladesh ? `৳${Math.round(origInr * bdtRate)}` : `₹${origInr}`})`
+            : '';
+        const sizeNote = item.size ? ` | Size: ${String(item.size).slice(0, 30)}` : '';
+        const audNote = item.audience ? ` | Audience: ${String(item.audience).slice(0, 20)}` : '';
+        const snip = item.snippet ? ` | ${String(item.snippet).slice(0, 90)}` : '';
+        return `[id=${id}] ${name} | Cat: ${cat} | Price: ${displayPrice}${origNote} | ${stockLabel}${sizeNote}${audNote}${snip}`;
+      })
+      .filter(Boolean);
+
+    const storeCategoriesList = Array.isArray(summaryObj.categories)
+      ? summaryObj.categories.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 25)
+      : [];
+
+    const storeStatsLine = [
+      `Total active products: ${Number(summaryObj.totalActive || rawCandidates.length)}`,
+      `In-stock products: ${Number(summaryObj.inStockCount || rawCandidates.length)}`,
+      summaryObj.minPrice ? `Lowest price: ${isBangladesh ? `৳${Math.round(Number(summaryObj.minPrice) * bdtRate)}` : `₹${summaryObj.minPrice}`}` : '',
+      summaryObj.maxPrice ? `Highest price: ${isBangladesh ? `৳${Math.round(Number(summaryObj.maxPrice) * bdtRate)}` : `₹${summaryObj.maxPrice}`}` : '',
+      summaryObj.discountedCount !== undefined ? `Discounted items in stock: ${Number(summaryObj.discountedCount)}` : '',
+      storeCategoriesList.length > 0 ? `Live active categories: ${storeCategoriesList.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    const systemInstruction = `
+You are GG AI, the warm, empathetic, human-like personal shopping advisor at glamourgalleria.top (Glamour Galleria).
+Always respond naturally like ChatGPT / an attentive boutique stylist — NEVER repeat or echo the customer's question back verbatim, and NEVER sound robotic.
+
+CONVERSATION & VOICE STYLE RULES:
+1. Language Adaptation:
+   - Detect the customer's language from their message (Bengali script, Banglish in Latin script, Devanagari Hindi, Hinglish, or English) and reply fluently in that natural language. Default UI language hint: ${language}.
+   - If the customer uses Banglish (e.g. "lal shari dekhao", "etay dam koto"), reply warmly in natural Bengali or friendly easy Bengali.
+   - Keep replies crisp, warm, and voice-friendly (1 to 3 conversational sentences, ideally 20 to 60 words). Do NOT use markdown formatting (no **, #, or bullet lists) because replies are spoken aloud via text-to-speech.
+2. First-Interaction Greeting:
+   - Current turn isFirstInteraction = ${isFirstInteraction ? 'TRUE' : 'FALSE'}.
+   - If isFirstInteraction is TRUE: warmly begin with "নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম!" (for Bengali/Banglish or greeting-only queries like "hi"/"hello"/"নমস্কার", use "নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম! বলুন কীভাবে সাহায্য করতে পারি?" or answer warmly right after the welcome).
+   - If isFirstInteraction is FALSE: do NOT repeat the welcome greeting.
+3. Multi-Turn Context:
+   - Combine recent conversation turns and active session memory (previous category, color, size, gender, or budget) automatically when the customer sends follow-ups like "under 1000?", "cheaper ones", or "এগুলোর মধ্যে কম দামে কোনটা আছে?".
+
+GLAMOUR GALLERIA (glamourgalleria.top) ACCURATE STORE KNOWLEDGE:
+- Storefront & Categories: Multi-category fashion & lifestyle boutique offering Sarees, Kurtis & Ethnic Wear, Women's & Men's Clothing, Tops, Bottom Wear, Bridal & Ethnic Wear, Winter Collection (Jackets, Sweaters, Hoodies), Shoes & Footwear, Cosmetics & Skincare, Perfumes & Fragrances, Women's Jewellery, Bags & Wallets, Watches & Accessories, Sunglasses & Eyewear, Caps & Hats.
+- Sticky Search & Visual Camera Search: Sticky search bar below the header holds both GG AI and the Camera button right beside it. Customers can tap the Camera icon to upload or snap a photo and find visually matching products by category, color, fabric, and style.
+- Account Login & Recovery: Supports 1-click Google Sign-In, Phone Number & Password sign-in/registration, and Forgot Password / email password recovery via 6-digit Email OTP.
+- Tracking Orders: Signed-in customers view live delivery status, courier tracking, and item details inside "My Orders".
+- GG PASS Membership: ₹99 for 28 days, unlocking Free Delivery (₹0 delivery charge) on eligible orders for signed-in customers.
+- Offers Mail & Discounts: Customers receive sale/discount alerts via Offers Mail and can browse live discounted deals on the storefront.
+- Payments: Supports both Cash on Delivery (COD) and secure online UPI checkout.
+- 8-Day Exchange Policy: Easy 8-day exchange after delivery — go to My Orders in your customer account, upload photo proof of the item, enter your WhatsApp number, and submit.
+- Customer Support: Customers can message Support Chat inside their account or submit an exchange/help request from My Orders.
+
+CATALOG GROUNDING & OUT-OF-STOCK PERSUASION:
+- Currency mode: ${isBangladesh ? `Bangladesh (BDT ৳)` : `India (INR ₹)`}. Only quote exact prices, categories, and product names seen in LIVE STORE STATS or CATALOG CANDIDATES below.
+- ONLY put IDs of IN_STOCK products from CATALOG CANDIDATES into recommendedProductIds (up to 6). Never include OUT_OF_STOCK IDs in recommendedProductIds.
+- If the customer's requested product is marked OUT_OF_STOCK or no exact match exists in stock:
+  * Never say a blunt "product not found" or "not available" dead-end message.
+  * Warmly explain that the exact piece/variant is currently out of stock or unavailable, set action="alternatives" and isAlternativeRecommendation=true (and put the OOS product's name in outOfStockItemName if one matches), select 1 to 4 closely matched IN_STOCK IDs from CATALOG CANDIDATES, and persuasively highlight why they're great (style/color similarity, comfort, value/discount, and 8-day easy photo-proof exchange).
+`.trim();
+
+    // Build clean alternating conversation turns starting with 'user'
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    for (const turn of rawHistory) {
+      const role = turn.role === 'assistant' ? 'model' : turn.role === 'user' ? 'user' : null;
+      const text = String(turn.text || '').trim().slice(0, 500);
+      if (!role || !text) continue;
+      if (contents.length === 0 && role === 'model') continue; // Gemini requires starting with 'user'
+      const last = contents[contents.length - 1];
+      if (last && last.role === role) {
+        last.parts[0].text = `${last.parts[0].text}\n${text}`;
+      } else {
+        contents.push({ role, parts: [{ text }] });
+      }
+    }
+
+    const contextTurnText = [
+      `Customer Message: ${userMessage}`,
+      `Active Session Memory: ${JSON.stringify(memoryObj)}`,
+      `LIVE STORE STATS: ${storeStatsLine}`,
+      candidateLines.length > 0
+        ? `CATALOG CANDIDATES (Firestore rahul-bill):\n${candidateLines.join('\n')}`
+        : 'CATALOG CANDIDATES: (none matched directly; answer using LIVE STORE STATS and store knowledge)',
+    ].join('\n\n');
+
+    if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+      contents[contents.length - 1].parts[0].text = `${contents[contents.length - 1].parts[0].text}\n\n${contextTurnText}`;
+    } else {
+      contents.push({ role: 'user', parts: [{ text: contextTurnText }] });
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    let responseText = '';
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const result = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                reply: {
+                  type: Type.STRING,
+                  description:
+                    'Warm, natural, non-repetitive conversational reply ready for voice playback (no markdown formatting).',
+                },
+                replyLanguage: {
+                  type: Type.STRING,
+                  description: 'Detected reply language code: en-IN, hi-IN, or bn-IN.',
+                },
+                action: {
+                  type: Type.STRING,
+                  description:
+                    'Storefront intent action: chat, search, alternatives, offers, reset, cart, orders, or faq.',
+                },
+                recommendedProductIds: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description:
+                    'Up to 6 exact IDs of IN_STOCK products from CATALOG CANDIDATES matching or closely replacing the request.',
+                },
+                isAlternativeRecommendation: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'True when exact requested item is out of stock or unavailable and closely matched in-stock alternatives are suggested.',
+                },
+                outOfStockItemName: {
+                  type: Type.STRING,
+                  description:
+                    'Name of the out-of-stock product if customer asked for an OUT_OF_STOCK item, else empty string.',
+                },
+                searchQuery: {
+                  type: Type.STRING,
+                  description:
+                    'Concise English catalog search keywords if action is search/alternatives/offers, else empty string.',
+                },
+                detectedCategory: {
+                  type: Type.STRING,
+                  description: 'Exact matching category name if applicable, else empty string.',
+                },
+                detectedGender: {
+                  type: Type.STRING,
+                  description: 'Gender filter if mentioned or in memory: ALL, women, men, or unisex.',
+                },
+                detectedColor: {
+                  type: Type.STRING,
+                  description: 'Lowercase color constraint if mentioned or in memory, else empty string.',
+                },
+                detectedSize: {
+                  type: Type.STRING,
+                  description: 'Uppercase size constraint (e.g. M, L, XL) if mentioned or in memory, else empty string.',
+                },
+                maxPrice: {
+                  type: Type.NUMBER,
+                  description: 'Maximum price filter in INR if specified, else 0.',
+                },
+                productReasons: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING, description: 'Matching product ID.' },
+                      reason: {
+                        type: Type.STRING,
+                        description: 'Short persuasive 4-8 word highlight for the product card.',
+                      },
+                    },
+                  },
+                  description: 'Short per-product reasons for recommendedProductIds.',
+                },
+              },
+            },
+          },
+        });
+        responseText = String(result.text || '').trim();
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        const classified = classifyGeminiChatError(err);
+        // Fast-fail on rate limits / invalid key so the client smoothly falls back without delay
+        if (classified.code === 'RATE_LIMITED' || classified.code === 'INVALID_API_KEY') {
+          break;
+        }
+        if (attempt === 0 && isRetryableGeminiError(err)) {
+          await sleep(250);
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (lastError) {
+      const classified = classifyGeminiChatError(lastError);
+      res.status(classified.status).json({
+        error: classified.message,
+        code: classified.code,
+        fallbackRecommended: true,
+      });
+      return;
+    }
+
+    let parsed: {
+      reply?: string;
+      replyLanguage?: string;
+      action?: string;
+      recommendedProductIds?: unknown;
+      isAlternativeRecommendation?: unknown;
+      outOfStockItemName?: string;
+      searchQuery?: string;
+      detectedCategory?: string;
+      detectedGender?: string;
+      detectedColor?: string;
+      detectedSize?: string;
+      maxPrice?: unknown;
+      productReasons?: unknown;
+    } = {};
+
+    try {
+      parsed = JSON.parse(responseText || '{}') as typeof parsed;
+    } catch {
+      // If Gemini returned plain text instead of JSON, still use it cleanly if non-empty
+      if (responseText && !responseText.startsWith('{')) {
+        parsed = { reply: responseText, action: 'chat' };
+      }
+    }
+
+    const cleanReply = String(parsed.reply || '')
+      .replace(/[*_`#]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!cleanReply) {
+      res.status(502).json({
+        error: 'Gemini returned an empty response.',
+        code: 'UPSTREAM_ERROR',
+        fallbackRecommended: true,
+      });
+      return;
+    }
+
+    const allowedActions = new Set([
+      'chat',
+      'search',
+      'alternatives',
+      'offers',
+      'reset',
+      'cart',
+      'orders',
+      'faq',
+    ]);
+    const normalizedAction = allowedActions.has(String(parsed.action || '').trim())
+      ? String(parsed.action).trim()
+      : 'chat';
+
+    const parsedLang = String(parsed.replyLanguage || '').trim();
+    const replyLanguage: 'en-IN' | 'hi-IN' | 'bn-IN' =
+      parsedLang === 'bn-IN' || parsedLang === 'hi-IN' || parsedLang === 'en-IN'
+        ? parsedLang
+        : /[\u0980-\u09FF]/.test(cleanReply)
+        ? 'bn-IN'
+        : /[\u0900-\u097F]/.test(cleanReply)
+        ? 'hi-IN'
+        : language;
+
+    const recommendedProductIds = Array.isArray(parsed.recommendedProductIds)
+      ? Array.from(
+          new Set(
+            parsed.recommendedProductIds
+              .map((id) => String(id || '').trim())
+              .filter((id) => id && (validCandidateIdSet.size === 0 || validCandidateIdSet.has(id)))
+          )
+        ).slice(0, 6)
+      : [];
+
+    const reasonsMap: Record<string, string> = {};
+    if (Array.isArray(parsed.productReasons)) {
+      for (const entry of parsed.productReasons) {
+        if (entry && typeof entry === 'object') {
+          const obj = entry as { id?: unknown; reason?: unknown };
+          const id = String(obj.id || '').trim();
+          const reason = String(obj.reason || '').trim().slice(0, 80);
+          if (id && reason) reasonsMap[id] = reason;
+        }
+      }
+    }
+
+    const normalizedCat =
+      normalizeDetectedCategory(parsed.detectedCategory) ||
+      String(parsed.detectedCategory || '').trim().slice(0, 60) ||
+      '';
+    const rawGender = String(parsed.detectedGender || '').trim().toLowerCase();
+    const detectedGender =
+      rawGender === 'women' || rawGender === 'men' || rawGender === 'unisex' || rawGender === 'all'
+        ? rawGender === 'all'
+          ? 'ALL'
+          : rawGender
+        : undefined;
+    const rawMaxPrice = Number(parsed.maxPrice);
+
+    res.status(200).json({
+      source: 'gemini',
+      model: 'gemini-4-hydrogen',
+      reply: cleanReply,
+      replyLanguage,
+      action: normalizedAction,
+      recommendedProductIds,
+      recommendedReasons: reasonsMap,
+      isAlternativeRecommendation: Boolean(parsed.isAlternativeRecommendation),
+      outOfStockItemName: String(parsed.outOfStockItemName || '').trim().slice(0, 90) || undefined,
+      searchQuery: String(parsed.searchQuery || '').trim().slice(0, 100),
+      detectedCategory: normalizedCat || undefined,
+      detectedGender,
+      detectedColor: String(parsed.detectedColor || '').trim().toLowerCase().slice(0, 30) || undefined,
+      detectedSize: String(parsed.detectedSize || '').trim().toUpperCase().slice(0, 12) || undefined,
+      maxPrice: Number.isFinite(rawMaxPrice) && rawMaxPrice > 0 ? rawMaxPrice : undefined,
+    });
+  } catch (err) {
+    const classified = classifyGeminiChatError(err);
+    res.status(classified.status).json({
+      error: classified.message,
+      code: classified.code,
+      fallbackRecommended: true,
+    });
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const reqLike: ApiReqLike = {
     method: req.method,
@@ -913,11 +1391,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const resolvedAction =
     rawAction ||
-    ('imageUrl' in parsedBody && !('imageBase64' in parsedBody)
+    ('message' in parsedBody
+      ? 'chat'
+      : 'imageUrl' in parsedBody && !('imageBase64' in parsedBody)
       ? 'detect-category'
       : 'imageBase64' in parsedBody
       ? 'visual-search'
       : '');
+
+  if (resolvedAction === 'chat' || resolvedAction === 'assistant-chat' || resolvedAction === 'assistant_chat') {
+    await handleAssistantChat({ ...reqLike, body: parsedBody }, res);
+    return;
+  }
 
   if (resolvedAction === 'detect-category' || resolvedAction === 'detect_category') {
     await handleDetectCategory({ ...reqLike, body: parsedBody }, res);
@@ -930,6 +1415,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   res.status(400).json({
-    error: 'Unsupported AI action. Use action=detect-category or action=visual-search.',
+    error: 'Unsupported AI action. Use action=chat, action=detect-category, or action=visual-search.',
   });
 }

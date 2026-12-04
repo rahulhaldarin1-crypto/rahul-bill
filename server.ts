@@ -8,7 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleFetchProduct } from './api/fetch-product.ts';
 import { handleGeo, handleSheetsSync } from './api/tools.ts';
-import { handleDetectCategory, handleVisualSearch } from './api/ai.ts';
+import { handleAssistantChat, handleDetectCategory, handleVisualSearch } from './api/ai.ts';
 
 dotenv.config();
 
@@ -414,7 +414,19 @@ async function startServer(): Promise<void> {
     );
   });
 
-  // Unified AI route (/api/ai?action=detect-category|visual-search)
+  // Unified AI route (/api/ai?action=chat|detect-category|visual-search)
+  app.post('/api/ai/chat', (req: Request, res: Response) => {
+    void handleAssistantChat(
+      {
+        method: req.method,
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        query: req.query as Record<string, string | string[] | undefined>,
+        body: req.body,
+      },
+      res
+    );
+  });
+
   app.post('/api/ai', (req: Request, res: Response) => {
     const bodyObj =
       req.body && typeof req.body === 'object'
@@ -426,7 +438,9 @@ async function startServer(): Promise<void> {
     const explicit = String(qAction || bodyObj.action || '').trim().toLowerCase();
     const action =
       explicit ||
-      ('imageUrl' in bodyObj && !('imageBase64' in bodyObj)
+      ('message' in bodyObj
+        ? 'chat'
+        : 'imageUrl' in bodyObj && !('imageBase64' in bodyObj)
         ? 'detect-category'
         : 'imageBase64' in bodyObj
         ? 'visual-search'
@@ -437,6 +451,10 @@ async function startServer(): Promise<void> {
       query: req.query as Record<string, string | string[] | undefined>,
       body: req.body,
     };
+    if (action === 'chat' || action === 'assistant-chat' || action === 'assistant_chat') {
+      void handleAssistantChat(reqLike, res);
+      return;
+    }
     if (action === 'detect-category' || action === 'detect_category') {
       void handleDetectCategory(reqLike, res);
       return;
