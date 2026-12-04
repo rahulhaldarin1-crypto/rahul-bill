@@ -350,6 +350,8 @@ export interface GgAssistantResult<T extends GgVoiceProductItem = GgVoiceProduct
   detectedTone?: GgUserTone;
   maxPrice?: number;
   updatedMemory?: GgConversationMemory;
+  isError?: boolean;
+  errorCode?: string;
   spokenReply: string;
   displayReply: string;
 }
@@ -1696,6 +1698,165 @@ function selectCatalogCandidatesForGemini<T extends GgVoiceProductItem>(
   };
 }
 
+type GeminiClientErrorCode =
+  | 'RATE_LIMITED'
+  | 'MISSING_API_KEY'
+  | 'INVALID_API_KEY'
+  | 'TIMEOUT'
+  | 'NETWORK_ERROR'
+  | 'UPSTREAM_ERROR';
+
+type ServerGeminiAttemptResult<T extends GgVoiceProductItem> =
+  | { ok: true; result: GgAssistantResult<T> }
+  | {
+      ok: false;
+      errorCode: GeminiClientErrorCode;
+      status: number;
+      serverMessage: string;
+    };
+
+function buildLocalizedGeminiErrorReply(
+  language: GgVoiceLanguage,
+  code: GeminiClientErrorCode
+): string {
+  const isRate = code === 'RATE_LIMITED';
+  const isConfig = code === 'MISSING_API_KEY' || code === 'INVALID_API_KEY';
+
+  switch (language) {
+    case 'bn-IN':
+      if (isRate) {
+        return 'এই মুহূর্তে অনেক কাস্টমার একসাথে প্রশ্ন করছেন, তাই Gemini AI-এর রেট লিমিট সাময়িকভাবে পূর্ণ হয়ে গেছে। দয়া করে কয়েক সেকেন্ড অপেক্ষা করে আবার আপনার প্রশ্নটি পাঠান।';
+      }
+      if (isConfig) {
+        return 'সার্ভারে Gemini AI পরিষেবাটি সঠিকভাবে কনফিগার করা নেই বা API Key ভ্যালিড নয়। অনুগ্রহ করে স্টোর অ্যাডমিনকে সার্ভার সেটিংস পরীক্ষা করতে বলুন।';
+      }
+      return 'দুঃখিত, এই মুহূর্তে Gemini AI সার্ভার থেকে উত্তর পাওয়া যায়নি (নেটওয়ার্ক বা সার্ভার সাময়িকভাবে ব্যস্ত)। অনুগ্রহ করে একটু পর আবার আপনার প্রশ্নটি লিখুন বা বলুন।';
+
+    case 'hi-IN':
+      if (isRate) {
+        return 'अभी बहुत ज़्यादा लोग एक साथ सवाल पूछ रहे हैं, इसलिए Gemini AI की रेट लिमिट अस्थायी रूप से पूरी हो गई है। कृपया कुछ सेकंड रुककर अपना सवाल दोबारा भेजें।';
+      }
+      if (isConfig) {
+        return 'सर्वर पर Gemini AI सेवा सही से कॉन्फ़िगर नहीं है या API Key मान्य नहीं है। कृपया स्टोर एडमिन से सर्वर सेटिंग जांचने के लिए कहें।';
+      }
+      return 'माफ़ कीजिए, अभी Gemini AI सर्वर से जवाब नहीं मिल पाया। कृपया थोड़ी देर बाद अपना सवाल फिर से पूछें।';
+
+    case 'en-IN':
+      if (isRate) {
+        return 'Gemini AI is currently handling heavy traffic and hit a temporary rate limit. Please wait a few seconds and try your question again.';
+      }
+      if (isConfig) {
+        return 'The Gemini AI service is not configured properly on the server. Please ask the store administrator to verify the server AI key and try again.';
+      }
+      return 'Sorry, I could not reach Gemini AI right now due to a temporary server or network issue. Please try asking your question again in a moment.';
+
+    case 'as-IN':
+      return isRate
+        ? 'এই মুহূৰ্তত Gemini AI-ত ভিৰ বেছি হোৱাৰ বাবে সাময়িকভাৱে ব্যস্ত আছে। অনুগ্ৰহ কৰি অলপ পিছত পুনৰ চেষ্টা কৰক।'
+        : isConfig
+        ? 'চাৰ্ভাৰত Gemini AI সেৱা সঠিকভাৱে সংযোগ কৰা হোৱা নাই। অনুগ্ৰহ কৰি পুনৰ পৰীক্ষা কৰি চেষ্টা কৰক।'
+        : 'ক্ষমা কৰিব, এই মুহূৰ্তত Gemini AI চাৰ্ভাৰৰ পৰা উত্তৰ পোৱা নগ’ল। অনুগ্ৰহ কৰি অলপ সময় পিছত আকৌ চেষ্টা কৰক।';
+
+    case 'gu-IN':
+      return isRate
+        ? 'અત્યારે Gemini AI પર વધુ ટ્રાફિક હોવાથી થોડો વિલંબ છે. કૃપા કરીને થોડી સેકંડ પછી ફરી પ્રયાસ કરો.'
+        : isConfig
+        ? 'સર્વર પર Gemini AI સેવા યોગ્ય રીતે સેટ નથી. કૃપા કરીને સર્વર સેટિંગ ચકાસો.'
+        : 'માફ કરશો, અત્યારે Gemini AI સર્વર સાથે કનેક્ટ થઈ શક્યું નથી. કૃપા કરીને થોડી વાર પછી ફરી પૂછો.';
+
+    case 'kn-IN':
+      return isRate
+        ? 'ಪ್ರಸ್ತುತ Gemini AI ನಲ್ಲಿ ಹೆಚ್ಚಿನ ಬಳಕೆ ಇರುವುದರಿಂದ ತಾತ್ಕಾಲಿಕ ಮಿತಿ ತಲುಪಿದೆ. ದಯವಿಟ್ಟು ಕೆಲವು ಸೆಕೆಂಡುಗಳ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+        : isConfig
+        ? 'ಸರ್ವರ್‌ನಲ್ಲಿ Gemini API Key ಸರಿಯಾಗಿ ಹೊಂದಿಸಲಾಗಿಲ್ಲ ಅಥವಾ ಮಾನ್ಯವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಪರಿಶೀಲಿಸಿ.'
+        : 'ಕ್ಷಮಿಸಿ, ತಾತ್ಕಾಲಿಕ ಸರ್ವರ್ ಸಮಸ್ಯೆಯಿಂದ Gemini AI ನಿಂದ ಉತ್ತರ ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಕೇಳಿ.';
+
+    case 'ml-IN':
+      return isRate
+        ? 'ഇപ്പോൾ Gemini AI-യിൽ തിരക്ക് കൂടുതലായതിനാൽ താൽക്കാലിക പരിധി എത്തിയിട്ടുണ്ട്. ദയവായി കുറച്ച് സെക്കൻഡുകൾക്ക് ശേഷം വീണ്ടും ശ്രമിക്കുക.'
+        : isConfig
+        ? 'സെർവറിൽ Gemini API Key ശരിയായി സജ്ജീകരിച്ചിട്ടില്ല. ദയവായി സെർവർ കോൺഫിഗറേഷൻ പരിശോധിക്കുക.'
+        : 'ക്ഷമിക്കണം, താൽക്കാലിക സാങ്കേതിക തടസ്സം കാരണം Gemini AI-യിൽ നിന്ന് മറുപടി ലഭിച്ചില്ല. ദയവായി അൽപസമയത്തിന് ശേഷം വീണ്ടും ചോദിക്കുക.';
+
+    case 'mr-IN':
+      return isRate
+        ? 'सध्या Gemini AI वर जास्त लोड असल्याने तात्पुरती मर्यादा आली आहे. कृपया काही सेकंदांनी तुमचा प्रश्न पुन्हा विचारा.'
+        : isConfig
+        ? 'सर्व्हरवर Gemini API Key योग्यरीत्या सेट केलेली नाही किंवा अवैध आहे. कृपया सर्व्हर सेटिंग तपासा.'
+        : 'माफ करा, सध्या Gemini AI सर्व्हरशी संपर्क होऊ शकला नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.';
+
+    case 'ne-NP':
+      return isRate
+        ? 'अहिले Gemini AI मा धेरै अनुरोध आएकाले अस्थायी सीमा पुगेको छ। कृपया केही सेकेन्डपछि फेरि प्रयास गर्नुहोस्।'
+        : isConfig
+        ? 'सर्भरमा Gemini API Key मिलेको छैन वा मान्य छैन। कृपया सर्भर सेटिङ जाँच गर्नुहोस्।'
+        : 'माफ गर्नुहोस्, अहिले Gemini AI सर्भरबाट जवाफ पाउन सकिएन। कृपया एकछिनपछि फेरि सोध्नुहोस्।';
+
+    case 'or-IN':
+      return isRate
+        ? 'ଏବେ Gemini AI ରେ ଅଧିକ ବ୍ୟବହାର ଥିବାରୁ ସାମୟିକ ସୀମା ପୂରଣ ହୋଇଛି। ଦୟାକରି କିଛି ସେକେଣ୍ଡ ପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।'
+        : isConfig
+        ? 'ସର୍ଭରରେ Gemini API Key ଠିକ୍ ଭାବରେ ସେଟ୍ ହୋଇନାହିଁ। ଦୟାକରି ଯାଞ୍ଚ କରନ୍ତୁ।'
+        : 'କ୍ଷମା କରିବେ, ଏବେ Gemini AI ସର୍ଭରରୁ ଉତ୍ତର ମିଳିପାରିଲା ନାହିଁ। ଦୟାକରି ଟିକେ ପରେ ପୁଣି ପଚାରନ୍ତୁ।';
+
+    case 'pa-IN':
+      return isRate
+        ? 'ਇਸ ਵੇਲੇ Gemini AI ਉੱਤੇ ਜ਼ਿਆਦਾ ਲੋਡ ਹੋਣ ਕਰਕੇ ਅਸਥਾਈ ਰੇਟ ਲਿਮਿਟ ਆ ਗਈ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਕੁਝ ਸਕਿੰਟਾਂ ਬਾਅਦ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।'
+        : isConfig
+        ? 'ਸਰਵਰ ਉੱਤੇ Gemini API Key ਸਹੀ ਤਰੀਕੇ ਨਾਲ ਸੈੱਟ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਸਰਵਰ ਸੈਟਿੰਗ ਚੈੱਕ ਕਰੋ।'
+        : 'ਮਾਫ਼ ਕਰਨਾ, ਇਸ ਵੇਲੇ Gemini AI ਸਰਵਰ ਤੋਂ ਜਵਾਬ ਨਹੀਂ ਮਿਲ ਸਕਿਆ। ਕਿਰਪਾ ਕਰਕੇ ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਦੁਬਾਰਾ ਪੁੱਛੋ।';
+
+    case 'ta-IN':
+      return isRate
+        ? 'தற்போது Gemini AI-ல் அதிக பயன்பாடு உள்ளதால் தற்காலிக வரம்பு எட்டப்பட்டுள்ளது. தயவுசெய்து சில வினாடிகள் கழித்து மீண்டும் முயற்சிக்கவும்.'
+        : isConfig
+        ? 'சர்வரில் Gemini API Key சரியாக அமைக்கப்படவில்லை அல்லது செல்லுபடியாகவில்லை. தயவுசெய்து சரிபார்க்கவும்.'
+        : 'மன்னிக்கவும், தற்காலிக சர்வர் அல்லது நெட்வொர்க் பிரச்சனையால் இப்போது Gemini AI பதிலை பெற முடியவில்லை. சிறிது நேரத்திற்கு பிறகு மீண்டும் கேட்கவும்.';
+
+    case 'te-IN':
+      return isRate
+        ? 'ప్రస్తుతం Gemini AI పై ఎక్కువ ట్రాఫిక్ ఉన్నందున తాత్కాలిక పరిమితికి చేరుకుంది. దయచేసి కొన్ని సెకన్ల తర్వాత మళ్లీ ప్రయత్నించండి.'
+        : isConfig
+        ? 'సర్వర్‌లో Gemini API Key సరిగ్గా సెటప్ చేయబడలేదు లేదా చెల్లుబాటు కావడం లేదు. దయచేసి తనిఖీ చేయండి.'
+        : 'క్షమించండి, తాత్కాలిక సర్వర్ సమస్య వల్ల ప్రస్తుతం Gemini AI నుండి సమాధానం రాలేదు. దయచేసి కాసేపటి తర్వాత మళ్లీ అడగండి.';
+
+    case 'ur-IN':
+      return isRate
+        ? 'اس وقت Gemini AI پر زیادہ رش ہونے کی وجہ سے عارضی حد پوری ہو گئی ہے۔ براہ کرم چند سیکنڈ بعد دوبارہ کوشش کریں۔'
+        : isConfig
+        ? 'سرور پر Gemini API Key درست طریقے سے سیٹ نہیں ہے یا قابل قبول نہیں ہے۔ براہ کرم سرور کی ترتیب چیک کریں۔'
+        : 'معذرت، عارضی سرور یا نیٹ ورک مسئلے کی وجہ سے اس وقت Gemini AI سے جواب موصول نہیں ہو سکا۔ براہ کرم تھوڑی دیر بعد دوبارہ سوال کریں۔';
+
+    case 'brx-IN':
+    case 'doi-IN':
+    case 'kok-IN':
+    case 'mai-IN':
+    case 'sa-IN':
+      return isRate
+        ? 'अभी Gemini AI पर अधिक अनुरोध आ रहे हैं। कृपया कुछ सेकंड प्रतीक्षा करके पुनः प्रयास करें।'
+        : isConfig
+        ? 'सर्वर पर Gemini API Key सही से सेट नहीं है। कृपया सर्वर कॉन्फ़िगरेशन जाँचें।'
+        : 'क्षमा करें, अभी Gemini AI सर्वर से उत्तर प्राप्त नहीं हो सका। कृपया थोड़ी देर बाद फिर प्रयास करें।';
+
+    case 'ks-IN':
+    case 'sd-IN':
+      return isRate
+        ? 'اس وقت Gemini AI پر زیادہ رش کی وجہ سے تھوڑی دیر بعد دوبارہ کوشش کریں۔'
+        : 'معذرت، اس وقت Gemini AI سرور سے رابطہ نہیں ہو سکا۔ براہ کرم تھوڑی دیر بعد دوبارہ کوشش کریں۔';
+
+    case 'mni-IN':
+    case 'sat-IN':
+      return isRate
+        ? 'Gemini AI এ এখন প্রচুর অনুরোধ আসায় কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।'
+        : 'এই মুহূর্তে Gemini AI সার্ভার থেকে উত্তর পাওয়া যাচ্ছে না। দয়া করে কিছুক্ষণ পর আবার চেষ্টা করুন।';
+
+    default:
+      return isRate
+        ? 'Gemini AI is currently experiencing high demand. Please wait a few seconds and try again.'
+        : 'Sorry, Gemini AI is temporarily unavailable right now. Please try again in a moment.';
+  }
+}
+
 async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
   rawText: string;
   language: GgVoiceLanguage;
@@ -1709,7 +1870,7 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
   imageBase64?: string;
   imageMimeType?: string;
   localResult: GgAssistantResult<T>;
-}): Promise<GgAssistantResult<T> | null> {
+}): Promise<ServerGeminiAttemptResult<T>> {
   const {
     rawText,
     language,
@@ -1727,10 +1888,17 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
 
   const cleanUserText = String(rawText || '').trim();
   const hasImage = Boolean(imageBase64 && String(imageBase64).trim());
-  if (!cleanUserText && !hasImage) return null;
+  if (!cleanUserText && !hasImage) {
+    return {
+      ok: false,
+      errorCode: 'UPSTREAM_ERROR',
+      status: 400,
+      serverMessage: 'Empty query',
+    };
+  }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20_000);
+  const timeout = setTimeout(() => controller.abort(), 24_000);
 
   try {
     const { catalogSummary, catalogCandidates } = selectCatalogCandidatesForGemini(
@@ -1778,6 +1946,10 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
         }
       : undefined;
 
+    const cleanHistory = (conversationHistory || [])
+      .filter((turn) => Boolean(turn && String(turn.text || '').trim()))
+      .slice(-10);
+
     const body = JSON.stringify({
       message: cleanUserText,
       selectedLanguage: language,
@@ -1785,7 +1957,7 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
       isFirstInteraction,
       isBangladesh,
       bdtRate,
-      history: (conversationHistory || []).slice(-10),
+      history: cleanHistory,
       memory: conversationMemory || { turnCount: 0 },
       screenContext: compactScreenContext,
       ...(hasImage ? { imageBase64, imageMimeType: imageMimeType || 'image/jpeg' } : {}),
@@ -1799,11 +1971,33 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
       body,
     });
 
-    if (!response.ok) {
-      return null;
+    let rawJson: Record<string, unknown> = {};
+    try {
+      rawJson = (await response.json()) as Record<string, unknown>;
+    } catch {
+      rawJson = {};
     }
 
-    const data = (await response.json()) as {
+    if (!response.ok) {
+      const serverCode = String(rawJson.code || '').trim().toUpperCase();
+      const serverMsg = String(rawJson.error || `HTTP ${response.status}`).trim();
+      const mappedCode: GeminiClientErrorCode =
+        response.status === 429 || serverCode === 'RATE_LIMITED'
+          ? 'RATE_LIMITED'
+          : response.status === 503 || serverCode === 'MISSING_API_KEY'
+          ? 'MISSING_API_KEY'
+          : response.status === 401 || response.status === 403 || serverCode === 'INVALID_API_KEY'
+          ? 'INVALID_API_KEY'
+          : 'UPSTREAM_ERROR';
+      return {
+        ok: false,
+        errorCode: mappedCode,
+        status: response.status,
+        serverMessage: serverMsg,
+      };
+    }
+
+    const data = rawJson as {
       source?: string;
       reply?: string;
       replyLanguage?: string;
@@ -1821,11 +2015,23 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
     };
 
     const replyText = String(data?.reply || '').trim();
-    if (!replyText) return null;
+    if (!replyText) {
+      return {
+        ok: false,
+        errorCode: 'UPSTREAM_ERROR',
+        status: 502,
+        serverMessage: 'Gemini returned an empty reply.',
+      };
+    }
 
-    // Anti-echo protection: never surface a verbatim echo of the customer's prompt
-    if (replyText.toLowerCase() === cleanUserText.toLowerCase()) {
-      return null;
+    // Anti-echo protection: reject verbatim echo of the customer's prompt
+    if (cleanUserText && replyText.toLowerCase() === cleanUserText.toLowerCase()) {
+      return {
+        ok: false,
+        errorCode: 'UPSTREAM_ERROR',
+        status: 502,
+        serverMessage: 'Gemini echoed prompt verbatim.',
+      };
     }
 
     const allowedActions = new Set<GgAssistantActionType>([
@@ -1840,7 +2046,7 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
     ]);
     const action: GgAssistantActionType = allowedActions.has(data.action as GgAssistantActionType)
       ? (data.action as GgAssistantActionType)
-      : localResult.action;
+      : 'chat';
 
     // Strictly lock replyLanguage to customer's selectedLanguage
     const replyLanguage: GgVoiceLanguage = getGgLanguageOption(language).code;
@@ -1867,14 +2073,22 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
       matchedProducts = localResult.matchedProducts;
     }
 
-    const detectedCategory = data.detectedCategory || localResult.detectedCategory;
-    const detectedGender = data.detectedGender || localResult.detectedGender;
-    const detectedColor = data.detectedColor || localResult.detectedColor;
-    const detectedSize = data.detectedSize || localResult.detectedSize;
+    const isShoppingAction =
+      action === 'search' || action === 'alternatives' || action === 'offers';
+    const detectedCategory =
+      data.detectedCategory || (isShoppingAction ? localResult.detectedCategory : undefined);
+    const detectedGender =
+      data.detectedGender || (isShoppingAction ? localResult.detectedGender : undefined);
+    const detectedColor =
+      data.detectedColor || (isShoppingAction ? localResult.detectedColor : undefined);
+    const detectedSize =
+      data.detectedSize || (isShoppingAction ? localResult.detectedSize : undefined);
     const maxPrice =
       typeof data.maxPrice === 'number' && data.maxPrice > 0
         ? data.maxPrice
-        : localResult.maxPrice;
+        : isShoppingAction
+        ? localResult.maxPrice
+        : undefined;
 
     const isAlternativeRecommendation =
       Boolean(data.isAlternativeRecommendation) || action === 'alternatives';
@@ -1897,13 +2111,16 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
       action === 'reset'
         ? { turnCount: prevTurnCount + 1 }
         : {
-            ...(localResult.updatedMemory || {}),
-            category: detectedCategory,
-            gender: detectedGender,
-            color: detectedColor,
-            size: detectedSize,
-            maxPrice,
-            lastMatchedProductIds: matchedProducts.map((m) => m.id),
+            ...(conversationMemory || {}),
+            category: detectedCategory ?? conversationMemory?.category,
+            gender: detectedGender ?? conversationMemory?.gender,
+            color: detectedColor ?? conversationMemory?.color,
+            size: detectedSize ?? conversationMemory?.size,
+            maxPrice: maxPrice ?? conversationMemory?.maxPrice,
+            lastMatchedProductIds:
+              matchedProducts.length > 0
+                ? matchedProducts.map((m) => m.id)
+                : conversationMemory?.lastMatchedProductIds,
             lastAction: action,
             turnCount: prevTurnCount + 1,
           };
@@ -1912,34 +2129,50 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
       rawQuery: cleanUserText,
       language: replyLanguage,
       detectedCategory,
-      detectedPriceRange: localResult.detectedPriceRange,
+      detectedPriceRange: isShoppingAction ? localResult.detectedPriceRange : undefined,
       action,
       matchedTokensCount: matchedProducts.length,
     });
 
     return {
-      action,
-      replyLanguage,
-      userQuery: cleanUserText,
-      appliedSearchQuery: data.searchQuery || localResult.appliedSearchQuery || detectedCategory || '',
-      matchedProducts,
-      recommendedReasons,
-      totalMatchCount: Math.max(matchedProducts.length, localResult.totalMatchCount),
-      isAlternativeRecommendation,
-      outOfStockItemName: data.outOfStockItemName || localResult.outOfStockItemName,
-      detectedCategory,
-      detectedGender,
-      detectedPriceRange: localResult.detectedPriceRange,
-      detectedSize,
-      detectedColor,
-      detectedTone: localResult.detectedTone,
-      maxPrice,
-      updatedMemory: mergedMemory,
-      spokenReply: formatSpokenTextFromDisplay(replyText),
-      displayReply: replyText,
+      ok: true,
+      result: {
+        action,
+        replyLanguage,
+        userQuery: cleanUserText,
+        appliedSearchQuery:
+          data.searchQuery ||
+          (isShoppingAction ? localResult.appliedSearchQuery || detectedCategory || '' : ''),
+        matchedProducts,
+        recommendedReasons,
+        totalMatchCount: isShoppingAction
+          ? Math.max(matchedProducts.length, localResult.totalMatchCount)
+          : matchedProducts.length,
+        isAlternativeRecommendation,
+        outOfStockItemName:
+          data.outOfStockItemName ||
+          (isAlternativeRecommendation ? localResult.outOfStockItemName : undefined),
+        detectedCategory,
+        detectedGender,
+        detectedPriceRange: isShoppingAction ? localResult.detectedPriceRange : undefined,
+        detectedSize,
+        detectedColor,
+        detectedTone: localResult.detectedTone,
+        maxPrice,
+        updatedMemory: mergedMemory,
+        isError: false,
+        spokenReply: formatSpokenTextFromDisplay(replyText),
+        displayReply: replyText,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+      status: 0,
+      serverMessage: err instanceof Error ? err.message : 'Network error',
+    };
   } finally {
     clearTimeout(timeout);
   }
@@ -1966,11 +2199,12 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
     params.useServerAi !== undefined ? params.useServerAi : typeof window !== 'undefined';
 
   const hasImage = Boolean(params.imageBase64 && String(params.imageBase64).trim());
-  let result = localResult;
+  const lockedLang = getGgLanguageOption(params.language).code;
+
   if (shouldUseServerAi && (localResult.userQuery || hasImage)) {
-    const geminiResult = await tryServerGeminiAssistant({
+    const attempt = await tryServerGeminiAssistant({
       rawText: params.rawText,
-      language: params.language,
+      language: lockedLang,
       catalogItems: params.catalogItems,
       isBangladesh: Boolean(params.isBangladesh),
       bdtRate: params.bdtRate ?? 1.4,
@@ -1982,20 +2216,43 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
       imageMimeType: params.imageMimeType,
       localResult,
     });
-    if (geminiResult) {
-      return geminiResult;
+
+    if (attempt.ok) {
+      return attempt.result;
     }
+
+    const failedAttempt = attempt as Extract<ServerGeminiAttemptResult<T>, { ok: false }>;
+    console.warn(
+      `[GG AI] Server Gemini request did not succeed (status=${failedAttempt.status}, code=${failedAttempt.errorCode}): ${failedAttempt.serverMessage}`
+    );
+
+    const errMsg = buildLocalizedGeminiErrorReply(lockedLang, failedAttempt.errorCode);
+    return {
+      action: 'chat',
+      replyLanguage: lockedLang,
+      userQuery: String(params.rawText || '').trim(),
+      appliedSearchQuery: '',
+      matchedProducts: [],
+      recommendedReasons: {},
+      totalMatchCount: 0,
+      isAlternativeRecommendation: false,
+      updatedMemory: params.conversationMemory || { turnCount: 0 },
+      isError: true,
+      errorCode: failedAttempt.errorCode,
+      spokenReply: formatSpokenTextFromDisplay(errMsg),
+      displayReply: errMsg,
+    };
   }
 
   if (hasImage && !localResult.userQuery) {
     const imgFallback =
-      result.replyLanguage === 'bn-IN'
+      localResult.replyLanguage === 'bn-IN'
         ? 'ছবিটি দেখেছি! এই মুহূর্তে লাইভ ইমেজ বিশ্লেষণ পাওয়া যাচ্ছে না — তবে আপনি চাইলে উপরের সার্চ বারের ক্যামেরা বাটন দিয়ে ভিজ্যুয়াল সার্চ করতে পারেন অথবা লিখে বা বলে প্রোডাক্ট খুঁজতে পারেন।'
-        : result.replyLanguage === 'hi-IN'
+        : localResult.replyLanguage === 'hi-IN'
         ? 'मैंने आपकी फ़ोटो देख ली है! अभी लाइव इमेज एनालिसिस उपलब्ध नहीं है — आप ऊपर सर्च बार के कैमरा बटन से विज़ुअल सर्च कर सकते हैं या लिखकर/बोलकर पूछ सकते हैं।'
         : 'I received your photo! Live image analysis is temporarily unavailable right now — you can use the Camera icon in the search bar for visual product search, or type/speak your question.';
     return {
-      ...result,
+      ...localResult,
       action: 'chat',
       matchedProducts: [],
       totalMatchCount: 0,
@@ -2004,7 +2261,7 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
     };
   }
 
-  return result;
+  return localResult;
 }
 
 async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {

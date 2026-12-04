@@ -133,6 +133,7 @@ interface ChatMessageEntry<T extends GgVoiceProductItem> {
   text: string;
   imageDataUrl?: string;
   lang: GgVoiceLanguage;
+  isError?: boolean;
   result?: GgAssistantResult<T>;
 }
 
@@ -437,6 +438,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     hasUserInteractedRef.current = true;
 
     const recentHistory = messages
+      .filter((m) => !m.isError)
       .slice(-10)
       .map((m) => ({ role: m.role, text: m.text }));
 
@@ -475,7 +477,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         imageMimeType: pendingImg?.mimeType,
       });
 
-      if (evaluated.updatedMemory) {
+      if (evaluated.updatedMemory && !evaluated.isError) {
         conversationMemoryRef.current = evaluated.updatedMemory;
       }
       setLearningTick((n) => n + 1);
@@ -488,6 +490,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
           role: 'assistant',
           text: evaluated.displayReply,
           lang: evaluated.replyLanguage,
+          isError: Boolean(evaluated.isError),
           result: evaluated,
         },
       ]);
@@ -1064,8 +1067,18 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                 return (
                   <div key={msg.id} className="space-y-2.5">
                     <div className="flex justify-start">
-                      <div className="max-w-[92%] rounded-2xl rounded-bl-sm border border-[#EFE2F5] bg-white px-3.5 py-2.5 space-y-2 shadow-xs">
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#7E22CE]">
+                      <div
+                        className={`max-w-[92%] rounded-2xl rounded-bl-sm border px-3.5 py-2.5 space-y-2 shadow-xs ${
+                          msg.isError
+                            ? 'border-[#FDBA74] bg-[#FFF7ED]'
+                            : 'border-[#EFE2F5] bg-white'
+                        }`}
+                      >
+                        <div
+                          className={`flex items-center justify-between gap-2 text-[11px] font-semibold ${
+                            msg.isError ? 'text-[#C2410C]' : 'text-[#7E22CE]'
+                          }`}
+                        >
                           <span>Glamour Galleria</span>
                           {ttsSupported && !voiceMuted && (
                             <button

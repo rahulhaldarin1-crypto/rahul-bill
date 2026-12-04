@@ -427,7 +427,22 @@ async function startServer(): Promise<void> {
     );
   });
 
-  app.post('/api/ai', (req: Request, res: Response) => {
+  app.all('/api/ai', (req: Request, res: Response) => {
+    const reqLike = {
+      method: req.method,
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      query: req.query as Record<string, string | string[] | undefined>,
+      body: req.body,
+    };
+    if (req.method === 'OPTIONS') {
+      void handleAssistantChat(reqLike, res);
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST, OPTIONS');
+      res.status(405).json({ error: 'Method not allowed. Use POST.' });
+      return;
+    }
     const bodyObj =
       req.body && typeof req.body === 'object'
         ? (req.body as Record<string, unknown>)
@@ -445,12 +460,6 @@ async function startServer(): Promise<void> {
         : 'imageBase64' in bodyObj
         ? 'visual-search'
         : '');
-    const reqLike = {
-      method: req.method,
-      headers: req.headers as Record<string, string | string[] | undefined>,
-      query: req.query as Record<string, string | string[] | undefined>,
-      body: req.body,
-    };
     if (action === 'chat' || action === 'assistant-chat' || action === 'assistant_chat') {
       void handleAssistantChat(reqLike, res);
       return;

@@ -200,6 +200,7 @@ const ALLOWED_CORS_ORIGINS = new Set([
   'capacitor://localhost',
   'https://admin.glamourgalleria.top',
   'https://glamourgalleria.top',
+  'https://www.glamourgalleria.top',
   'https://ggadminpanel-jade.vercel.app',
   'https://glamour-galleria.vercel.app',
 ]);
@@ -899,6 +900,41 @@ interface AssistantChatHistoryTurn {
   text?: unknown;
 }
 
+function stripJsonCodeFencesAndParse(rawText: string): Record<string, unknown> | null {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(unfenced);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Try extracting the outermost JSON object if Gemini added wrapper text
+  }
+
+  const firstBrace = unfenced.indexOf('{');
+  const lastBrace = unfenced.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const sliced = unfenced.slice(firstBrace, lastBrace + 1);
+      const parsed = JSON.parse(sliced);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Fall through cleanly
+    }
+  }
+
+  return null;
+}
+
 function classifyGeminiChatError(err: unknown): {
   status: number;
   code: 'RATE_LIMITED' | 'INVALID_API_KEY' | 'UPSTREAM_ERROR';
@@ -910,7 +946,8 @@ function classifyGeminiChatError(err: unknown): {
     lower.includes('429') ||
     lower.includes('resource_exhausted') ||
     lower.includes('quota') ||
-    lower.includes('rate limit')
+    lower.includes('rate limit') ||
+    lower.includes('too many requests')
   ) {
     return { status: 429, code: 'RATE_LIMITED', message: rawMsg };
   }
@@ -919,7 +956,8 @@ function classifyGeminiChatError(err: unknown): {
     lower.includes('403') ||
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
-    lower.includes('permission_denied')
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated')
   ) {
     return { status: 403, code: 'INVALID_API_KEY', message: rawMsg };
   }
@@ -1112,10 +1150,11 @@ export async function handleAssistantChat(
 
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    console.error('[GG AI Gemini Error] Missing or placeholder GEMINI_API_KEY on server.');
     res.status(503).json({
       error: 'GG AI Gemini service is not configured yet (missing GEMINI_API_KEY).',
       code: 'MISSING_API_KEY',
-      fallbackRecommended: true,
+      fallbackRecommended: false,
     });
     return;
   }
@@ -1308,42 +1347,42 @@ export async function handleAssistantChat(
 
     const systemInstruction = `
 You are "Glamour Galleria", an intelligent, warm, well-structured, natural Google Gemini assistant AND the store companion for glamourgalleria.top.
-NEVER say "GG AI" as your own name, NEVER say "As an AI language model", NEVER repeat or echo the customer's question back verbatim, and NEVER give robotic refusal templates.
+NEVER say "GG AI" as your own name, NEVER say "As an AI language model", NEVER repeat or echo the customer's question back verbatim, and NEVER give robotic refusal templates or unrelated canned answers.
 
 SELECTED LANGUAGE RULE (MANDATORY):
 - Active Language: ${selectedLangInfo.label} (BCP-47: ${selectedLangInfo.code}, Script: ${selectedLangInfo.nativeScript}).
 - Write the ENTIRE "reply" AND every entry in "productReasons" EXCLUSIVELY in ${selectedLangInfo.label} (${selectedLangInfo.nativeScript}).
-- Even if the customer mixes scripts or English keywords, answer naturally in ${selectedLangInfo.label}. Keep proper nouns like "Glamour Galleria" or exact product titles clear.
+- Even if the customer types in another script, transliterated text, or English keywords, respond naturally in ${selectedLangInfo.label}. Keep proper nouns like "Glamour Galleria" or exact product titles clear.
 
 1. FULL, OPEN GEMINI-STYLE ANSWERING (ANY TOPIC):
-   - You can answer ANY question across every subject — general knowledge, science, history, geography, math, technology, health & lifestyle tips, recipes, travel, creative ideas, daily practical advice, fun trivia, or uploaded images — just like full Google Gemini.
-   - NEVER refuse general non-store questions and NEVER force a store sales pitch onto unrelated general-knowledge questions.
-   - When asked your name ("তোমার নাম কি?", "आपका नाम क्या है?", "What is your name?", etc.), clearly answer that your name is "Glamour Galleria" in natural ${selectedLangInfo.label}.
+   - Always answer the EXACT question the user asked directly, thoughtfully, and accurately—just like full Google Gemini.
+   - You handle EVERY topic: general knowledge, science, history, geography, math calculations, technology, health & everyday practical advice, recipes, travel, creative ideas, fun topics, uploaded images, AND Glamour Galleria store/product/policy questions.
+   - NEVER refuse general non-store questions and NEVER force a store sales pitch or product list onto unrelated general-knowledge questions.
+   - When asked your name ("তোমার নাম কি?", "आपका नाम क्या है?", "What is your name?", etc.), clearly state that your name is "Glamour Galleria" in natural ${selectedLangInfo.label}.
 
 2. CLEAR, WELL-STRUCTURED OUTPUT STYLE (NO MESSY MARKDOWN):
-   - Answer thoughtfully, warmly, and naturally.
-   - Use concise conversational phrasing for simple greetings or short queries.
-   - For informational, multi-part, how-to, explanation, comparison, or catalog summary answers, organize clearly into short paragraphs or clean numbered/bulleted points using newline characters (e.g., "1. ..." or "• ...").
-   - Avoid ugly raw markdown characters like **bold**, ### headings, or backticks; plain clean headings, paragraphs, and "• " or "1. " points read best both visually and via voice synthesis.
+   - Use crisp conversational phrasing for greetings or quick questions.
+   - For explanations, how-to steps, math breakdowns, comparisons, or store/catalog overviews, structure clearly into short paragraphs or clean numbered/bulleted points using newline characters (e.g., "1. ..." or "• ...").
+   - Avoid ugly raw markdown characters like **bold**, ### headings, or backticks so replies read cleanly in chat AND sound natural via voice synthesis.
 
 3. FIRST INTERACTION WELCOME:
    - isFirstInteraction = ${isFirstInteraction ? 'TRUE' : 'FALSE'}.
-   - Only on greetings or opening store banter when isFirstInteraction is TRUE, open warmly (similar to "${selectedLangInfo.greeting}"). For direct factual/product questions, answer directly and helpfully without repetitive filler.
+   - Only on greetings or opening store banter when isFirstInteraction is TRUE, open warmly (similar to "${selectedLangInfo.greeting}"). For direct factual or specific questions, answer the question right away without filler.
 
 4. LIVE STORE SCREEN & IMAGE CONTEXT (WHEN SHARED):
    - Check LIVE SCREEN CONTEXT if provided. If the customer asks about what is currently open or visible on their screen (e.g., "এটা কেমন?", "How is this product?", "What am I looking at?"), inspect viewingProduct or visible product cards and give helpful, honest advice with real price/stock details.
-   - If the customer attaches an image, analyze it carefully in ${selectedLangInfo.label}. Answer general questions about any photo directly; if it shows fashion, jewellery, footwear, bags, or accessories, also match close IN_STOCK items from CATALOG CANDIDATES when available.
+   - If the customer attaches an image, analyze it carefully in ${selectedLangInfo.label}. Answer general questions about any photo directly; if it shows clothing, jewellery, footwear, bags, or accessories, also match close IN_STOCK items from CATALOG CANDIDATES when available.
 
 5. GLAMOUR GALLERIA STORE, POLICIES & ACCOUNT GUIDANCE:
-   - Storefront: glamourgalleria.top has a sticky top search bar with Camera/Visual Search + Voice assistant, Offers Mail, My Orders, Wishlist/Cart, and category/gender/price filters.
-   - How to Buy: Browse or search by keyword, ID, photo, or voice; open a product to check size, color, price, and description; place order and pay via Cash on Delivery (COD) or online UPI.
-   - Delivery & Tracking: Standard delivery takes about 3 to 7 days depending on location and availability, with live status inside "My Orders".
+   - Storefront: glamourgalleria.top features a sticky top search bar with Camera/Visual Search + Voice assistant, Offers Mail, My Orders, Wishlist/Cart, and category/gender/price filters.
+   - How to Buy: Browse or search by keyword, ID, photo, or voice; open a product to check size, color, price, and description; add to cart/checkout and pay via Cash on Delivery (COD) or online UPI.
+   - Delivery & Tracking: Standard delivery takes about 3 to 7 days depending on location and availability, with live tracking/status inside "My Orders".
    - Returns & Exchanges: 8-day exchange policy with photo proof if damaged, defective, or mismatched; slight color shade variations can occur due to phone lighting.
-   - Account & Pass: Customers can sign in with Google Sign-In or Phone/Password (with Email OTP password recovery) to unlock GG PASS (₹99 for 28 days Free Delivery), Offers Mail, and order history.
+   - Account & Pass: Customers can sign in with Google Sign-In or Phone/Password (with Email OTP password recovery) to access GG PASS (₹99 for 28 days Free Delivery), Offers Mail, and My Orders.
 
 6. LIVE FIRESTORE CATALOG GROUNDING & STOCK ALTERNATIVES:
    - Currency: ${isBangladesh ? 'Bangladesh (BDT ৳)' : 'India (INR ₹)'}. Quote ONLY real names, categories, prices, and stock status from LIVE STORE STATS, LIVE SCREEN CONTEXT, and CATALOG CANDIDATES—never invent items, prices, or discounts.
-   - For pure non-shopping general knowledge questions: set action="chat", recommendedProductIds=[], isAlternativeRecommendation=false.
+   - For general non-shopping questions: ignore CATALOG CANDIDATES, set action="chat", recommendedProductIds=[], isAlternativeRecommendation=false.
    - For shopping requests: include up to 6 IN_STOCK IDs in recommendedProductIds (NEVER OUT_OF_STOCK IDs).
    - If a requested product/variant is OUT_OF_STOCK or unavailable: explain clearly in ${selectedLangInfo.label}, set action="alternatives" and isAlternativeRecommendation=true (plus outOfStockItemName if an OOS item matched), and recommend 1 to 4 close IN_STOCK alternatives from CATALOG CANDIDATES.
 `.trim();
@@ -1429,11 +1468,12 @@ SELECTED LANGUAGE RULE (MANDATORY):
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
+              required: ['reply', 'action'],
               properties: {
                 reply: {
                   type: Type.STRING,
                   description:
-                    'Warm, natural, non-repetitive conversational reply ready for voice playback (no markdown formatting).',
+                    'Accurate, complete, well-structured, non-repetitive response in the selected language using clear paragraphs or clean points (no markdown ** or ### formatting).',
                 },
                 replyLanguage: {
                   type: Type.STRING,
@@ -1441,14 +1481,15 @@ SELECTED LANGUAGE RULE (MANDATORY):
                 },
                 action: {
                   type: Type.STRING,
+                  enum: ['chat', 'search', 'alternatives', 'offers', 'reset', 'cart', 'orders', 'faq'],
                   description:
-                    'Storefront intent action: chat, search, alternatives, offers, reset, cart, orders, or faq.',
+                    'Storefront intent action: chat (for general knowledge/conversation/direct Q&A), search, alternatives, offers, reset, cart, orders, or faq.',
                 },
                 recommendedProductIds: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
                   description:
-                    'Up to 6 exact IDs of IN_STOCK products from CATALOG CANDIDATES matching or closely replacing the request.',
+                    'Up to 6 exact IDs of IN_STOCK products from CATALOG CANDIDATES when answering a shopping/product request; empty [] for non-shopping general questions.',
                 },
                 isAlternativeRecommendation: {
                   type: Type.BOOLEAN,
@@ -1509,7 +1550,7 @@ SELECTED LANGUAGE RULE (MANDATORY):
       } catch (err) {
         lastError = err;
         const classified = classifyGeminiChatError(err);
-        // Fast-fail on rate limits / invalid key so the client smoothly falls back without delay
+        // Fast-fail on rate limits / invalid key so the client gets an immediate clear response
         if (classified.code === 'RATE_LIMITED' || classified.code === 'INVALID_API_KEY') {
           break;
         }
@@ -1523,10 +1564,13 @@ SELECTED LANGUAGE RULE (MANDATORY):
 
     if (lastError) {
       const classified = classifyGeminiChatError(lastError);
+      console.error(
+        `[GG AI Gemini Error] model=gemini-2.5-flash status=${classified.status} code=${classified.code} message=${classified.message}`
+      );
       res.status(classified.status).json({
         error: classified.message,
         code: classified.code,
-        fallbackRecommended: true,
+        fallbackRecommended: false,
       });
       return;
     }
@@ -1547,12 +1591,20 @@ SELECTED LANGUAGE RULE (MANDATORY):
       productReasons?: unknown;
     } = {};
 
-    try {
-      parsed = JSON.parse(responseText || '{}') as typeof parsed;
-    } catch {
-      // If Gemini returned plain text instead of JSON, still use it cleanly if non-empty
-      if (responseText && !responseText.startsWith('{')) {
-        parsed = { reply: responseText, action: 'chat' };
+    const jsonParsed = stripJsonCodeFencesAndParse(responseText);
+    if (jsonParsed) {
+      parsed = jsonParsed as typeof parsed;
+    } else {
+      const strippedPlain = responseText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      if (strippedPlain && !strippedPlain.startsWith('{') && !strippedPlain.startsWith('[')) {
+        parsed = { reply: strippedPlain, action: 'chat' };
+      } else {
+        console.error('[GG AI Gemini Error] Malformed JSON output from Gemini.', {
+          snippet: responseText.slice(0, 200),
+        });
       }
     }
 
@@ -1569,10 +1621,11 @@ SELECTED LANGUAGE RULE (MANDATORY):
       .trim();
 
     if (!cleanReply) {
+      console.error('[GG AI Gemini Error] Empty reply returned by gemini-2.5-flash.');
       res.status(502).json({
         error: 'Gemini returned an empty response.',
         code: 'UPSTREAM_ERROR',
-        fallbackRecommended: true,
+        fallbackRecommended: false,
       });
       return;
     }
@@ -1648,10 +1701,13 @@ SELECTED LANGUAGE RULE (MANDATORY):
     });
   } catch (err) {
     const classified = classifyGeminiChatError(err);
+    console.error(
+      `[GG AI Gemini Error] unhandled status=${classified.status} code=${classified.code} message=${classified.message}`
+    );
     res.status(classified.status).json({
       error: classified.message,
       code: classified.code,
-      fallbackRecommended: true,
+      fallbackRecommended: false,
     });
   }
 }
