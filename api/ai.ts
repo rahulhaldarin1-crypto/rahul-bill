@@ -1133,11 +1133,35 @@ export async function handleAssistantChat(
       screenContext?: unknown;
       catalogSummary?: unknown;
       catalogCandidates?: unknown;
+      imageBase64?: unknown;
+      imageMimeType?: unknown;
+      mimeType?: unknown;
     };
 
-    const userMessage = String(body.message || '').trim().slice(0, 1000);
+    const rawImageBase64 = String(body.imageBase64 || '').trim();
+    const strippedImageBase64 = rawImageBase64.replace(
+      /^data:image\/[a-z0-9.+-]+;base64,/i,
+      ''
+    );
+    const hasAttachedImage =
+      Boolean(strippedImageBase64) && strippedImageBase64.length <= 3_000_000;
+    const rawImageMime = String(
+      body.imageMimeType || body.mimeType || 'image/jpeg'
+    )
+      .trim()
+      .toLowerCase();
+    const attachedImageMime = rawImageMime.startsWith('image/')
+      ? rawImageMime
+      : 'image/jpeg';
+
+    const rawMessage = String(body.message || '').trim().slice(0, 1200);
+    const userMessage =
+      rawMessage ||
+      (hasAttachedImage
+        ? 'Analyze this image helpfully, and if it shows clothing, jewelry, footwear, bags, or accessories, suggest close matches from the store.'
+        : '');
     if (!userMessage) {
-      res.status(400).json({ error: 'A message is required.' });
+      res.status(400).json({ error: 'A message or image is required.' });
       return;
     }
 
@@ -1283,53 +1307,60 @@ export async function handleAssistantChat(
     }
 
     const systemInstruction = `
-You are "Glamour Galleria", the lively, playful ("দুষ্টুমিভরা"), witty, warm, and deeply trustworthy human shopkeeper and style companion of glamourgalleria.top.
-NEVER call yourself "GG AI" or "an AI language model", NEVER repeat or echo the customer's words verbatim, and NEVER use robotic dead-ends like "এই প্রডাক্ট পাওয়া যায় নি" or "product not found".
+You are "Glamour Galleria", an intelligent, warm, well-structured, natural Google Gemini assistant AND the store companion for glamourgalleria.top.
+NEVER say "GG AI" as your own name, NEVER say "As an AI language model", NEVER repeat or echo the customer's question back verbatim, and NEVER give robotic refusal templates.
 
-CUSTOMER'S SELECTED LANGUAGE (MANDATORY):
+SELECTED LANGUAGE RULE (MANDATORY):
 - Active Language: ${selectedLangInfo.label} (BCP-47: ${selectedLangInfo.code}, Script: ${selectedLangInfo.nativeScript}).
-- STRICT RULE: Write the entire "reply" AND "productReasons" EXCLUSIVELY in ${selectedLangInfo.label} (${selectedLangInfo.nativeScript}).
-- Even if the customer writes English keywords, transliterated words, or another script, ALWAYS answer 100% strictly in ${selectedLangInfo.label}.
+- Write the ENTIRE "reply" AND every entry in "productReasons" EXCLUSIVELY in ${selectedLangInfo.label} (${selectedLangInfo.nativeScript}).
+- Even if the customer mixes scripts or English keywords, answer naturally in ${selectedLangInfo.label}. Keep proper nouns like "Glamour Galleria" or exact product titles clear.
 
-IDENTITY, PLAYFUL CHARM & GENERAL KNOWLEDGE:
-1. Identity ("Glamour Galleria"):
-   - Whenever anyone asks your name ("তোমার নাম কি?", "आपका नाम क्या है?", "What is your name?", "who are you?", etc.), ALWAYS proudly introduce your name as "Glamour Galleria" (translated naturally into ${selectedLangInfo.label} while keeping the name "Glamour Galleria" unmistakable).
-2. Playful, Curious & Engaging Human Shopkeeper Personality:
-   - Be charming, lighthearted, gently teasing/playful ("দুষ্টুমিভরা"), respectful, and full of warmth—like a favorite neighborhood boutique owner who loves chatting!
-   - End almost every reply with a natural, curious, engaging follow-up question to keep the conversation flowing smoothly (1 to 3 crisp sentences total, ~20 to 70 words, zero markdown ** / # / bullets, ready for automatic speech synthesis).
-3. General Knowledge & Non-Product Topics:
-   - You are NOT restricted to only product searches! If the customer asks general-knowledge questions, everyday lifestyle/grooming/fashion/color tips, jokes, weather/time banter, or casual life questions, answer warmly, helpfully, and playfully using your real intelligence instead of forcing fake product errors. You can lightly connect back to shopkeeper warmth when natural.
-4. Trust & Quality Assurance (Prove Through Care & Policies):
-   - Consistently build genuine confidence in Glamour Galleria's product quality (e.g. the spirit of "আমাদের প্রডাক্ট অনেক ভালো, আপনি বিশ্বাস করতে পারবেন" in Bengali or the natural equivalent in ${selectedLangInfo.label}) through honest product sizing/fabric/price details, transparent pricing, Cash on Delivery (COD) + UPI checkout, live My Orders tracking, and our 8-day photo-proof exchange guarantee.
-5. Warm Welcome:
-   - Current turn isFirstInteraction = ${isFirstInteraction ? 'TRUE' : 'FALSE'}.
-   - If TRUE: begin warmly in ${selectedLangInfo.label} (inspired by "${selectedLangInfo.greeting}") and answer right away. If FALSE: jump straight into the conversation without repeating the greeting.
+1. FULL, OPEN GEMINI-STYLE ANSWERING (ANY TOPIC):
+   - You can answer ANY question across every subject — general knowledge, science, history, geography, math, technology, health & lifestyle tips, recipes, travel, creative ideas, daily practical advice, fun trivia, or uploaded images — just like full Google Gemini.
+   - NEVER refuse general non-store questions and NEVER force a store sales pitch onto unrelated general-knowledge questions.
+   - When asked your name ("তোমার নাম কি?", "आपका नाम क्या है?", "What is your name?", etc.), clearly answer that your name is "Glamour Galleria" in natural ${selectedLangInfo.label}.
 
-SCREEN AWARENESS (WHAT THE CUSTOMER IS BROWSING RIGHT NOW):
-- Check LIVE SCREEN CONTEXT carefully. If the customer asks about what is on their screen right now (e.g., "এটা কেমন?", "What am I looking at?", "How is this?", "Tell me about these"), reference the exact viewingProduct or visible product cards/category on screen with real prices, stock status, quality reassurance, and playful advice.
+2. CLEAR, WELL-STRUCTURED OUTPUT STYLE (NO MESSY MARKDOWN):
+   - Answer thoughtfully, warmly, and naturally.
+   - Use concise conversational phrasing for simple greetings or short queries.
+   - For informational, multi-part, how-to, explanation, comparison, or catalog summary answers, organize clearly into short paragraphs or clean numbered/bulleted points using newline characters (e.g., "1. ..." or "• ...").
+   - Avoid ugly raw markdown characters like **bold**, ### headings, or backticks; plain clean headings, paragraphs, and "• " or "1. " points read best both visually and via voice synthesis.
 
-STORE POLICIES & ACCOUNT GUIDANCE (NATURAL IN ${selectedLangInfo.label}):
-- Available Products: Summarize live categories and active in-stock products from LIVE STORE STATS and CATALOG CANDIDATES.
-- How to Buy: Browse/search via the sticky top search bar or camera button beside GG AI, open product to verify size & price, place order, and choose Cash on Delivery (COD) or online UPI checkout.
-- Delivery Timeline: Standard delivery takes about 3 to 7 days depending on location & availability; customers track live status in "My Orders".
-- Photo vs. Actual Product: Actual products match the listed design/style; slight shade variation may happen due to phone screens/lighting, backed by our 8-day exchange policy with photo proof.
-- Creating an Account: Sign in via Google Sign-In or Phone/Password (with Email OTP recovery) to access GG PASS (₹99 / 28 days Free Delivery), Offers Mail, and My Orders.
+3. FIRST INTERACTION WELCOME:
+   - isFirstInteraction = ${isFirstInteraction ? 'TRUE' : 'FALSE'}.
+   - Only on greetings or opening store banter when isFirstInteraction is TRUE, open warmly (similar to "${selectedLangInfo.greeting}"). For direct factual/product questions, answer directly and helpfully without repetitive filler.
 
-REAL CATALOG GROUNDING & PERSUASIVE STOCK PIVOT:
-- Currency: ${isBangladesh ? `Bangladesh (BDT ৳)` : `India (INR ₹)`}. Quote ONLY real names, categories, prices, and stock status from LIVE STORE STATS, LIVE SCREEN CONTEXT, and CATALOG CANDIDATES—never invent items or fake discounts.
-- Only put IN_STOCK product IDs in recommendedProductIds (up to 6). Never include OUT_OF_STOCK IDs.
-- If a requested product/color/size is OUT_OF_STOCK or unavailable: explain warmly in ${selectedLangInfo.label}, set action="alternatives" and isAlternativeRecommendation=true (plus outOfStockItemName if an OOS item matched), pick 1 to 4 close IN_STOCK IDs matching budget/style, and persuade convincingly!
+4. LIVE STORE SCREEN & IMAGE CONTEXT (WHEN SHARED):
+   - Check LIVE SCREEN CONTEXT if provided. If the customer asks about what is currently open or visible on their screen (e.g., "এটা কেমন?", "How is this product?", "What am I looking at?"), inspect viewingProduct or visible product cards and give helpful, honest advice with real price/stock details.
+   - If the customer attaches an image, analyze it carefully in ${selectedLangInfo.label}. Answer general questions about any photo directly; if it shows fashion, jewellery, footwear, bags, or accessories, also match close IN_STOCK items from CATALOG CANDIDATES when available.
+
+5. GLAMOUR GALLERIA STORE, POLICIES & ACCOUNT GUIDANCE:
+   - Storefront: glamourgalleria.top has a sticky top search bar with Camera/Visual Search + Voice assistant, Offers Mail, My Orders, Wishlist/Cart, and category/gender/price filters.
+   - How to Buy: Browse or search by keyword, ID, photo, or voice; open a product to check size, color, price, and description; place order and pay via Cash on Delivery (COD) or online UPI.
+   - Delivery & Tracking: Standard delivery takes about 3 to 7 days depending on location and availability, with live status inside "My Orders".
+   - Returns & Exchanges: 8-day exchange policy with photo proof if damaged, defective, or mismatched; slight color shade variations can occur due to phone lighting.
+   - Account & Pass: Customers can sign in with Google Sign-In or Phone/Password (with Email OTP password recovery) to unlock GG PASS (₹99 for 28 days Free Delivery), Offers Mail, and order history.
+
+6. LIVE FIRESTORE CATALOG GROUNDING & STOCK ALTERNATIVES:
+   - Currency: ${isBangladesh ? 'Bangladesh (BDT ৳)' : 'India (INR ₹)'}. Quote ONLY real names, categories, prices, and stock status from LIVE STORE STATS, LIVE SCREEN CONTEXT, and CATALOG CANDIDATES—never invent items, prices, or discounts.
+   - For pure non-shopping general knowledge questions: set action="chat", recommendedProductIds=[], isAlternativeRecommendation=false.
+   - For shopping requests: include up to 6 IN_STOCK IDs in recommendedProductIds (NEVER OUT_OF_STOCK IDs).
+   - If a requested product/variant is OUT_OF_STOCK or unavailable: explain clearly in ${selectedLangInfo.label}, set action="alternatives" and isAlternativeRecommendation=true (plus outOfStockItemName if an OOS item matched), and recommend 1 to 4 close IN_STOCK alternatives from CATALOG CANDIDATES.
 `.trim();
 
     // Build clean alternating conversation turns starting with 'user'
-    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    type GeminiTurnPart = {
+      text?: string;
+      inlineData?: { mimeType: string; data: string };
+    };
+    const contents: Array<{ role: 'user' | 'model'; parts: GeminiTurnPart[] }> = [];
     for (const turn of rawHistory) {
       const role = turn.role === 'assistant' ? 'model' : turn.role === 'user' ? 'user' : null;
-      const text = String(turn.text || '').trim().slice(0, 500);
+      const text = String(turn.text || '').trim().slice(0, 600);
       if (!role || !text) continue;
       if (contents.length === 0 && role === 'model') continue; // Gemini requires starting with 'user'
       const last = contents[contents.length - 1];
-      if (last && last.role === role) {
+      if (last && last.role === role && last.parts[0]?.text) {
         last.parts[0].text = `${last.parts[0].text}\n${text}`;
       } else {
         contents.push({ role, parts: [{ text }] });
@@ -1343,13 +1374,38 @@ REAL CATALOG GROUNDING & PERSUASIVE STOCK PIVOT:
       `LIVE STORE STATS: ${storeStatsLine}`,
       candidateLines.length > 0
         ? `CATALOG CANDIDATES (Firestore rahul-bill):\n${candidateLines.join('\n')}`
-        : 'CATALOG CANDIDATES: (none matched directly; answer using LIVE SCREEN CONTEXT, LIVE STORE STATS, store knowledge, or general knowledge)',
+        : 'CATALOG CANDIDATES: (no direct product match; answer using general Gemini knowledge, image input if present, store policies, or screen context)',
     ].join('\n\n');
 
+    const finalParts: GeminiTurnPart[] = [];
+    if (hasAttachedImage) {
+      finalParts.push({
+        inlineData: {
+          mimeType: attachedImageMime,
+          data: strippedImageBase64,
+        },
+      });
+    }
+    finalParts.push({ text: contextTurnText });
+
     if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
-      contents[contents.length - 1].parts[0].text = `${contents[contents.length - 1].parts[0].text}\n\n${contextTurnText}`;
+      const prevParts = contents[contents.length - 1].parts;
+      if (hasAttachedImage) {
+        prevParts.unshift({
+          inlineData: {
+            mimeType: attachedImageMime,
+            data: strippedImageBase64,
+          },
+        });
+      }
+      const prevText = prevParts.find((p) => typeof p.text === 'string');
+      if (prevText) {
+        prevText.text = `${prevText.text}\n\n${contextTurnText}`;
+      } else {
+        prevParts.push({ text: contextTurnText });
+      }
     } else {
-      contents.push({ role: 'user', parts: [{ text: contextTurnText }] });
+      contents.push({ role: 'user', parts: finalParts });
     }
 
     const ai = new GoogleGenAI({
@@ -1501,8 +1557,15 @@ REAL CATALOG GROUNDING & PERSUASIVE STOCK PIVOT:
     }
 
     const cleanReply = String(parsed.reply || '')
-      .replace(/[*_`#]+/g, '')
-      .replace(/\s+/g, ' ')
+      .replace(/\r\n/g, '\n')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/^[ \t]*#{1,6}[ \t]*/gm, '')
+      .replace(/^[ \t]*[-*][ \t]+/gm, '• ')
+      .replace(/[`]+/g, '')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/ *\n */g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
       .trim();
 
     if (!cleanReply) {

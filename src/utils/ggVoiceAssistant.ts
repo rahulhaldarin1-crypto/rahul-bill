@@ -433,6 +433,20 @@ export function getSpeechRecognitionLocale(lang: GgVoiceLanguage): string {
   return getGgLanguageOption(lang).asrLocale || lang;
 }
 
+export function formatSpokenTextFromDisplay(text: string): string {
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/^[ \t]*#{1,6}[ \t]*/gm, '')
+    .replace(/^[ \t]*[•*-][ \t]+/gm, '')
+    .replace(/[`]+/g, '')
+    .replace(/\n{2,}/g, '. ')
+    .replace(/\n+/g, ', ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function speakAssistantReply(
   text: string,
   lang: GgVoiceLanguage,
@@ -442,7 +456,7 @@ export function speakAssistantReply(
     onError?: () => void;
   }
 ): void {
-  const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+  const cleanText = formatSpokenTextFromDisplay(text);
   if (!cleanText || !supportsBrowserSpeechSynthesis()) {
     options?.onEnd?.();
     return;
@@ -1692,6 +1706,8 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
   conversationMemory?: GgConversationMemory;
   conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
   screenContext?: GgScreenContext;
+  imageBase64?: string;
+  imageMimeType?: string;
   localResult: GgAssistantResult<T>;
 }): Promise<GgAssistantResult<T> | null> {
   const {
@@ -1704,14 +1720,17 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
     conversationMemory,
     conversationHistory,
     screenContext,
+    imageBase64,
+    imageMimeType,
     localResult,
   } = params;
 
   const cleanUserText = String(rawText || '').trim();
-  if (!cleanUserText) return null;
+  const hasImage = Boolean(imageBase64 && String(imageBase64).trim());
+  if (!cleanUserText && !hasImage) return null;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 11_000);
+  const timeout = setTimeout(() => controller.abort(), 20_000);
 
   try {
     const { catalogSummary, catalogCandidates } = selectCatalogCandidatesForGemini(
@@ -1769,6 +1788,7 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
       history: (conversationHistory || []).slice(-10),
       memory: conversationMemory || { turnCount: 0 },
       screenContext: compactScreenContext,
+      ...(hasImage ? { imageBase64, imageMimeType: imageMimeType || 'image/jpeg' } : {}),
       catalogSummary,
       catalogCandidates,
     });
@@ -1915,7 +1935,7 @@ async function tryServerGeminiAssistant<T extends GgVoiceProductItem>(params: {
       detectedTone: localResult.detectedTone,
       maxPrice,
       updatedMemory: mergedMemory,
-      spokenReply: replyText,
+      spokenReply: formatSpokenTextFromDisplay(replyText),
       displayReply: replyText,
     };
   } catch {
@@ -1936,6 +1956,8 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
   conversationMemory?: GgConversationMemory;
   conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
   screenContext?: GgScreenContext;
+  imageBase64?: string;
+  imageMimeType?: string;
   useServerAi?: boolean;
   externalResponder?: GgExternalAiResponder;
 }): Promise<GgAssistantResult<T>> {
@@ -1943,8 +1965,9 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
   const shouldUseServerAi =
     params.useServerAi !== undefined ? params.useServerAi : typeof window !== 'undefined';
 
+  const hasImage = Boolean(params.imageBase64 && String(params.imageBase64).trim());
   let result = localResult;
-  if (shouldUseServerAi && localResult.userQuery) {
+  if (shouldUseServerAi && (localResult.userQuery || hasImage)) {
     const geminiResult = await tryServerGeminiAssistant({
       rawText: params.rawText,
       language: params.language,
@@ -1955,31 +1978,33 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
       conversationMemory: params.conversationMemory,
       conversationHistory: params.conversationHistory,
       screenContext: params.screenContext,
+      imageBase64: params.imageBase64,
+      imageMimeType: params.imageMimeType,
       localResult,
     });
     if (geminiResult) {
-      result = geminiResult;
+      return geminiResult;
     }
   }
 
-  let finalResult = result;
-  if (
-    params.isFirstInteraction &&
-    result.userQuery &&
-    !/স্বাগতম|welcome|স্বাগত|स्वागत|સ્વાગત|ಸ್વાગત|സ്വാഗതം|स्वागतम|வரவேற்கிறோம்|స్వాగతం|خوش آمدید|ସୁଆଗତ|ସ୍ୱାଗତ|सुआगत|सगुन्|বৰাই/i.test(
-      result.spokenReply
-    )
-  ) {
-    const welcomeIntro = getWelcomeMessage(result.replyLanguage);
-    const prefix = `${welcomeIntro.split('!')[0]}! `;
-    finalResult = {
+  if (hasImage && !localResult.userQuery) {
+    const imgFallback =
+      result.replyLanguage === 'bn-IN'
+        ? 'ছবিটি দেখেছি! এই মুহূর্তে লাইভ ইমেজ বিশ্লেষণ পাওয়া যাচ্ছে না — তবে আপনি চাইলে উপরের সার্চ বারের ক্যামেরা বাটন দিয়ে ভিজ্যুয়াল সার্চ করতে পারেন অথবা লিখে বা বলে প্রোডাক্ট খুঁজতে পারেন।'
+        : result.replyLanguage === 'hi-IN'
+        ? 'मैंने आपकी फ़ोटो देख ली है! अभी लाइव इमेज एनालिसिस उपलब्ध नहीं है — आप ऊपर सर्च बार के कैमरा बटन से विज़ुअल सर्च कर सकते हैं या लिखकर/बोलकर पूछ सकते हैं।'
+        : 'I received your photo! Live image analysis is temporarily unavailable right now — you can use the Camera icon in the search bar for visual product search, or type/speak your question.';
+    return {
       ...result,
-      spokenReply: `${prefix}${result.spokenReply}`,
-      displayReply: `${prefix}${result.displayReply}`,
+      action: 'chat',
+      matchedProducts: [],
+      totalMatchCount: 0,
+      spokenReply: imgFallback,
+      displayReply: imgFallback,
     };
   }
 
-  return finalResult;
+  return result;
 }
 
 async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
@@ -2188,6 +2213,51 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
         displayReply: reply,
       };
     }
+  }
+
+  // 2C. Direct General Knowledge / Educational Questions without explicit shopping intent (offline fallback)
+  const hasExplicitShoppingIntent =
+    /\b(price|cost|rs|rupees|inr|bdt|taka|buy|purchase|order|shop|store|collection|discount|offer|stock|available|size|delivery|exchange|wishlist|cart|saree|kurti|lehenga|lipstick|perfume|earring|bangles|handbag|heels|shoes)\b/i.test(
+      `${effectiveInput} ${lowerTranslated}`
+    ) ||
+    /(দাম|টাকা|কিন|অর্ডার|কালেকশন|স্টক|দোকান|শাড়ি|শাড়ি|কুর্তি|জামা|জমা|खरीद|दाम|कीमत|कलेक्शन|ऑर्डर|स्टॉक|साइज|साड़ी|कुर्ती)/i.test(
+      effectiveInput
+    );
+
+  const looksEducationalOrGeneralPrompt =
+    /\b(what is|who is|who was|who invented|who discovered|why is|why are|why does|why do|how does|how do|explain|history of|capital of|difference between|meaning of|science of|recipe for|benefits of|tell me a joke|fun fact)\b/i.test(
+      effectiveInput
+    ) ||
+    /(?:কীভাবে|কিভাবে|কেন\s|কাকে বলে|ইতিহাস|বিজ্ঞান|কী\?|क्या है|कैसे काम|क्यों\s|इतिहास|विज्ञान|किसने बनाया|किसने खोजा)/i.test(
+      effectiveInput
+    );
+
+  if (looksEducationalOrGeneralPrompt && !hasExplicitShoppingIntent) {
+    const generalReply =
+      replyLanguage === 'bn-IN'
+        ? 'চমৎকার প্রশ্ন! আপনার সাধারণ জ্ঞান, বিজ্ঞান, ইতিহাস বা দৈনন্দিন যেকোনো প্রশ্নের পূর্ণ উত্তর দিতে আমি প্রস্তুত।\n\n• এই মুহূর্তে অফলাইন মোডে আছি, তবে আপনি জিজ্ঞাসা করা যেকোনো বিষয়ের মূল তথ্য নিয়ে আমার সাথে কথা চালিয়ে যেতে পারেন।\n• এছাড়া স্টোরের যেকোনো কালেকশন, দাম বা অফার দেখতে চাইলে সেটাও বলতে পারেন—আমি কি কোনো নির্দিষ্ট বিষয় বা প্রোডাক্ট নিয়ে সাহায্য করব?'
+        : replyLanguage === 'hi-IN'
+        ? 'बहुत अच्छा सवाल पूछा है! मैं सामान्य ज्ञान, विज्ञान, इतिहास या रोज़मर्रा के किसी भी विषय पर आपकी मदद करने के लिए तैयार हूँ।\n\n• अभी ऑफ़लाइन मोड सक्रिय है, लेकिन आप किसी भी विषय पर बात जारी रख सकते हैं।\n• अगर आप Glamour Galleria के कलेक्शन, कीमत या ऑर्डर के बारे में जानना चाहें, तो बस पूछिए—बताइए अभी किस विषय में मदद करूँ?'
+        : 'Great question! I am here to help with science, history, general knowledge, everyday advice, as well as Glamour Galleria shopping.\n\n• Live AI general answering is currently in offline fallback mode, so detailed encyclopedic lookups need an active Gemini server connection.\n• Meanwhile, ask me anything about store collections, delivery, returns, or product deals—what would you like to explore?';
+
+    return {
+      action: 'chat',
+      replyLanguage,
+      userQuery,
+      appliedSearchQuery: '',
+      matchedProducts: [],
+      recommendedReasons: {},
+      totalMatchCount: 0,
+      isAlternativeRecommendation: false,
+      detectedTone,
+      updatedMemory: {
+        ...prevMemory,
+        lastAction: 'chat',
+        turnCount: prevMemory.turnCount + 1,
+      },
+      spokenReply: formatSpokenTextFromDisplay(generalReply),
+      displayReply: generalReply,
+    };
   }
 
   const rawPrice = extractPriceConstraint(lowerTranslated);

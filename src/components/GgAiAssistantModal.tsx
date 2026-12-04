@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Eye,
+  EyeOff,
   Globe,
+  ImagePlus,
   Maximize2,
   Mic,
   MicOff,
@@ -72,6 +75,38 @@ function persistSelectedLanguage(code: GgVoiceLanguage): void {
   }
 }
 
+async function compressAssistantImageFile(file: File): Promise<{
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+}> {
+  const rawUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read uploaded image.'));
+      el.src = rawUrl;
+    });
+    const maxEdge = 768;
+    const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.drawImage(img, 0, 0, width, height);
+    const mimeType = 'image/jpeg';
+    const dataUrl = canvas.toDataURL(mimeType, 0.78);
+    const base64 = dataUrl.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    return { dataUrl, base64, mimeType };
+  } finally {
+    URL.revokeObjectURL(rawUrl);
+  }
+}
+
 interface GgAiAssistantModalProps<T extends GgVoiceProductItem> {
   open: boolean;
   onClose: () => void;
@@ -96,6 +131,7 @@ interface ChatMessageEntry<T extends GgVoiceProductItem> {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  imageDataUrl?: string;
   lang: GgVoiceLanguage;
   result?: GgAssistantResult<T>;
 }
@@ -124,11 +160,18 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   );
   const [internalMinimized, setInternalMinimized] = useState(false);
   const [continuousVoiceMode, setContinuousVoiceMode] = useState(false);
+  const [shareScreenContext, setShareScreenContext] = useState(true);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [textInput, setTextInput] = useState('');
+  const [attachedImage, setAttachedImage] = useState<{
+    dataUrl: string;
+    base64: string;
+    mimeType: string;
+    name: string;
+  } | null>(null);
   const [micError, setMicError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [learningTick, setLearningTick] = useState(0);
@@ -156,6 +199,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const hasUserInteractedRef = useRef(false);
   const conversationMemoryRef = useRef<GgConversationMemory>({ turnCount: 0 });
@@ -174,6 +218,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   showLanguageSelectorRef.current = showLanguageSelector;
   const continuousVoiceRef = useRef(continuousVoiceMode);
   continuousVoiceRef.current = continuousVoiceMode;
+  const shareScreenRef = useRef(shareScreenContext);
+  shareScreenRef.current = shareScreenContext;
   const isListeningRef = useRef(isListening);
   isListeningRef.current = isListening;
   const isSpeakingRef = useRef(isSpeaking);
@@ -182,6 +228,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   isProcessingRef.current = isProcessing;
   const screenContextRef = useRef<GgScreenContext | undefined>(screenContext);
   screenContextRef.current = screenContext;
+  const attachedImageRef = useRef(attachedImage);
+  attachedImageRef.current = attachedImage;
 
   const speechSupported = Boolean(getSpeechRecognitionConstructor());
   const ttsSupported = supportsBrowserSpeechSynthesis();
@@ -275,6 +323,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       setIsSpeaking(false);
       setInterimTranscript('');
       setMicError('');
+      attachedImageRef.current = null;
+      setAttachedImage(null);
       setMinimized(false);
       return;
     }
@@ -328,6 +378,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     setIsSpeaking(false);
     setInterimTranscript('');
     setTextInput('');
+    attachedImageRef.current = null;
+    setAttachedImage(null);
     setMicError('');
     hasUserInteractedRef.current = false;
     conversationMemoryRef.current = { turnCount: 0 };
@@ -372,7 +424,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     targetLang: GgVoiceLanguage = languageRef.current
   ) => {
     const clean = rawQuery.trim();
-    if (!clean) return;
+    const pendingImg = attachedImageRef.current;
+    if (!clean && !pendingImg) return;
 
     clearRestartTimer();
     stopRecognition(false);
@@ -393,11 +446,14 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       {
         id: userMsgId,
         role: 'user',
-        text: clean,
+        text: clean || 'Analyze this uploaded photo',
+        imageDataUrl: pendingImg?.dataUrl,
         lang: targetLang,
       },
     ]);
     setTextInput('');
+    setAttachedImage(null);
+    attachedImageRef.current = null;
     setInterimTranscript('');
     isProcessingRef.current = true;
     setIsProcessing(true);
@@ -414,7 +470,9 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         isFirstInteraction,
         conversationMemory: conversationMemoryRef.current,
         conversationHistory: recentHistory,
-        screenContext: screenContextRef.current,
+        screenContext: shareScreenRef.current ? screenContextRef.current : undefined,
+        imageBase64: pendingImg?.base64,
+        imageMimeType: pendingImg?.mimeType,
       });
 
       if (evaluated.updatedMemory) {
@@ -595,9 +653,30 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     startRecognitionInternal();
   };
 
+  const handleImageFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setMicError('');
+    try {
+      const compressed = await compressAssistantImageFile(file);
+      const nextImg = {
+        ...compressed,
+        name: file.name || 'photo.jpg',
+      };
+      attachedImageRef.current = nextImg;
+      setAttachedImage(nextImg);
+      inputRef.current?.focus();
+    } catch {
+      setMicError('Could not read the selected image. Please try another photo.');
+    }
+  };
+
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!textInput.trim()) return;
+    if (!textInput.trim() && !attachedImageRef.current) return;
     stopRecognition(false);
     void runAssistantQuery(textInput.trim(), language);
   };
@@ -632,10 +711,14 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     if (isProcessing) return 'Thinking...';
     if (isSpeaking) return 'Speaking...';
     if (continuousVoiceMode) return 'Hands-Free · Ready';
-    if (screenContext?.viewingProduct?.name) {
+    if (shareScreenContext && screenContext?.viewingProduct?.name) {
       return `Viewing: ${screenContext.viewingProduct.name}`;
     }
-    if (screenContext?.activeCategory && screenContext.activeCategory !== 'ALL') {
+    if (
+      shareScreenContext &&
+      screenContext?.activeCategory &&
+      screenContext.activeCategory !== 'ALL'
+    ) {
       return `Browsing: ${screenContext.activeCategory}`;
     }
     return `Active · ${activeLanguageOption.label}`;
@@ -645,6 +728,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     isProcessing,
     isSpeaking,
     continuousVoiceMode,
+    shareScreenContext,
     screenContext,
     activeLanguageOption.label,
   ]);
@@ -844,25 +928,59 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
             </div>
           </div>
 
-          {/* Header Language Bar */}
+          {/* Header Language Bar + Optional Screen View Toggle */}
           {!showLanguageSelector ? (
             <div className="px-4 pb-2.5 flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-[#6B5B7B] truncate">
                 Active: <strong className="text-[#4A3B59]">{activeLanguageOption.label}</strong>
-                {screenContext?.viewingProduct?.name ? (
+                {shareScreenContext && screenContext?.viewingProduct?.name ? (
                   <span className="ml-1.5 text-[#7E22CE]">
                     · Viewing {screenContext.viewingProduct.name}
                   </span>
                 ) : null}
               </span>
-              <button
-                type="button"
-                onClick={handleOpenLanguageSelector}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8B4FE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF] cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Globe className="w-3.5 h-3.5 shrink-0" />
-                <span>भाषा बदलें / Language</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !shareScreenContext;
+                    shareScreenRef.current = next;
+                    setShareScreenContext(next);
+                  }}
+                  aria-label={
+                    shareScreenContext
+                      ? 'Disable screen context sharing'
+                      : 'Enable screen context sharing'
+                  }
+                  title={
+                    shareScreenContext
+                      ? 'Screen viewing enabled (click to turn off)'
+                      : 'Screen viewing off (click to allow reading open store screen)'
+                  }
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                    shareScreenContext
+                      ? 'border-[#D8B4FE] bg-[#FAF5FF] text-[#6D28D9]'
+                      : 'border-[#E6D9EE] bg-white text-[#6B5B7B]'
+                  }`}
+                >
+                  {shareScreenContext ? (
+                    <Eye className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <EyeOff className="w-3 h-3 shrink-0" />
+                  )}
+                  <span className="hidden xs:inline sm:inline">
+                    {shareScreenContext ? 'Screen On' : 'Screen Off'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenLanguageSelector}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8B4FE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span>भाषा बदलें / Language</span>
+                </button>
+              </div>
             </div>
           ) : hasSelectedLanguage ? (
             <div className="px-4 pb-2.5 flex items-center justify-between gap-2">
@@ -927,9 +1045,16 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                     <div key={msg.id} className="flex justify-end">
                       <div
                         dir="auto"
-                        className="max-w-[82%] rounded-2xl rounded-br-sm bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3.5 py-2 text-xs sm:text-sm font-medium text-white shadow-xs"
+                        className="max-w-[82%] rounded-2xl rounded-br-sm bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3.5 py-2 text-xs sm:text-sm font-medium text-white shadow-xs space-y-2"
                       >
-                        {msg.text}
+                        {msg.imageDataUrl && (
+                          <img
+                            src={msg.imageDataUrl}
+                            alt="Uploaded visual query"
+                            className="max-h-36 w-auto rounded-xl border border-white/30 object-cover"
+                          />
+                        )}
+                        <div className="whitespace-pre-line">{msg.text}</div>
                       </div>
                     </div>
                   );
@@ -958,7 +1083,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
 
                         <p
                           dir="auto"
-                          className="text-xs sm:text-sm text-[#1F122B] leading-relaxed"
+                          className="text-xs sm:text-sm text-[#1F122B] leading-relaxed whitespace-pre-line"
                         >
                           {msg.text}
                         </p>
@@ -1119,7 +1244,33 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                 </p>
               ) : null}
 
-              <form onSubmit={handleTextSubmit} className="flex items-center gap-2">
+              {attachedImage && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] px-2.5 py-1.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <img
+                      src={attachedImage.dataUrl}
+                      alt="Attached preview"
+                      className="w-9 h-9 rounded-lg object-cover border border-[#E9D5FF] shrink-0"
+                    />
+                    <span className="text-[11px] font-semibold text-[#6D28D9] truncate">
+                      Photo attached: {attachedImage.name}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      attachedImageRef.current = null;
+                      setAttachedImage(null);
+                    }}
+                    aria-label="Remove attached photo"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-[#6B5B7B] hover:bg-white cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleTextSubmit} className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={handleToggleListening}
@@ -1135,7 +1286,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                         : 'Tap to start hands-free voice chat'
                       : 'Microphone unavailable in this browser'
                   }
-                  className={`inline-flex items-center justify-center w-11 h-11 rounded-xl shrink-0 transition-transform cursor-pointer ${
+                  className={`inline-flex items-center justify-center w-10 h-10 sm:w-11 sm:h-11 rounded-xl shrink-0 transition-transform cursor-pointer ${
                     isListening || continuousVoiceMode
                       ? 'bg-[#DB2777] text-white scale-105 ring-2 ring-[#FBCFE8]'
                       : speechSupported
@@ -1150,6 +1301,27 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                   )}
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  aria-label="Upload photo to ask or match products"
+                  title="Upload photo to ask Gemini or match store products"
+                  className={`inline-flex items-center justify-center w-10 h-10 sm:w-11 sm:h-11 rounded-xl border shrink-0 transition-colors cursor-pointer ${
+                    attachedImage
+                      ? 'border-[#DB2777] bg-[#FDF2F8] text-[#DB2777]'
+                      : 'border-[#E6D9EE] bg-[#FAF5FF] text-[#7E22CE] hover:border-[#9333EA]'
+                  }`}
+                >
+                  <ImagePlus className="w-4 h-4 sm:w-5 sm:h-5" />
+                </button>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleImageFileChange}
+                  className="sr-only"
+                />
+
                 <input
                   ref={inputRef}
                   type="text"
@@ -1159,7 +1331,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                   placeholder={
                     isListening
                       ? 'Listening hands-free...'
-                      : 'Ask Glamour Galleria about styles, prices, orders, or anything...'
+                      : 'Ask Glamour Galleria anything (general knowledge, photo, style, or orders)...'
                   }
                   aria-label="Message Glamour Galleria"
                   className="flex-1 min-w-0 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
@@ -1167,9 +1339,9 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
 
                 <button
                   type="submit"
-                  disabled={!textInput.trim() || isProcessing}
+                  disabled={(!textInput.trim() && !attachedImage) || isProcessing}
                   aria-label="Send message to Glamour Galleria"
-                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3.5 min-h-[44px] text-xs font-bold text-white disabled:opacity-45 cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3 sm:px-3.5 min-h-[40px] sm:min-h-[44px] text-xs font-bold text-white disabled:opacity-45 cursor-pointer shrink-0"
                 >
                   <Send className="w-4 h-4" />
                   <span className="hidden sm:inline">Send</span>
