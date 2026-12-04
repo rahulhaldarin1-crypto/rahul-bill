@@ -440,10 +440,10 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                 id="gg-ai-assistant-title"
                 className="text-sm sm:text-base font-bold text-[#1F122B] truncate"
               >
-                GG AI Assistant
+                GG AI · Store Advisor
               </h2>
               <p className="text-[11px] text-[#6B5B7B] truncate">
-                Voice &amp; chat shopping helper
+                Glamour Galleria personal shopping advisor
               </p>
             </div>
           </div>
@@ -745,7 +745,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
               placeholder={
                 isListening
                   ? 'Listening...'
-                  : 'Say "Hi" or ask for saree, kurti, size, budget...'
+                  : 'Ask your store advisor about sarees, sizes, budget, or orders...'
               }
               aria-label="Message GG AI"
               className="flex-1 min-w-0 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"

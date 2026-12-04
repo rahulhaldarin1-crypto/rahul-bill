@@ -132,7 +132,7 @@ export function supportsBrowserSpeechSynthesis(): boolean {
 }
 
 export const WEBSITE_WELCOME_BENGALI =
-  'নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম! বলুন কীভাবে সাহায্য করতে পারি?';
+  'নমস্কার, Glamour Galleria-তে আপনাকে স্বাগতম! বলুন আজ কী ধরনের কালেকশন দেখছেন?';
 
 let speechSequenceId = 0;
 
@@ -219,12 +219,12 @@ export function speakAssistantReply(
 
 export function getWelcomeMessage(lang: GgVoiceLanguage): string {
   if (lang === 'hi-IN') {
-    return 'नमस्ते, glamourgalleria.top में आपका स्वागत है! बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?';
+    return 'नमस्ते, Glamour Galleria में आपका स्वागत है! बताइए, आज आप किस तरह का कलेक्शन देख रहे हैं?';
   }
   if (lang === 'bn-IN') {
     return WEBSITE_WELCOME_BENGALI;
   }
-  return 'Hello, welcome to glamourgalleria.top! How can I help you today? Ask by voice or text about products, categories, GG PASS, delivery, or our 8-day exchange policy.';
+  return 'Hello, welcome to Glamour Galleria! Tell me what collection, color, or budget you are looking for today.';
 }
 
 // Hindi & Bengali (native script + Romanized) to English catalog keyword mapping
@@ -480,10 +480,10 @@ function detectConversationalIntent(
   if (hasLeadingGreeting && remainderAfterGreeting.length === 0) {
     const reply =
       lang === 'hi-IN'
-        ? 'नमस्ते, glamourgalleria.top में आपका स्वागत है! बताइए, आज मैं आपकी क्या मदद कर सकती हूँ? आप साड़ी, कुर्ती, ज्वेलरी, जूते, या हमारे स्टोर्स और ऑफ़र्स के बारे में पूछ सकते हैं!'
+        ? 'नमस्ते, Glamour Galleria में आपका बहुत-बहुत स्वागत है! बताइए आज किस मौके के लिए देख रहे हैं — साड़ी, कुर्ती, विंटर वेयर या ज्वेलरी? आपका बजट भी बता सकते हैं!'
         : lang === 'bn-IN'
-        ? `${WEBSITE_WELCOME_BENGALI} শাড়ি, কুর্তি, গয়না, জুতো, আজকের অফার অথবা আমাদের ওয়েবসাইটের নিয়মাবলী সম্পর্কে জানতে পারেন!`
-        : 'Hello, welcome to glamourgalleria.top! How can I help you today? Ask me for sarees, kurtis, jewellery, shoes, today’s offers, GG PASS, or our 8-day exchange policy!';
+        ? `${WEBSITE_WELCOME_BENGALI} শাড়ি, কুর্তি, উইন্টার কালেকশন, গয়না না কি কোনো বিশেষ অনুষ্ঠানের জন্য খুঁজছেন? আপনার পছন্দের রঙ বা বাজেট বললে এখনই সেরাটা দেখিয়ে দিচ্ছি!`
+        : 'Hello, welcome to Glamour Galleria! Tell me what collection you have in mind today — sarees, kurtis, winter wear, shoes, or jewellery? Share your occasion, color, or INR budget and I’ll handpick our best pieces!';
     return { matched: true, remainderAfterGreeting: '', reply };
   }
 
@@ -497,45 +497,45 @@ function detectConversationalIntent(
     if (/thank|thanks|thx|ধন্যবাদ|থ্যাংকস|धन्यवाद|शुक्रिया/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'आपका बहुत-बहुत स्वागत है! glamourgalleria.top पर कोई और साड़ी, ड्रेस, या ऑफ़र देखना हो तो बेझिझक बोलें।'
+          ? 'बहुत-बहुत शुक्रिया! Glamour Galleria में कोई और रंग, साइज़ या नया कलेक्शन देखना हो तो बेझिझक बताइए।'
           : lang === 'bn-IN'
-          ? 'আপনাকেও অসংখ্য ধন্যবাদ! glamourgalleria.top-এ আর কোনো প্রোডাক্ট বা অফার দেখতে চাইলে নির্দ্বিধায় বলুন।'
-          : "You're very welcome! Let me know anytime if you'd like to explore more styles, colors, or deals on glamourgalleria.top.";
+          ? 'আপনাকেও অসংখ্য ধন্যবাদ! Glamour Galleria-তে আর কোনো রঙ, সাইজ বা নতুন কালেকশন দেখতে চাইলে নির্দ্বিধায় বলুন।'
+          : "You're always welcome at Glamour Galleria! Tell me anytime if you want to check another color, size, or fresh arrival.";
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     if (/how are you|how r u|kemon ach|কেমন আছ|कैसे ह/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'मैं बिल्कुल बढ़िया हूँ, धन्यवाद! बताइए आज आप glamourgalleria.top पर किस स्टाइल या प्रोडक्ट की तलाश कर रहे हैं?'
+          ? 'मैं बिल्कुल बढ़िया हूँ, धन्यवाद! बताइए आज Glamour Galleria में किस खास मौके या बजट के लिए शॉपिंग कर रहे हैं?'
           : lang === 'bn-IN'
-          ? 'আমি খুব ভালো আছি, ধন্যবাদ! বলুন আজ আপনার জন্য glamourgalleria.top থেকে কোন ধরনের শাড়ি, কুর্তি বা ফ্যাশন আইটেম খুঁজে দেব?'
-          : "I'm doing great, thank you for asking! What would you love to shop for on glamourgalleria.top today — ethnic wear, footwear, beauty, or a budget pick?";
+          ? 'আমি খুব ভালো আছি, ধন্যবাদ! বলুন আজ কোন অনুষ্ঠানের জন্য খুঁজছেন — বিয়ে, পার্টি না রোজকার পরার জন্য সুন্দর কিছু?'
+          : "I'm doing great, thanks for asking! What occasion or style are you shopping for at Glamour Galleria today?";
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     if (/who are you|what can you do|^help[\s?!.]*$|^help me/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'मैं GG AI हूँ — glamourgalleria.top की आपकी शॉपिंग असिस्टेंट। आप रंग, श्रेणी, साइज़ या बजट पूछ सकते हैं, और GG PASS, कैश ऑन डिलीवरी व 8-दिन के एक्सचेंज की जानकारी भी ले सकते हैं।'
+          ? 'मैं Glamour Galleria की आपकी शॉपिंग एडवाइज़र हूँ! बस अपना पसंदीदा रंग, साइज़, बजट या मौका बताइए—मैं तुरंत सही प्रोडक्ट दिखाऊँगी, और COD, GG PASS या 8-दिन के एक्सचेंज की पूरी जानकारी भी दूँगी।'
           : lang === 'bn-IN'
-          ? 'আমি GG AI — glamourgalleria.top-এর আপনার শপিং অ্যাসিস্ট্যান্ট। আপনি যেকোনো রঙ, ক্যাটাগরি, সাইজ বা বাজেট বলে প্রোডাক্ট খুঁজতে পারেন এবং GG PASS, ক্যাশ অন ডেলিভারি ও ৮ দিনের এক্সচেঞ্জ নীতি সম্পর্কে জানতে পারেন।'
-          : "I'm GG AI, your shopping assistant for glamourgalleria.top! Ask me for any product by color, size, or budget, explore our categories, or ask about Cash on Delivery, GG PASS, order tracking, and 8-day photo exchange.";
+          ? 'আমি Glamour Galleria-র আপনার শপিং অ্যাডভাইজার! কোন অনুষ্ঠানের জন্য খুঁজছেন, পছন্দের রঙ, সাইজ বা বাজেট কত—সেটা বললেই সেরা কালেকশন দেখিয়ে দেব; সাথে COD, GG PASS আর ৮ দিনের এক্সচেঞ্জ নিয়েও যেকোনো প্রশ্ন করতে পারেন।'
+          : "I'm your Glamour Galleria store advisor! Share your preferred style, color, size, or INR budget and I'll curate the best pieces—or ask me about orders, COD, GG PASS, or our 8-day photo exchange.";
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     if (/bye|goodbye|good bye|বাই|बाय/i.test(lower)) {
       const reply =
         lang === 'hi-IN'
-          ? 'अलविदा! glamourgalleria.top पर शॉपिंग करने के लिए धन्यवाद, फिर मिलेंगे!'
+          ? 'फिर मिलेंगे! Glamour Galleria पर विज़िट करने के लिए दिल से धन्यवाद!'
           : lang === 'bn-IN'
-          ? 'আবার দেখা হবে! glamourgalleria.top-এ শপিং করার জন্য ধন্যবাদ।'
-          : 'Goodbye! Happy shopping at glamourgalleria.top — come back anytime!';
+          ? 'আবার আসবেন! Glamour Galleria-তে আসার জন্য অসংখ্য ধন্যবাদ।'
+          : 'Come back anytime! Thank you for visiting Glamour Galleria!';
       return { matched: true, remainderAfterGreeting: '', reply };
     }
     const reply =
       lang === 'hi-IN'
-        ? 'जी बिल्कुल! बताइए आपको किस तरह का प्रोडक्ट या जानकारी चाहिए?'
+        ? 'जी बिल्कुल! बताइए आपको किस रंग, साइज़ या बजट में कलेक्शन देखना है?'
         : lang === 'bn-IN'
-        ? 'জি অবশ্যই! বলুন আপনার কোন প্রোডাক্ট বা তথ্য দেখতে চান?'
-        : 'Got it! Tell me what product, category, or store info you would like next.';
+        ? 'জি অবশ্যই! বলুন কোন রঙ, সাইজ বা বাজেটের মধ্যে কালেকশন দেখালে আপনার পছন্দ হবে?'
+        : 'Of course! Tell me what color, size, or budget you have in mind next.';
     return { matched: true, remainderAfterGreeting: '', reply };
   }
 
@@ -685,8 +685,26 @@ function buildFaqResponse<T extends GgVoiceProductItem>(
       lang === 'hi-IN'
         ? 'जी हाँ! ऊपर सर्च बार में GG AI के बिल्कुल पास कैमरा आइकन है — उस पर टैप करके आप किसी भी ड्रेस, साड़ी, ज्वेलरी या जूते की फ़ोटो अपलोड या क्लिक करके उससे मिलते-जुलते प्रोडक्ट तुरंत ढूँढ सकते हैं।'
         : lang === 'bn-IN'
-        ? 'হ্যাঁ অবশ্যই! উপরে সার্চ বারে GG AI-এর ঠিক পাশেই ক্যামেরা বাটন আছে — সেখানে যেকোনো পোশাক, শাড়ি, গয়না বা জুতোর ছবি আপলোড করলে বা তুললে রঙ ও স্টাইল মিলিয়ে একই রকম প্রোডাক্ট খুঁজে পাবেন।'
-        : 'Yes! Tap the Camera icon right beside GG AI inside the storefront search bar to upload or snap any photo — our visual search detects the category, style, and colors to find closely matching products automatically.';
+        ? 'হ্যাঁ অবশ্যই! উপরে স্টিকি সার্চ বারে GG AI-এর ঠিক পাশেই ক্যামেরা বাটন আছে — সেখানে যেকোনো পোশাক, শাড়ি, গয়না বা জুতোর ছবি দিলে বা তুললে রঙ ও স্টাইল মিলিয়ে একই রকম প্রোডাক্ট খুঁজে পাবেন।'
+        : 'Yes! Tap the Camera icon right beside GG AI inside our sticky top search bar to upload or snap any photo — it instantly finds visually matching styles and colors from our live store.';
+    return { action: 'faq', spokenReply: reply, displayReply: reply };
+  }
+
+  // How to shop / sticky search bar / product details guide
+  if (
+    /\b(how to shop|how to order|how to buy|search bar|product details|view details)\b/i.test(
+      lower
+    ) ||
+    /(কীভাবে কিনব|কিভাবে অর্ডার|সার্চ বার|প্রোডাক্ট ডিটেইলস|कैसे खरीदें|ऑर्डर कैसे करें|सर्च बार)/i.test(
+      lower
+    )
+  ) {
+    const reply =
+      lang === 'hi-IN'
+        ? 'Glamour Galleria पर शॉपिंग बहुत आसान है! ऊपर स्टिकी सर्च बार में नाम, कैटेगरी या पास वाले कैमरा आइकन से खोजें, किसी भी प्रोडक्ट कार्ड पर टैप करके पूरी डिटेल्स और साइज़ देखें, और कार्ट से COD या ऑनलाइन पेमेंट के ज़रिए ऑर्डर करें।'
+        : lang === 'bn-IN'
+        ? 'Glamour Galleria-তে কেনাকাটা খুব সহজ! উপরের স্টিকি সার্চ বারে নাম বা পাশের ক্যামেরা বাটন দিয়ে খুঁজুন, যেকোনো প্রোডাক্ট কার্ডে ট্যাপ করে সব ছবি, সাইজ ও ডিটেইলস দেখুন, আর কার্টে নিয়ে COD বা অনলাইন পেমেন্টে অর্ডার করে ফেলুন!'
+        : 'Shopping at Glamour Galleria is effortless! Use our sticky top search bar (or the Camera icon right beside GG AI), tap any product card to check photos, sizes, and details, then check out via Cash on Delivery or online UPI.';
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
@@ -1296,14 +1314,14 @@ export async function processGgAiVoiceQuery<T extends GgVoiceProductItem>(params
   if (
     params.isFirstInteraction &&
     result.userQuery &&
-    !/glamourgalleria\.top/i.test(result.spokenReply)
+    !/glamourgalleria\.top|glamour\s*galleria/i.test(result.spokenReply)
   ) {
     const prefix =
       result.replyLanguage === 'bn-IN'
-        ? 'নমস্কার, glamourgalleria.top-এ আপনাকে স্বাগতম! '
+        ? 'নমস্কার, Glamour Galleria-তে আপনাকে স্বাগতম! '
         : result.replyLanguage === 'hi-IN'
-        ? 'नमस्ते, glamourgalleria.top में आपका स्वागत है! '
-        : 'Hello, welcome to glamourgalleria.top! ';
+        ? 'नमस्ते, Glamour Galleria में आपका स्वागत है! '
+        : 'Hello, welcome to Glamour Galleria! ';
     finalResult = {
       ...result,
       spokenReply: `${prefix}${result.spokenReply}`,
@@ -1744,15 +1762,21 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
         ? ` (${Math.round(((topItem.originalPrice - topItem.price) / topItem.originalPrice) * 100)}% off)`
         : '';
 
+    const needsFollowUpNudge =
+      maxPrice === undefined && !detectedColor && !detectedSize && primaryInStock.length > 2;
     let spokenReply = '';
     if (replyLanguage === 'hi-IN') {
-      spokenReply = `जी बिल्कुल! मुझे ${primaryInStock.length} शानदार इन-स्टॉक प्रोडक्ट मिले हैं। सबसे बेहतरीन विकल्प ${topItem.name} है, कीमत ${priceLabel}${discountNote} — 8-दिन के आसान एक्सचेंज के साथ उपलब्ध है।`;
+      spokenReply = `ये देखिए, आपके लिए ${primaryInStock.length} शानदार इन-स्टॉक पीस लाए हैं! खासकर ${topItem.name} (${priceLabel}${discountNote}) क्वालिटी और फिट में बहुत पसंद किया जा रहा है, साथ में 8-दिन का आसान एक्सचेंज भी है।${
+        needsFollowUpNudge ? ' बताइए, किस मौके के लिए देख रहे हैं या आपका बजट कितना है?' : ''
+      }`;
     } else if (replyLanguage === 'bn-IN') {
-      spokenReply = `দারুণ পছন্দ! আপনার জন্য ${primaryInStock.length}টি স্টকে থাকা প্রোডাক্ট পেয়েছি। সেরা পছন্দ হতে পারে ${topItem.name}, দাম ${priceLabel}${discountNote} — সাথে থাকছে ৮ দিনের সহজ এক্সচেঞ্জ সুবিধা।`;
+      spokenReply = `দেখুন তো আমাদের এই কালেকশনটি! আপনার জন্য ${primaryInStock.length}টি দারুণ স্টকে থাকা ডিজাইন রেখেছি — ${topItem.name} (${priceLabel}${discountNote}) এখন খুব ভালো চলছে, সাথে থাকছে ৮ দিনের সহজ এক্সচেঞ্জ সুবিধা।${
+        needsFollowUpNudge ? ' আপনি কি কোনো বিশেষ অনুষ্ঠানের জন্য খুঁজছেন, না কি নির্দিষ্ট কোনো রঙ বা বাজেট আছে?' : ''
+      }`;
     } else {
-      spokenReply = `I found ${primaryInStock.length} in-stock ${
-        primaryInStock.length === 1 ? 'match' : 'matches'
-      } for you! A top pick is ${topItem.name} at ${priceLabel}${discountNote}, ready to ship with 8-day easy exchange.`;
+      spokenReply = `Take a look at these ${primaryInStock.length} in-stock beauties! ${topItem.name} at ${priceLabel}${discountNote} is a huge customer favorite right now and comes with our 8-day easy exchange.${
+        needsFollowUpNudge ? ' Are you shopping for a special occasion, or do you have a preferred color, size, or INR budget?' : ''
+      }`;
     }
 
     const humanReply = applyToneToProductReply(
@@ -1959,27 +1983,27 @@ async function evaluateGgAiVoiceQuery<T extends GgVoiceProductItem>(params: {
 
   if (outOfStockItemName && leadAlt) {
     if (replyLanguage === 'hi-IN') {
-      persuasiveReply = `${outOfStockItemName} अभी आउट ऑफ स्टॉक है, लेकिन चिंता न करें! इसी स्टाइल में ${leadAlt.name} (${leadAltPrice}) अभी स्टॉक में तैयार है — पहनने में बेहद आरामदायक और 8-दिन के आसान एक्सचेंज के साथ आता है। नीचे दिए गए विकल्प ज़रूर देखें!`;
+      persuasiveReply = `${outOfStockItemName} वाला डिज़ाइन अभी स्टॉक में खत्म हो गया है, लेकिन ठीक इसी स्टाइल और बजट में ${leadAlt.name} (${leadAltPrice}) अभी बहुत अच्छा चल रहा है — पहनने में बेहद आरामदायक है और 8-दिन के आसान एक्सचेंज के साथ मिलता है। देखिए तो पसंद आता है क्या!`;
     } else if (replyLanguage === 'bn-IN') {
-      persuasiveReply = `${outOfStockItemName} এই মুহূর্তে আউট অফ স্টক রয়েছে, তবে একদম চিন্তা করবেন না! একই স্টাইলে ${leadAlt.name} (${leadAltPrice}) এখনই স্টকে আছে — এটি খুব জনপ্রিয় ও সাথে থাকছে ৮ দিনের সহজ এক্সচেঞ্জ গ্যারান্টি। নিচের বিকল্পগুলো দেখতে পারেন!`;
+      persuasiveReply = `${outOfStockItemName} ডিজাইনটি এখন স্টকে শেষ হয়ে গেছে, তবে ঠিক এই বাজেট ও স্টাইলে আমাদের ${leadAlt.name} (${leadAltPrice}) কালেকশনটি দারুণ চলছে—দেখুন তো পছন্দ হয় কি না! সাথে ৮ দিনের সহজ এক্সচেঞ্জ সুবিধাও পাবেন।`;
     } else {
-      persuasiveReply = `Our ${outOfStockItemName} is currently out of stock, but you'll love ${leadAlt.name} at ${leadAltPrice} — it's in stock with a very similar style and backed by our 8-day easy exchange assurance. Tap any option below to take a closer look!`;
+      persuasiveReply = `${outOfStockItemName} just sold out, but we have ${leadAlt.name} at ${leadAltPrice} in the same vibe and budget—customers are loving the finish and comfort, plus it includes our 8-day photo-proof exchange! Take a look below.`;
     }
   } else if (leadAlt) {
     if (replyLanguage === 'hi-IN') {
-      persuasiveReply = `"${userQuery}" जैसा ठीक वही प्रोडक्ट अभी उपलब्ध नहीं है, लेकिन आपके लिए ${leadAlt.name} (${leadAltPrice}) सबसे बढ़िया विकल्प हो सकता है! यह अभी इन-स्टॉक है, शानदार क्वालिटी के साथ और 8-दिन के एक्सचेंज सपोर्ट के साथ मिलता है।`;
+      persuasiveReply = `वह ठीक वही डिज़ाइन अभी स्टॉक में खत्म हो गया है, लेकिन इसी बजट और स्टाइल में हमारा नया कलेक्शन ${leadAlt.name} (${leadAltPrice}) अभी बहुत शानदार चल रहा है — देखिए तो पसंद आता है क्या!`;
     } else if (replyLanguage === 'bn-IN') {
-      persuasiveReply = `"${userQuery}"-এর একদম হুবহু ম্যাচটি এই মুহূর্তে স্টকে নেই, তবে আপনার পছন্দের কাছাকাছি দারুণ একটি অপশন হলো ${leadAlt.name} (${leadAltPrice})! এটি এখনই স্টকে আছে এবং ৮ দিনের সহজ এক্সচেঞ্জ সুবিধা পাবেন।`;
+      persuasiveReply = `এই ডিজাইনটি এখন স্টকে শেষ হয়ে গেছে, তবে ঠিক এই বাজেট ও স্টাইলে আমাদের এই নতুন কালেকশনটি দারুণ চলছে — যেমন ${leadAlt.name} (${leadAltPrice}), দেখুন তো পছন্দ হয় কি না!`;
     } else {
-      persuasiveReply = `That exact match for "${userQuery}" isn't currently available in our catalog, but I picked closely matching in-stock alternatives like ${leadAlt.name} (${leadAltPrice})! Customers love the style and value, plus it includes 8-day easy exchange.`;
+      persuasiveReply = `That exact piece just ran out of stock, but this fresh arrival in the same style and budget—${leadAlt.name} (${leadAltPrice})—is a bestseller right now! Have a look below and tell me if you'd like another color or price range.`;
     }
   } else {
     if (replyLanguage === 'hi-IN') {
-      persuasiveReply = `अभी "${userQuery}" के लिए कोई प्रोडक्ट उपलब्ध नहीं है। कृपया कोई और नाम या श्रेणी बताएं।`;
+      persuasiveReply = `अभी ठीक वही डिज़ाइन स्टॉक में खत्म हो गया है। बताइए, आप किस रंग, श्रेणी या बजट में देख रहे हैं ताकि मैं दूसरा बढ़िया कलेक्शन दिखा सकूँ?`;
     } else if (replyLanguage === 'bn-IN') {
-      persuasiveReply = `এই মুহূর্তে "${userQuery}" অনুযায়ী কোনো প্রোডাক্ট স্টকে নেই। অন্য কোনো নাম বা ক্যাটাগরি বলুন।`;
+      persuasiveReply = `এই মুহূর্তে ওই নির্দিষ্ট কালেকশনটি স্টকে শেষ। বলুন তো আপনার পছন্দের রঙ, ক্যাটাগরি বা বাজেট কত—আমি অন্য দারুণ অপশন দেখাচ্ছি!`;
     } else {
-      persuasiveReply = `We don't have items matching "${userQuery}" in stock right now. Try asking for sarees, kurtis, footwear, or jewellery!`;
+      persuasiveReply = `That exact piece just sold out. Tell me your preferred category, color, or INR budget and I'll bring out fresh in-stock picks for you!`;
     }
   }
 
