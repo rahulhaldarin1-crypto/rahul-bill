@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Globe,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   RotateCcw,
   Search,
   Send,
@@ -28,6 +30,7 @@ import {
   GgConversationMemory,
   GgGenderFilter,
   GgPriceRangeFilter,
+  GgScreenContext,
   GgVoiceLanguage,
   GgVoiceProductItem,
   isSupportedGgLanguage,
@@ -72,6 +75,9 @@ function persistSelectedLanguage(code: GgVoiceLanguage): void {
 interface GgAiAssistantModalProps<T extends GgVoiceProductItem> {
   open: boolean;
   onClose: () => void;
+  minimized?: boolean;
+  onMinimizedChange?: (next: boolean) => void;
+  screenContext?: GgScreenContext;
   catalogItems: T[];
   currencySymbol: string;
   isBangladesh: boolean;
@@ -97,6 +103,9 @@ interface ChatMessageEntry<T extends GgVoiceProductItem> {
 export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   open,
   onClose,
+  minimized,
+  onMinimizedChange,
+  screenContext,
   catalogItems,
   currencySymbol,
   isBangladesh,
@@ -113,6 +122,8 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
   const [showLanguageSelector, setShowLanguageSelector] = useState<boolean>(
     () => !readSavedLanguage('session')
   );
+  const [internalMinimized, setInternalMinimized] = useState(false);
+  const [continuousVoiceMode, setContinuousVoiceMode] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
@@ -134,13 +145,43 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     ];
   });
 
+  const isMinimized = typeof minimized === 'boolean' ? minimized : internalMinimized;
+  const setMinimized = (next: boolean) => {
+    if (onMinimizedChange) {
+      onMinimizedChange(next);
+    } else {
+      setInternalMinimized(next);
+    }
+  };
+
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const hasUserInteractedRef = useRef(false);
   const conversationMemoryRef = useRef<GgConversationMemory>({ turnCount: 0 });
+  const restartListeningTimerRef = useRef<number | null>(null);
+  const lastNoSpeechRef = useRef(false);
+
+  const openRef = useRef(open);
+  openRef.current = open;
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const voiceMutedRef = useRef(voiceMuted);
   voiceMutedRef.current = voiceMuted;
+  const isMinimizedRef = useRef(isMinimized);
+  isMinimizedRef.current = isMinimized;
+  const showLanguageSelectorRef = useRef(showLanguageSelector);
+  showLanguageSelectorRef.current = showLanguageSelector;
+  const continuousVoiceRef = useRef(continuousVoiceMode);
+  continuousVoiceRef.current = continuousVoiceMode;
+  const isListeningRef = useRef(isListening);
+  isListeningRef.current = isListening;
+  const isSpeakingRef = useRef(isSpeaking);
+  isSpeakingRef.current = isSpeaking;
+  const isProcessingRef = useRef(isProcessing);
+  isProcessingRef.current = isProcessing;
+  const screenContextRef = useRef<GgScreenContext | undefined>(screenContext);
+  screenContextRef.current = screenContext;
 
   const speechSupported = Boolean(getSpeechRecognitionConstructor());
   const ttsSupported = supportsBrowserSpeechSynthesis();
@@ -149,7 +190,19 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     [language]
   );
 
-  const stopRecognition = () => {
+  const clearRestartTimer = () => {
+    if (restartListeningTimerRef.current !== null) {
+      window.clearTimeout(restartListeningTimerRef.current);
+      restartListeningTimerRef.current = null;
+    }
+  };
+
+  const stopRecognition = (disableContinuous = false) => {
+    clearRestartTimer();
+    if (disableContinuous) {
+      continuousVoiceRef.current = false;
+      setContinuousVoiceMode(false);
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onresult = null;
@@ -162,16 +215,67 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       }
       recognitionRef.current = null;
     }
+    isListeningRef.current = false;
     setIsListening(false);
+  };
+
+  const scheduleContinuousMicRestart = (delayMs = 280) => {
+    clearRestartTimer();
+    if (
+      !openRef.current ||
+      showLanguageSelectorRef.current ||
+      !continuousVoiceRef.current ||
+      isListeningRef.current ||
+      isSpeakingRef.current ||
+      isProcessingRef.current
+    ) {
+      return;
+    }
+    restartListeningTimerRef.current = window.setTimeout(() => {
+      restartListeningTimerRef.current = null;
+      if (
+        openRef.current &&
+        !showLanguageSelectorRef.current &&
+        continuousVoiceRef.current &&
+        !isListeningRef.current &&
+        !isSpeakingRef.current &&
+        !isProcessingRef.current
+      ) {
+        startRecognitionInternal();
+      }
+    }, delayMs);
+  };
+
+  const triggerSpeakReply = (text: string, lang: GgVoiceLanguage) => {
+    clearRestartTimer();
+    stopRecognition(false);
+    speakAssistantReply(text, lang, {
+      onStart: () => {
+        isSpeakingRef.current = true;
+        setIsSpeaking(true);
+      },
+      onEnd: () => {
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+        scheduleContinuousMicRestart(280);
+      },
+      onError: () => {
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+        scheduleContinuousMicRestart(280);
+      },
+    });
   };
 
   useEffect(() => {
     if (!open) {
-      stopRecognition();
+      stopRecognition(true);
       cancelSpeechSynthesis();
+      isSpeakingRef.current = false;
       setIsSpeaking(false);
       setInterimTranscript('');
       setMicError('');
+      setMinimized(false);
       return;
     }
 
@@ -181,29 +285,34 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     }
 
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isMinimizedRef.current) {
         onClose();
       }
     };
     document.addEventListener('keydown', handleEsc);
     return () => {
       document.removeEventListener('keydown', handleEsc);
-      stopRecognition();
+      stopRecognition(true);
       cancelSpeechSynthesis();
+      isSpeakingRef.current = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, onClose]);
 
   useEffect(() => {
-    if (!open || showLanguageSelector) return;
+    if (!open || showLanguageSelector || isMinimized) return;
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, open, showLanguageSelector, interimTranscript, isProcessing]);
+  }, [messages, open, showLanguageSelector, isMinimized, interimTranscript, isProcessing]);
 
   const handleToggleMute = () => {
     setVoiceMuted((prev) => {
       const next = !prev;
+      voiceMutedRef.current = next;
       if (next) {
         cancelSpeechSynthesis();
+        isSpeakingRef.current = false;
         setIsSpeaking(false);
+        scheduleContinuousMicRestart(260);
       }
       return next;
     });
@@ -213,8 +322,9 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     nextLang: GgVoiceLanguage = language,
     shouldSpeak = false
   ) => {
-    stopRecognition();
+    stopRecognition(false);
     cancelSpeechSynthesis();
+    isSpeakingRef.current = false;
     setIsSpeaking(false);
     setInterimTranscript('');
     setTextInput('');
@@ -231,38 +341,43 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       },
     ]);
     if (shouldSpeak && !voiceMutedRef.current && ttsSupported) {
-      speakAssistantReply(nextWelcome, nextLang, {
-        onStart: () => setIsSpeaking(true),
-        onEnd: () => setIsSpeaking(false),
-        onError: () => setIsSpeaking(false),
-      });
+      triggerSpeakReply(nextWelcome, nextLang);
+    } else {
+      scheduleContinuousMicRestart(280);
     }
   };
 
   const handleSelectLanguage = (chosenLang: GgVoiceLanguage) => {
     persistSelectedLanguage(chosenLang);
+    languageRef.current = chosenLang;
     setLanguage(chosenLang);
     setHasSelectedLanguage(true);
+    showLanguageSelectorRef.current = false;
     setShowLanguageSelector(false);
     handleResetChat(chosenLang, true);
   };
 
   const handleOpenLanguageSelector = () => {
-    stopRecognition();
+    stopRecognition(true);
     cancelSpeechSynthesis();
+    isSpeakingRef.current = false;
     setIsSpeaking(false);
     setMicError('');
+    showLanguageSelectorRef.current = true;
     setShowLanguageSelector(true);
   };
 
   const runAssistantQuery = async (
     rawQuery: string,
-    targetLang: GgVoiceLanguage = language
+    targetLang: GgVoiceLanguage = languageRef.current
   ) => {
     const clean = rawQuery.trim();
     if (!clean) return;
 
+    clearRestartTimer();
+    stopRecognition(false);
     cancelSpeechSynthesis();
+    isSpeakingRef.current = false;
     setIsSpeaking(false);
 
     const isFirstInteraction = !hasUserInteractedRef.current;
@@ -284,6 +399,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     ]);
     setTextInput('');
     setInterimTranscript('');
+    isProcessingRef.current = true;
     setIsProcessing(true);
     setMicError('');
 
@@ -298,6 +414,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         isFirstInteraction,
         conversationMemory: conversationMemoryRef.current,
         conversationHistory: recentHistory,
+        screenContext: screenContextRef.current,
       });
 
       if (evaluated.updatedMemory) {
@@ -317,45 +434,46 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         },
       ]);
 
+      isProcessingRef.current = false;
+      setIsProcessing(false);
+
       if (!voiceMutedRef.current && ttsSupported && evaluated.spokenReply) {
-        speakAssistantReply(evaluated.spokenReply, evaluated.replyLanguage, {
-          onStart: () => setIsSpeaking(true),
-          onEnd: () => setIsSpeaking(false),
-          onError: () => setIsSpeaking(false),
-        });
+        triggerSpeakReply(evaluated.spokenReply, evaluated.replyLanguage);
+      } else {
+        scheduleContinuousMicRestart(280);
       }
     } finally {
+      isProcessingRef.current = false;
       setIsProcessing(false);
     }
   };
 
-  const handleStartListening = () => {
+  function startRecognitionInternal() {
     setMicError('');
-    if (isListening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        stopRecognition();
+    lastNoSpeechRef.current = false;
+
+    const RecognitionCtor = getSpeechRecognitionConstructor();
+    if (!RecognitionCtor) {
+      continuousVoiceRef.current = false;
+      setContinuousVoiceMode(false);
+      setMicError(
+        'Voice microphone input is unavailable in this browser. Type your message below.'
+      );
+      if (!isMinimizedRef.current) {
+        inputRef.current?.focus();
       }
       return;
     }
 
-    const RecognitionCtor = getSpeechRecognitionConstructor();
-    if (!RecognitionCtor) {
-      setMicError(
-        'Voice microphone input is unavailable in this browser. Type your message below.'
-      );
-      inputRef.current?.focus();
-      return;
-    }
-
     cancelSpeechSynthesis();
+    isSpeakingRef.current = false;
     setIsSpeaking(false);
-    stopRecognition();
+    stopRecognition(false);
 
     try {
+      const currentLang = languageRef.current;
       const recognition = new RecognitionCtor();
-      recognition.lang = getSpeechRecognitionLocale(language);
+      recognition.lang = getSpeechRecognitionLocale(currentLang);
       recognition.continuous = false;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
@@ -364,6 +482,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       let submitted = false;
 
       recognition.onstart = () => {
+        isListeningRef.current = true;
         setIsListening(true);
         setInterimTranscript('');
       };
@@ -387,61 +506,106 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         }
         if (finalText.trim() && !submitted) {
           submitted = true;
-          stopRecognition();
-          void runAssistantQuery(finalText.trim(), language);
+          stopRecognition(false);
+          void runAssistantQuery(finalText.trim(), languageRef.current);
         }
       };
 
       recognition.onerror = (event) => {
+        isListeningRef.current = false;
         setIsListening(false);
         const code = String(event?.error || '').toLowerCase();
         if (code === 'not-allowed' || code === 'service-not-allowed') {
+          continuousVoiceRef.current = false;
+          setContinuousVoiceMode(false);
           setMicError(
             'Microphone permission was denied. Please allow mic access or type below.'
           );
         } else if (code === 'language-not-supported') {
+          continuousVoiceRef.current = false;
+          setContinuousVoiceMode(false);
           setMicError(
-            `Browser speech recognition does not support ${activeLanguageOption.label} on this device. Please type your message below.`
+            `Browser speech recognition does not support ${getGgLanguageOption(languageRef.current).label} on this device. Please type your message below.`
           );
         } else if (code === 'no-speech') {
-          setMicError('No voice heard. Tap the microphone and speak clearly.');
+          if (continuousVoiceRef.current) {
+            lastNoSpeechRef.current = true;
+          } else {
+            setMicError('No voice heard. Tap the microphone and speak clearly.');
+          }
         } else if (code === 'network') {
+          continuousVoiceRef.current = false;
+          setContinuousVoiceMode(false);
           setMicError(
             'Browser speech service needs internet access. You can still type below.'
           );
         } else if (code && code !== 'aborted') {
+          continuousVoiceRef.current = false;
+          setContinuousVoiceMode(false);
           setMicError('Could not capture voice right now. Please type below.');
         }
       };
 
       recognition.onend = () => {
+        isListeningRef.current = false;
         setIsListening(false);
         recognitionRef.current = null;
         if (capturedTranscript && !submitted) {
           submitted = true;
-          void runAssistantQuery(capturedTranscript, language);
+          void runAssistantQuery(capturedTranscript, languageRef.current);
+          return;
+        }
+        if (
+          openRef.current &&
+          !showLanguageSelectorRef.current &&
+          continuousVoiceRef.current &&
+          !isSpeakingRef.current &&
+          !isProcessingRef.current
+        ) {
+          scheduleContinuousMicRestart(lastNoSpeechRef.current ? 320 : 450);
         }
       };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
+      isListeningRef.current = false;
       setIsListening(false);
+      continuousVoiceRef.current = false;
+      setContinuousVoiceMode(false);
       setMicError('Could not start voice microphone. Please type your message below.');
-      inputRef.current?.focus();
+      if (!isMinimizedRef.current) {
+        inputRef.current?.focus();
+      }
     }
+  }
+
+  const handleToggleListening = () => {
+    setMicError('');
+    if (isListeningRef.current || continuousVoiceRef.current) {
+      stopRecognition(true);
+      return;
+    }
+    continuousVoiceRef.current = true;
+    setContinuousVoiceMode(true);
+    if (showLanguageSelectorRef.current && hasSelectedLanguage) {
+      showLanguageSelectorRef.current = false;
+      setShowLanguageSelector(false);
+    }
+    startRecognitionInternal();
   };
 
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!textInput.trim()) return;
-    stopRecognition();
+    stopRecognition(false);
     void runAssistantQuery(textInput.trim(), language);
   };
 
   const handleApplyResultToStorefront = (res: GgAssistantResult<T>) => {
     cancelSpeechSynthesis();
-    stopRecognition();
+    isSpeakingRef.current = false;
+    setIsSpeaking(false);
     onApplySearchFilters({
       action: res.action === 'alternatives' ? 'search' : res.action,
       searchQuery:
@@ -452,7 +616,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
       gender: res.detectedGender,
       priceRange: res.detectedPriceRange,
     });
-    onClose();
+    setMinimized(true);
   };
 
   const quickPrompts = useMemo(
@@ -461,7 +625,134 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
     [language, learningTick]
   );
 
+  const minimizedStatusText = useMemo(() => {
+    if (isListening) {
+      return interimTranscript ? `“${interimTranscript}”` : 'Hands-Free · Listening...';
+    }
+    if (isProcessing) return 'Thinking...';
+    if (isSpeaking) return 'Speaking...';
+    if (continuousVoiceMode) return 'Hands-Free · Ready';
+    if (screenContext?.viewingProduct?.name) {
+      return `Viewing: ${screenContext.viewingProduct.name}`;
+    }
+    if (screenContext?.activeCategory && screenContext.activeCategory !== 'ALL') {
+      return `Browsing: ${screenContext.activeCategory}`;
+    }
+    return `Active · ${activeLanguageOption.label}`;
+  }, [
+    isListening,
+    interimTranscript,
+    isProcessing,
+    isSpeaking,
+    continuousVoiceMode,
+    screenContext,
+    activeLanguageOption.label,
+  ]);
+
   if (!open) return null;
+
+  if (isMinimized) {
+    return (
+      <div
+        className="no-print fixed bottom-4 right-4 z-[70] max-w-[calc(100vw-2rem)] sm:max-w-[360px]"
+        role="region"
+        aria-label="Glamour Galleria Floating Companion"
+      >
+        <div className="flex items-center gap-2 rounded-2xl border border-[#D8B4FE] bg-white/95 backdrop-blur-md px-3 py-2 shadow-2xl">
+          <button
+            type="button"
+            onClick={() => setMinimized(false)}
+            aria-label="Expand Glamour Galleria Companion"
+            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+          >
+            <span
+              className={`relative inline-flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-br from-[#7E22CE] to-[#DB2777] text-white shrink-0 ${
+                isListening ? 'ring-2 ring-[#F9A8D4] animate-pulse' : ''
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-bold text-[#1F122B] truncate">
+                Glamour Galleria
+              </span>
+              <span className="block text-[11px] font-medium text-[#7E22CE] truncate">
+                {minimizedStatusText}
+              </span>
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleListening}
+              aria-label={
+                continuousVoiceMode || isListening
+                  ? 'Pause hands-free microphone'
+                  : 'Enable hands-free microphone'
+              }
+              title={
+                continuousVoiceMode || isListening
+                  ? 'Pause hands-free voice'
+                  : 'Enable hands-free voice'
+              }
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors cursor-pointer ${
+                isListening || continuousVoiceMode
+                  ? 'bg-[#DB2777] text-white ring-2 ring-[#FBCFE8]'
+                  : 'border border-[#E6D9EE] bg-[#FAF5FF] text-[#7E22CE] hover:border-[#9333EA]'
+              }`}
+            >
+              {isListening || continuousVoiceMode ? (
+                <Mic className="w-4 h-4" />
+              ) : (
+                <MicOff className="w-4 h-4" />
+              )}
+            </button>
+
+            {ttsSupported && (
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={voiceMuted ? 'Unmute voice output' : 'Mute voice output'}
+                title={voiceMuted ? 'Unmute voice' : 'Mute voice'}
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-xl border transition-colors cursor-pointer ${
+                  voiceMuted
+                    ? 'border-[#E6D9EE] bg-white text-[#6B5B7B]'
+                    : 'border-[#F9A8D4] bg-[#FDF2F8] text-[#9D174D]'
+                }`}
+              >
+                {voiceMuted ? (
+                  <VolumeX className="w-4 h-4" />
+                ) : (
+                  <Volume2 className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMinimized(false)}
+              aria-label="Expand Glamour Galleria Companion"
+              title="Expand chat"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Glamour Galleria Companion"
+              title="Close"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -487,12 +778,14 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                   id="gg-ai-assistant-title"
                   className="text-sm sm:text-base font-bold text-[#1F122B] truncate"
                 >
-                  GG AI · Store Advisor
+                  Glamour Galleria
                 </h2>
                 <p className="text-[11px] text-[#6B5B7B] truncate">
                   {showLanguageSelector
                     ? 'भाषा चुनें · Select language'
-                    : activeLanguageOption.label}
+                    : continuousVoiceMode
+                    ? `Hands-Free Voice · ${activeLanguageOption.label}`
+                    : `Store Companion · ${activeLanguageOption.label}`}
                 </p>
               </div>
             </div>
@@ -502,7 +795,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                 <button
                   type="button"
                   onClick={handleToggleMute}
-                  aria-label={voiceMuted ? 'Unmute GG AI voice' : 'Mute GG AI voice'}
+                  aria-label={voiceMuted ? 'Unmute voice output' : 'Mute voice output'}
                   className={`inline-flex items-center gap-1 rounded-xl border px-2.5 min-h-[36px] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     voiceMuted
                       ? 'border-[#E6D9EE] bg-white text-[#6B5B7B]'
@@ -514,7 +807,9 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                   ) : (
                     <Volume2 className="w-3.5 h-3.5 shrink-0" />
                   )}
-                  <span>{voiceMuted ? 'Muted' : isSpeaking ? 'Speaking' : 'Voice On'}</span>
+                  <span className="hidden xs:inline sm:inline">
+                    {voiceMuted ? 'Muted' : isSpeaking ? 'Speaking' : 'Voice On'}
+                  </span>
                 </button>
               )}
               {!showLanguageSelector && (
@@ -530,8 +825,18 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
               )}
               <button
                 type="button"
+                onClick={() => setMinimized(true)}
+                aria-label="Minimize Glamour Galleria Companion"
+                title="Minimize"
+                className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#E6D9EE] bg-white px-2.5 h-9 text-xs font-semibold text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer whitespace-nowrap"
+              >
+                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Minimize</span>
+              </button>
+              <button
+                type="button"
                 onClick={onClose}
-                aria-label="Close GG AI Assistant"
+                aria-label="Close Glamour Galleria Companion"
                 className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-white text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -544,6 +849,11 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
             <div className="px-4 pb-2.5 flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-[#6B5B7B] truncate">
                 Active: <strong className="text-[#4A3B59]">{activeLanguageOption.label}</strong>
+                {screenContext?.viewingProduct?.name ? (
+                  <span className="ml-1.5 text-[#7E22CE]">
+                    · Viewing {screenContext.viewingProduct.name}
+                  </span>
+                ) : null}
               </span>
               <button
                 type="button"
@@ -561,7 +871,10 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
               </span>
               <button
                 type="button"
-                onClick={() => setShowLanguageSelector(false)}
+                onClick={() => {
+                  showLanguageSelectorRef.current = false;
+                  setShowLanguageSelector(false);
+                }}
                 className="inline-flex items-center gap-1 rounded-xl border border-[#E6D9EE] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>Back to Chat</span>
@@ -590,6 +903,7 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                     key={opt.code}
                     type="button"
                     dir="auto"
+                    aria-label={opt.englishName}
                     onClick={() => handleSelectLanguage(opt.code)}
                     className={`min-h-[46px] rounded-xl border px-3 py-2 text-left text-xs sm:text-[13px] font-semibold transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
                       isSelected
@@ -621,240 +935,251 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
                   );
                 }
 
-            const res = msg.result;
-            return (
-              <div key={msg.id} className="space-y-2.5">
-                <div className="flex justify-start">
-                  <div className="max-w-[92%] rounded-2xl rounded-bl-sm border border-[#EFE2F5] bg-white px-3.5 py-2.5 space-y-2 shadow-xs">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#7E22CE]">
-                      <span>GG AI</span>
-                      {ttsSupported && !voiceMuted && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            speakAssistantReply(res?.spokenReply || msg.text, msg.lang, {
-                              onStart: () => setIsSpeaking(true),
-                              onEnd: () => setIsSpeaking(false),
-                              onError: () => setIsSpeaking(false),
-                            })
-                          }
-                          className="inline-flex items-center gap-1 text-[#DB2777] hover:underline cursor-pointer"
+                const res = msg.result;
+                return (
+                  <div key={msg.id} className="space-y-2.5">
+                    <div className="flex justify-start">
+                      <div className="max-w-[92%] rounded-2xl rounded-bl-sm border border-[#EFE2F5] bg-white px-3.5 py-2.5 space-y-2 shadow-xs">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#7E22CE]">
+                          <span>Glamour Galleria</span>
+                          {ttsSupported && !voiceMuted && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                triggerSpeakReply(res?.spokenReply || msg.text, msg.lang)
+                              }
+                              className="inline-flex items-center gap-1 text-[#DB2777] hover:underline cursor-pointer"
+                            >
+                              <Volume2 className="w-3 h-3" />
+                              <span>Listen</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <p
+                          dir="auto"
+                          className="text-xs sm:text-sm text-[#1F122B] leading-relaxed"
                         >
-                          <Volume2 className="w-3 h-3" />
-                          <span>Listen</span>
-                        </button>
-                      )}
+                          {msg.text}
+                        </p>
+
+                        {res &&
+                          (res.action === 'search' ||
+                            res.action === 'alternatives' ||
+                            res.action === 'offers' ||
+                            res.action === 'reset' ||
+                            res.action === 'cart' ||
+                            res.action === 'orders') && (
+                            <div className="pt-0.5 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleApplyResultToStorefront(res)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#D8B4FE] px-3 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
+                              >
+                                <Search className="w-3 h-3" />
+                                <span>
+                                  {res.action === 'offers'
+                                    ? 'View Offers on Storefront'
+                                    : res.action === 'reset'
+                                    ? 'Show Full Store'
+                                    : res.action === 'cart'
+                                    ? 'Open Cart'
+                                    : res.action === 'orders'
+                                    ? 'Open My Orders'
+                                    : res.isAlternativeRecommendation && res.detectedCategory
+                                    ? `Browse ${res.detectedCategory}`
+                                    : `Show in Storefront (${res.totalMatchCount})`}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                      </div>
                     </div>
 
-                    <p
-                      dir="auto"
-                      className="text-xs sm:text-sm text-[#1F122B] leading-relaxed"
-                    >
-                      {msg.text}
-                    </p>
-
-                    {res &&
-                      (res.action === 'search' ||
-                        res.action === 'alternatives' ||
-                        res.action === 'offers' ||
-                        res.action === 'reset' ||
-                        res.action === 'cart' ||
-                        res.action === 'orders') && (
-                        <div className="pt-0.5 flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleApplyResultToStorefront(res)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#D8B4FE] px-3 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
-                          >
-                            <Search className="w-3 h-3" />
-                            <span>
-                              {res.action === 'offers'
-                                ? 'View Offers on Storefront'
-                                : res.action === 'reset'
-                                ? 'Show Full Store'
-                                : res.action === 'cart'
-                                ? 'Open Cart'
-                                : res.action === 'orders'
-                                ? 'Open My Orders'
-                                : res.isAlternativeRecommendation && res.detectedCategory
-                                ? `Browse ${res.detectedCategory}`
-                                : `Show in Storefront (${res.totalMatchCount})`}
-                            </span>
-                          </button>
+                    {res && res.matchedProducts.length > 0 && (
+                      <div className="space-y-1.5 pl-1">
+                        <div className="text-[11px] font-bold text-[#5B4B6B]">
+                          {res.isAlternativeRecommendation
+                            ? 'Closely Matched In-Stock Alternatives'
+                            : `In-Stock Matches (${res.totalMatchCount})`}
                         </div>
-                      )}
+                        <div className="grid grid-cols-2 gap-2">
+                          {res.matchedProducts.map((item) => {
+                            const imgUrl =
+                              item.imageDataUrls[0] || item.imageDataUrl || '';
+                            const reasonText =
+                              res.recommendedReasons[item.id] || item.category;
+                            return (
+                              <button
+                                key={`${msg.id}-${item.id}`}
+                                type="button"
+                                onClick={() => {
+                                  recordGgAiProductSelection(item.category);
+                                  setLearningTick((n) => n + 1);
+                                  cancelSpeechSynthesis();
+                                  isSpeakingRef.current = false;
+                                  setIsSpeaking(false);
+                                  onSelectProduct(item);
+                                  setMinimized(true);
+                                  scheduleContinuousMicRestart(350);
+                                }}
+                                className="rounded-xl border border-[#EFE2F5] bg-white hover:border-[#9333EA] overflow-hidden text-left transition-colors cursor-pointer flex flex-col justify-between"
+                              >
+                                <div>
+                                  <div className="aspect-square w-full bg-[#FDF9FC] border-b border-[#F4ECF8] flex items-center justify-center overflow-hidden">
+                                    {imgUrl ? (
+                                      <img
+                                        src={getOptimizedMediaUrl(imgUrl, 'image')}
+                                        alt={item.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <ShoppingBag className="w-6 h-6 text-[#C084FC]" />
+                                    )}
+                                  </div>
+                                  <div className="p-2 space-y-0.5">
+                                    <div className="text-[10px] font-medium text-[#7E22CE] truncate">
+                                      {item.category}
+                                    </div>
+                                    <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
+                                      {item.name}
+                                    </div>
+                                    <div className="text-[10px] text-[#6B5B7B] truncate">
+                                      {reasonText}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="px-2 pb-2 pt-0.5 flex items-center justify-between gap-1">
+                                  <span className="text-xs font-mono-num font-bold text-[#1F122B]">
+                                    {isBangladesh
+                                      ? formatBdt(convertInrToBdt(item.price, bdtRate))
+                                      : formatCurrency(item.price, currencySymbol)}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-[#DB2777]">
+                                    View &rarr;
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {interimTranscript && (
+                <div className="flex justify-end">
+                  <div className="max-w-[82%] rounded-2xl rounded-br-sm border border-[#FBCFE8] bg-[#FDF2F8] px-3.5 py-2 text-xs font-medium text-[#9D174D]">
+                    Listening: &ldquo;{interimTranscript}&rdquo;
                   </div>
                 </div>
-
-                {res && res.matchedProducts.length > 0 && (
-                  <div className="space-y-1.5 pl-1">
-                    <div className="text-[11px] font-bold text-[#5B4B6B]">
-                      {res.isAlternativeRecommendation
-                        ? 'Closely Matched In-Stock Alternatives'
-                        : `In-Stock Matches (${res.totalMatchCount})`}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {res.matchedProducts.map((item) => {
-                        const imgUrl =
-                          item.imageDataUrls[0] || item.imageDataUrl || '';
-                        const reasonText =
-                          res.recommendedReasons[item.id] || item.category;
-                        return (
-                          <button
-                            key={`${msg.id}-${item.id}`}
-                            type="button"
-                            onClick={() => {
-                              recordGgAiProductSelection(item.category);
-                              setLearningTick((n) => n + 1);
-                              cancelSpeechSynthesis();
-                              stopRecognition();
-                              onSelectProduct(item);
-                              onClose();
-                            }}
-                            className="rounded-xl border border-[#EFE2F5] bg-white hover:border-[#9333EA] overflow-hidden text-left transition-colors cursor-pointer flex flex-col justify-between"
-                          >
-                            <div>
-                              <div className="aspect-square w-full bg-[#FDF9FC] border-b border-[#F4ECF8] flex items-center justify-center overflow-hidden">
-                                {imgUrl ? (
-                                  <img
-                                    src={getOptimizedMediaUrl(imgUrl, 'image')}
-                                    alt={item.name}
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <ShoppingBag className="w-6 h-6 text-[#C084FC]" />
-                                )}
-                              </div>
-                              <div className="p-2 space-y-0.5">
-                                <div className="text-[10px] font-medium text-[#7E22CE] truncate">
-                                  {item.category}
-                                </div>
-                                <div className="text-xs font-bold text-[#1F122B] line-clamp-2 leading-snug">
-                                  {item.name}
-                                </div>
-                                <div className="text-[10px] text-[#6B5B7B] truncate">
-                                  {reasonText}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="px-2 pb-2 pt-0.5 flex items-center justify-between gap-1">
-                              <span className="text-xs font-mono-num font-bold text-[#1F122B]">
-                                {isBangladesh
-                                  ? formatBdt(convertInrToBdt(item.price, bdtRate))
-                                  : formatCurrency(item.price, currencySymbol)}
-                              </span>
-                              <span className="text-[10px] font-bold text-[#DB2777]">
-                                View &rarr;
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {interimTranscript && (
-            <div className="flex justify-end">
-              <div className="max-w-[82%] rounded-2xl rounded-br-sm border border-[#FBCFE8] bg-[#FDF2F8] px-3.5 py-2 text-xs font-medium text-[#9D174D]">
-                Listening: &ldquo;{interimTranscript}&rdquo;
-              </div>
-            </div>
-          )}
-
-          {isProcessing && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl rounded-bl-sm border border-[#EFE2F5] bg-white px-3.5 py-2 text-xs font-medium text-[#6B5B7B] shadow-xs">
-                GG AI is thinking...
-              </div>
-            </div>
-          )}
-
-          <div ref={threadEndRef} />
-        </div>
-
-        {/* Sticky Composer Footer: Quick Prompts + Mic + Text Input */}
-        <div className="p-3 sm:p-3.5 border-t border-[#EFE2F5] bg-white space-y-2.5 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          {/* Quick Sample Chips */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {quickPrompts.map((qp) => (
-              <button
-                key={qp.label}
-                type="button"
-                onClick={() => void runAssistantQuery(qp.query, language)}
-                className="rounded-lg border border-[#E6D9EE] bg-[#FAF5FF] px-2.5 py-1 text-[11px] font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {qp.label}
-              </button>
-            ))}
-          </div>
-
-          {micError && (
-            <p className="text-[11px] font-medium text-[#B45309] px-0.5">
-              {micError}
-            </p>
-          )}
-
-          <form onSubmit={handleTextSubmit} className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleStartListening}
-              aria-label={isListening ? 'Stop listening' : 'Tap to speak to GG AI'}
-              title={
-                speechSupported
-                  ? isListening
-                    ? 'Tap to stop listening'
-                    : 'Tap to speak'
-                  : 'Microphone unavailable in this browser'
-              }
-              className={`inline-flex items-center justify-center w-11 h-11 rounded-xl shrink-0 transition-transform cursor-pointer ${
-                isListening
-                  ? 'bg-[#DB2777] text-white scale-105 ring-2 ring-[#FBCFE8]'
-                  : speechSupported
-                  ? 'bg-gradient-to-br from-[#7E22CE] to-[#DB2777] text-white'
-                  : 'bg-[#F3E8FF] text-[#7E22CE]'
-              }`}
-            >
-              {isListening ? (
-                <MicOff className="w-5 h-5" />
-              ) : (
-                <Mic className="w-5 h-5" />
               )}
-            </button>
 
-            <input
-              ref={inputRef}
-              type="text"
-              dir="auto"
-              value={textInput}
-              onChange={(e) => setTextInput(e.target.value)}
-              placeholder={
-                isListening
-                  ? 'Listening...'
-                  : 'Ask your store advisor about sarees, sizes, budget, or orders...'
-              }
-              aria-label="Message GG AI"
-              className="flex-1 min-w-0 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
-            />
+              {isProcessing && (
+                <div className="flex justify-start">
+                  <div className="rounded-2xl rounded-bl-sm border border-[#EFE2F5] bg-white px-3.5 py-2 text-xs font-medium text-[#6B5B7B] shadow-xs">
+                    Glamour Galleria is thinking...
+                  </div>
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={!textInput.trim() || isProcessing}
-              aria-label="Send message to GG AI"
-              className="inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3.5 min-h-[44px] text-xs font-bold text-white disabled:opacity-45 cursor-pointer shrink-0"
-            >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">Send</span>
-            </button>
-          </form>
-        </div>
+              <div ref={threadEndRef} />
+            </div>
+
+            {/* Sticky Composer Footer: Quick Prompts + Hands-Free Mic + Text Input */}
+            <div className="p-3 sm:p-3.5 border-t border-[#EFE2F5] bg-white space-y-2.5 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              {/* Quick Sample Chips */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {quickPrompts.map((qp) => (
+                  <button
+                    key={qp.label}
+                    type="button"
+                    onClick={() => void runAssistantQuery(qp.query, language)}
+                    className="rounded-lg border border-[#E6D9EE] bg-[#FAF5FF] px-2.5 py-1 text-[11px] font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {qp.label}
+                  </button>
+                ))}
+              </div>
+
+              {micError ? (
+                <p className="text-[11px] font-medium text-[#B45309] px-0.5">
+                  {micError}
+                </p>
+              ) : continuousVoiceMode ? (
+                <p className="text-[11px] font-medium text-[#7E22CE] px-0.5">
+                  {isListening
+                    ? 'Hands-free mic live — speak anytime (tap Mic to pause).'
+                    : isSpeaking
+                    ? 'Hands-free active — mic will resume after speaking.'
+                    : 'Hands-free voice ready — tap Mic to pause.'}
+                </p>
+              ) : null}
+
+              <form onSubmit={handleTextSubmit} className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleToggleListening}
+                  aria-label={
+                    continuousVoiceMode || isListening
+                      ? 'Pause hands-free microphone'
+                      : 'Start hands-free voice chat'
+                  }
+                  title={
+                    speechSupported
+                      ? continuousVoiceMode || isListening
+                        ? 'Tap to pause hands-free voice'
+                        : 'Tap to start hands-free voice chat'
+                      : 'Microphone unavailable in this browser'
+                  }
+                  className={`inline-flex items-center justify-center w-11 h-11 rounded-xl shrink-0 transition-transform cursor-pointer ${
+                    isListening || continuousVoiceMode
+                      ? 'bg-[#DB2777] text-white scale-105 ring-2 ring-[#FBCFE8]'
+                      : speechSupported
+                      ? 'bg-gradient-to-br from-[#7E22CE] to-[#DB2777] text-white'
+                      : 'bg-[#F3E8FF] text-[#7E22CE]'
+                  }`}
+                >
+                  {isListening || continuousVoiceMode ? (
+                    <MicOff className="w-5 h-5" />
+                  ) : (
+                    <Mic className="w-5 h-5" />
+                  )}
+                </button>
+
+                <input
+                  ref={inputRef}
+                  type="text"
+                  dir="auto"
+                  value={textInput}
+                  onChange={(e) => setTextInput(e.target.value)}
+                  placeholder={
+                    isListening
+                      ? 'Listening hands-free...'
+                      : 'Ask Glamour Galleria about styles, prices, orders, or anything...'
+                  }
+                  aria-label="Message Glamour Galleria"
+                  className="flex-1 min-w-0 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3 py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none"
+                />
+
+                <button
+                  type="submit"
+                  disabled={!textInput.trim() || isProcessing}
+                  aria-label="Send message to Glamour Galleria"
+                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#7E22CE] to-[#DB2777] px-3.5 min-h-[44px] text-xs font-bold text-white disabled:opacity-45 cursor-pointer shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                  <span className="hidden sm:inline">Send</span>
+                </button>
+              </form>
+            </div>
           </>
         )}
       </div>
     </div>
   );
 }
+

@@ -159,6 +159,10 @@ import {
   CustomerDashboardTab,
   CustomerDashboardView,
 } from './CustomerDashboardView';
+import {
+  GgScreenContext,
+  GgScreenContextProduct,
+} from '../utils/ggVoiceAssistant';
 import { GgAiAssistantModal } from './GgAiAssistantModal';
 import { HelpCenterChatView } from './HelpCenterChatView';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
@@ -509,6 +513,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const [subscriptionModalOpen, setSubscriptionModalOpen] = useState(false);
   const [trackOrderOpen, setTrackOrderOpen] = useState(false);
   const [ggAiModalOpen, setGgAiModalOpen] = useState(false);
+  const [ggAiMinimized, setGgAiMinimized] = useState(false);
+  const ggAiMinimizedRef = useRef(ggAiMinimized);
+  ggAiMinimizedRef.current = ggAiMinimized;
   const [autoCycleShowSubscription, setAutoCycleShowSubscription] =
     useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -536,7 +543,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         setFiltersSheetOpen(false);
         setSubCategoryMenuOpen(false);
         setTrackOrderOpen(false);
-        setGgAiModalOpen(false);
+        if (!ggAiMinimizedRef.current) {
+          setGgAiModalOpen(false);
+        }
         setShareImagesModal(null);
       }
     };
@@ -1445,6 +1454,108 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     }
     return out;
   }, [filteredShoppingItems, feedLoopCycles]);
+
+  const [visibleProductIds, setVisibleProductIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!ggAiModalOpen || portalView !== 'shop' || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const cards = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-gg-product-id]')
+    );
+    if (cards.length === 0) {
+      setVisibleProductIds([]);
+      return;
+    }
+    const visibleSet = new Set<string>();
+    const syncOrdered = () => {
+      const ordered: string[] = [];
+      for (const el of cards) {
+        const pid = el.getAttribute('data-gg-product-id') || '';
+        if (pid && visibleSet.has(pid) && !ordered.includes(pid)) {
+          ordered.push(pid);
+          if (ordered.length >= 8) break;
+        }
+      }
+      setVisibleProductIds(ordered);
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const pid = entry.target.getAttribute('data-gg-product-id') || '';
+          if (!pid) continue;
+          if (entry.isIntersecting) {
+            visibleSet.add(pid);
+          } else {
+            visibleSet.delete(pid);
+          }
+        }
+        syncOrdered();
+      },
+      { threshold: 0.15 }
+    );
+
+    cards.forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [ggAiModalOpen, portalView, sectionTab, loopedShoppingItems.length]);
+
+  const ggScreenContext = useMemo<GgScreenContext>(() => {
+    const mapProduct = (p: PublicShopProduct): GgScreenContextProduct => ({
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      subCategory: p.subCategory,
+      price: p.price,
+      originalPrice: p.originalPrice,
+      color: p.color,
+      size: p.size,
+      stockQty: p.stockQty,
+      snippet: p.description ? p.description.slice(0, 120) : undefined,
+    });
+
+    const itemById = new Map<string, PublicShopProduct>();
+    for (const item of shoppingItems) {
+      itemById.set(item.id, item);
+    }
+
+    const visibleProducts = (
+      visibleProductIds.length > 0
+        ? visibleProductIds
+            .map((id) => itemById.get(id))
+            .filter((it): it is PublicShopProduct => Boolean(it))
+        : filteredShoppingItems.slice(0, 8)
+    )
+      .slice(0, 8)
+      .map(mapProduct);
+
+    return {
+      portalView,
+      sectionTab,
+      accountTab: portalView === 'account' ? accountTab : undefined,
+      activeCategory: shoppingCategory,
+      activeSubCategory: shoppingSubCategory,
+      activeGender: genderFilter,
+      activePriceRange: priceRangeFilter,
+      searchQuery: searchQuery.trim() || undefined,
+      viewingProduct: selectedProduct ? mapProduct(selectedProduct) : null,
+      visibleProducts,
+    };
+  }, [
+    portalView,
+    sectionTab,
+    accountTab,
+    shoppingCategory,
+    shoppingSubCategory,
+    genderFilter,
+    priceRangeFilter,
+    searchQuery,
+    selectedProduct,
+    visibleProductIds,
+    shoppingItems,
+    filteredShoppingItems,
+  ]);
 
   const recentlyViewedItems = useMemo(() => {
     if (recentlyViewedIds.length === 0 || shoppingItems.length === 0) return [];
@@ -5179,6 +5290,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             type="button"
                             onClick={() => {
                               dismissSearchKeyboard();
+                              setGgAiMinimized(false);
                               setGgAiModalOpen(true);
                             }}
                             aria-label="Open GG AI Voice Assistant"
@@ -6036,6 +6148,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                             return (
                               <div
                                 key={renderKey}
+                                data-gg-product-id={item.id}
                                 className={`group min-w-0 w-full max-w-full rounded-xl sm:rounded-2xl border overflow-hidden flex flex-col justify-between transition-all text-left ${
                                   item.isGold
                                     ? 'border-[#D4AF37] bg-gradient-to-b from-[#FFFDF7] via-[#FFF9EB] to-[#FEF3C7]/45 ring-1 ring-[#F59E0B]/45 shadow-[0_6px_18px_-6px_rgba(180,83,9,0.28)] hover:border-[#B45309] hover:shadow-[0_10px_22px_-6px_rgba(180,83,9,0.4)]'
@@ -9158,7 +9271,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       {/* GG AI Voice Shopping Assistant Modal */}
       <GgAiAssistantModal
         open={ggAiModalOpen}
-        onClose={() => setGgAiModalOpen(false)}
+        onClose={() => {
+          setGgAiModalOpen(false);
+          setGgAiMinimized(false);
+        }}
+        minimized={ggAiMinimized}
+        onMinimizedChange={setGgAiMinimized}
+        screenContext={ggScreenContext}
         catalogItems={shoppingItems}
         currencySymbol={sym}
         isBangladesh={isBangladesh}
