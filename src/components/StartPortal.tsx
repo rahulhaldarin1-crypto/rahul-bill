@@ -515,12 +515,48 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const [ggAiMinimized, setGgAiMinimized] = useState(false);
   const ggAiMinimizedRef = useRef(ggAiMinimized);
   ggAiMinimizedRef.current = ggAiMinimized;
+  const [ggMessageSplashOpen, setGgMessageSplashOpen] = useState(false);
+  const ggMessageTimerRef = useRef<number | null>(null);
   const [autoCycleShowSubscription, setAutoCycleShowSubscription] =
     useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Store Toast
   const [storeNotice, setStoreNotice] = useState('');
+
+  useEffect(() => {
+    const preloadLogo = new window.Image();
+    preloadLogo.src = '/gg-message-logo.png';
+
+    const resetGgMessageSplash = () => {
+      if (ggMessageTimerRef.current !== null) {
+        window.clearTimeout(ggMessageTimerRef.current);
+        ggMessageTimerRef.current = null;
+      }
+      setGgMessageSplashOpen(false);
+    };
+
+    window.addEventListener('pageshow', resetGgMessageSplash);
+    window.addEventListener('popstate', resetGgMessageSplash);
+    return () => {
+      window.removeEventListener('pageshow', resetGgMessageSplash);
+      window.removeEventListener('popstate', resetGgMessageSplash);
+      if (ggMessageTimerRef.current !== null) {
+        window.clearTimeout(ggMessageTimerRef.current);
+        ggMessageTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleLaunchGgMessage = () => {
+    dismissSearchKeyboard();
+    if (ggMessageTimerRef.current !== null) return;
+    setGgMessageSplashOpen(true);
+    ggMessageTimerRef.current = window.setTimeout(() => {
+      ggMessageTimerRef.current = null;
+      window.location.href = 'https://message2-three.vercel.app';
+    }, 450);
+  };
 
   useEffect(() => {
     const refresh = () => setNowMs(Date.now());
@@ -5285,18 +5321,23 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               <Camera className="w-4 h-4" />
                             )}
                           </button>
-                          <a
-                            href="https://message2-three.vercel.app"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={() => dismissSearchKeyboard()}
+                          <button
+                            type="button"
+                            onClick={handleLaunchGgMessage}
                             aria-label="Open GG MESSAGE"
                             title="GG MESSAGE"
-                            className="inline-flex items-center justify-center gap-1 h-8 px-2 sm:px-2.5 rounded-full text-[10.5px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 border border-[#E9D5FF] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[#7E22CE] hover:border-[#DB2777] hover:text-[#DB2777]"
+                            className="inline-flex items-center justify-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-full text-[10.5px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 border border-[#E9D5FF] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[#7E22CE] hover:border-[#DB2777] hover:text-[#DB2777]"
                           >
-                            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                            <img
+                              src="/gg-message-logo.png"
+                              alt=""
+                              aria-hidden="true"
+                              loading="eager"
+                              decoding="sync"
+                              className="w-4 h-4 rounded-full object-cover shrink-0"
+                            />
                             <span>GG MESSAGE</span>
-                          </a>
+                          </button>
                         </div>
                         <input
                           ref={visualSearchInputRef}
@@ -9433,6 +9474,27 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               <Copy className="w-3.5 h-3.5" />
               Copy Link & All {shareImagesModal.imageUrls.length} Image URLs
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* GG MESSAGE Launch Splash Overlay */}
+      {ggMessageSplashOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Opening GG MESSAGE"
+          className="no-print fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-white/95 backdrop-blur-md animate-gg-message-backdrop"
+        >
+          <div className="relative flex flex-col items-center justify-center animate-gg-message-logo">
+            <div className="absolute -inset-6 rounded-full bg-gradient-to-tr from-[#0F4C5C]/15 via-[#14B8A6]/15 to-[#7E22CE]/15 blur-2xl pointer-events-none" />
+            <img
+              src="/gg-message-logo.png"
+              alt="GG MESSAGE"
+              loading="eager"
+              decoding="sync"
+              className="relative w-36 h-36 sm:w-44 sm:h-44 rounded-full object-cover shadow-2xl ring-2 ring-[#0F4C5C]/15 bg-white"
+            />
           </div>
         </div>
       )}
