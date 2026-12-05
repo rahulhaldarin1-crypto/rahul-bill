@@ -441,6 +441,88 @@
         "updatedAt": { "type": "string", "maxLength": 60 }
       },
       "required": ["id", "type", "orderId", "orderNumber", "clientId", "customerName", "customerWhatsapp", "productName", "routeTarget", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "GgChatThread": {
+      "title": "GgChatThread",
+      "description": "Customer-to-customer 1:1 messaging thread inside GG MESSAGE.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "participantIds": { "type": "array" },
+        "participantAId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "participantAName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "participantAAvatar": { "type": "string", "maxLength": 1000 },
+        "participantBId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "participantBName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "participantBAvatar": { "type": "string", "maxLength": 1000 },
+        "lastMessageText": { "type": "string", "maxLength": 1000 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "call"] },
+        "lastSenderId": { "type": "string", "maxLength": 128 },
+        "unreadCountByUser": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "participantIds", "participantAId", "participantAName", "participantBId", "participantBName", "lastMessageText", "lastMessageType", "lastSenderId", "createdAt", "updatedAt"]
+    },
+    "GgChatMessage": {
+      "title": "GgChatMessage",
+      "description": "Individual message in GG MESSAGE storing text, call logs, or Cloudinary media URLs (no base64).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "threadId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "senderId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "receiverId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "type": { "type": "string", "enum": ["text", "image", "video", "call"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "pattern": "^https://", "maxLength": 1000 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "cloudinaryPublicId": { "type": "string", "maxLength": 300 },
+        "callMode": { "type": "string", "enum": ["audio", "video"] },
+        "callStatus": { "type": "string", "enum": ["missed", "ended", "declined"] },
+        "callDurationSec": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "threadId", "senderId", "receiverId", "senderName", "type", "text", "createdAt"]
+    },
+    "GgCallSession": {
+      "title": "GgCallSession",
+      "description": "WebRTC audio/video call signaling state between two registered customers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "threadId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "callerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "callerName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "callerAvatar": { "type": "string", "maxLength": 1000 },
+        "calleeId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "calleeName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "calleeAvatar": { "type": "string", "maxLength": 1000 },
+        "mode": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "ended", "missed", "busy"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "answeredAt": { "type": "string", "maxLength": 60 },
+        "endedAt": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "threadId", "callerId", "callerName", "calleeId", "calleeName", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "GgCallIceCandidate": {
+      "title": "GgCallIceCandidate",
+      "description": "WebRTC ICE candidate exchanged via Firestore subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "candidate": { "type": "string", "maxLength": 2000 },
+        "sdpMid": { "type": "string", "maxLength": 100 },
+        "sdpMLineIndex": { "type": "number" },
+        "senderId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "candidate", "senderId", "createdAt"]
     }
   },
   "firestore": {
@@ -511,6 +593,26 @@
     "/order_exchanges/{requestId}": {
       "schema": { "$ref": "#/entities/OrderExchangeRequest" },
       "description": "Customer 8-day exchange requests (up to 5 Cloudinary images) and WhatsApp help requests routed to seller or admin."
+    },
+    "/gg_chat_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/GgChatThread" },
+      "description": "GG MESSAGE customer-to-customer conversation metadata threads."
+    },
+    "/gg_chat_threads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GgChatMessage" },
+      "description": "GG MESSAGE chat messages (text, call records, and Cloudinary image/video URLs)."
+    },
+    "/gg_calls/{callId}": {
+      "schema": { "$ref": "#/entities/GgCallSession" },
+      "description": "GG MESSAGE WebRTC audio/video call signaling sessions."
+    },
+    "/gg_calls/{callId}/callerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/GgCallIceCandidate" },
+      "description": "Caller WebRTC ICE candidates."
+    },
+    "/gg_calls/{callId}/calleeCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/GgCallIceCandidate" },
+      "description": "Callee WebRTC ICE candidates."
     }
   }
 }

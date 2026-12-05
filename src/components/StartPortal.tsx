@@ -27,6 +27,8 @@ import {
   Minus,
   Package,
   PackageSearch,
+  Phone,
+  PhoneOff,
   Plus,
   QrCode,
   Search,
@@ -56,6 +58,7 @@ import {
   CustomerOrder,
   CustomerOrderPaymentMethod,
   DeliverySubscription,
+  GgCallSession,
   Invoice,
   MediaResourceType,
   Product,
@@ -163,6 +166,7 @@ import {
   GgScreenContextProduct,
 } from '../utils/ggVoiceAssistant';
 import { GgAiAssistantModal } from './GgAiAssistantModal';
+import { GgMessageView } from './GgMessageView';
 import { HelpCenterChatView } from './HelpCenterChatView';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 import { ReferEarnView } from './ReferEarnView';
@@ -271,7 +275,7 @@ type PendingAuthAction =
       selectedImageUrl?: string;
     }
   | { type: 'account'; tab: CustomerDashboardTab }
-  | { type: 'portal'; view: 'seller-hub' | 'help-center' | 'refer-earn' }
+  | { type: 'portal'; view: 'seller-hub' | 'help-center' | 'refer-earn' | 'gg-message' }
   | { type: 'subscription' }
   | { type: 'follow'; sellerId: string }
   | {
@@ -449,13 +453,14 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   onToggleFollowSeller,
   onSubmitProductReview,
 }) => {
-  // Active View inside Storefront ('shop' | 'account' | 'seller-hub' | 'help-center' | 'refer-earn' | 'seller-profile' | 'favorites')
+  // Active View inside Storefront ('shop' | 'account' | 'seller-hub' | 'help-center' | 'refer-earn' | 'gg-message' | 'seller-profile' | 'favorites')
   const [portalView, setPortalView] = useState<
     | 'shop'
     | 'account'
     | 'seller-hub'
     | 'help-center'
     | 'refer-earn'
+    | 'gg-message'
     | 'seller-profile'
     | 'favorites'
   >('shop');
@@ -515,8 +520,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const [ggAiMinimized, setGgAiMinimized] = useState(false);
   const ggAiMinimizedRef = useRef(ggAiMinimized);
   ggAiMinimizedRef.current = ggAiMinimized;
-  const [ggMessageSplashOpen, setGgMessageSplashOpen] = useState(false);
-  const ggMessageTimerRef = useRef<number | null>(null);
+  const [incomingGgCalls, setIncomingGgCalls] = useState<GgCallSession[]>([]);
+  const [pendingAcceptCallId, setPendingAcceptCallId] = useState<string | null>(null);
   const [autoCycleShowSubscription, setAutoCycleShowSubscription] =
     useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -527,35 +532,41 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   useEffect(() => {
     const preloadLogo = new window.Image();
     preloadLogo.src = '/gg-message-logo.png';
-
-    const resetGgMessageSplash = () => {
-      if (ggMessageTimerRef.current !== null) {
-        window.clearTimeout(ggMessageTimerRef.current);
-        ggMessageTimerRef.current = null;
-      }
-      setGgMessageSplashOpen(false);
-    };
-
-    window.addEventListener('pageshow', resetGgMessageSplash);
-    window.addEventListener('popstate', resetGgMessageSplash);
-    return () => {
-      window.removeEventListener('pageshow', resetGgMessageSplash);
-      window.removeEventListener('popstate', resetGgMessageSplash);
-      if (ggMessageTimerRef.current !== null) {
-        window.clearTimeout(ggMessageTimerRef.current);
-        ggMessageTimerRef.current = null;
-      }
-    };
   }, []);
+
+  useEffect(() => {
+    if (!loggedInCustomer?.id) {
+      setIncomingGgCalls([]);
+      setPendingAcceptCallId(null);
+      return;
+    }
+    const unsubscribe = api.subscribeIncomingGgCalls(
+      loggedInCustomer.id,
+      (calls) => {
+        const now = Date.now();
+        const fresh = calls.filter((call) => {
+          const ts = new Date(call.createdAt).getTime();
+          return !Number.isNaN(ts) && now - ts < 90_000;
+        });
+        setIncomingGgCalls(fresh);
+      },
+      () => {
+        setIncomingGgCalls([]);
+      }
+    );
+    return () => unsubscribe();
+  }, [loggedInCustomer?.id]);
 
   const handleLaunchGgMessage = () => {
     dismissSearchKeyboard();
-    if (ggMessageTimerRef.current !== null) return;
-    setGgMessageSplashOpen(true);
-    ggMessageTimerRef.current = window.setTimeout(() => {
-      ggMessageTimerRef.current = null;
-      window.location.href = 'https://message2-three.vercel.app';
-    }, 450);
+    setMenuSheetOpen(false);
+    setCategoriesSheetOpen(false);
+    setSortSheetOpen(false);
+    setGenderSheetOpen(false);
+    setFiltersSheetOpen(false);
+    setSelectedProduct(null);
+    setPortalView('gg-message');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   useEffect(() => {
@@ -1766,6 +1777,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     | 'seller-hub'
     | 'help-center'
     | 'refer-earn'
+    | 'gg-message'
     | 'seller-profile'
     | 'favorites';
   type CustomerSheetType = 'menu' | 'categories' | 'sort' | 'gender' | 'filters' | null;
@@ -3688,14 +3700,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                   ? 'Help Center | Glamour Galleria'
                   : portalView === 'refer-earn'
                     ? 'Refer & Earn | Glamour Galleria'
-                    : homeSeo.title;
+                    : portalView === 'gg-message'
+                      ? 'GG MESSAGE | Glamour Galleria'
+                      : homeSeo.title;
 
       document.title = subTitle;
       upsertCanonical(homeSeo.canonicalUrl);
       upsertMeta(
         'name',
         'robots',
-        portalView === 'account' || portalView === 'favorites'
+        portalView === 'account' ||
+          portalView === 'favorites' ||
+          portalView === 'gg-message'
           ? 'noindex, nofollow'
           : 'index, follow'
       );
@@ -5241,6 +5257,21 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               openAuthForAction(
                 { type: 'portal', view: 'refer-earn' },
                 'Sign in or create an account to generate your personal referral link.',
+                'login'
+              )
+            }
+          />
+        ) : portalView === 'gg-message' ? (
+          <GgMessageView
+            loggedInCustomer={loggedInCustomer}
+            incomingCalls={incomingGgCalls}
+            autoAcceptCallId={pendingAcceptCallId}
+            onConsumeAutoAcceptCall={() => setPendingAcceptCallId(null)}
+            onBackToShop={() => setPortalView('shop')}
+            onRequestSignIn={() =>
+              openAuthForAction(
+                { type: 'portal', view: 'gg-message' },
+                'Sign in or create an account to chat and call other Glamour Galleria customers.',
                 'login'
               )
             }
@@ -8688,6 +8719,31 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
             <button
               type="button"
+              onClick={handleLaunchGgMessage}
+              className={`w-full min-h-[52px] flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left transition-colors cursor-pointer ${
+                portalView === 'gg-message'
+                  ? 'bg-[#FAF5FF] text-[#6D28D9]'
+                  : 'hover:bg-[#FDF8FC] text-[#1F122B]'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <img
+                  src="/gg-message-logo.png"
+                  alt="GG MESSAGE"
+                  className="w-10 h-10 rounded-xl object-cover border border-[#E9D5FF] bg-white shrink-0"
+                />
+                <div>
+                  <div className="text-sm font-bold">GG MESSAGE</div>
+                  <div className="text-[11px] text-[#6B5B7B]">
+                    Customer chat, photo/video sharing & voice/video calls
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#8E7C9E]" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setMenuSheetOpen(false);
                 setPortalView('help-center');
@@ -9165,7 +9221,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               menuSheetOpen ||
               portalView === 'seller-hub' ||
               portalView === 'help-center' ||
-              portalView === 'refer-earn'
+              portalView === 'refer-earn' ||
+              portalView === 'gg-message'
                 ? 'text-[#7E22CE]'
                 : 'text-[#5B4B6B] hover:text-[#1F122B]'
             }`}
@@ -9478,23 +9535,61 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       )}
 
-      {/* GG MESSAGE Launch Splash Overlay */}
-      {ggMessageSplashOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Opening GG MESSAGE"
-          className="no-print fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-white/95 backdrop-blur-md animate-gg-message-backdrop"
-        >
-          <div className="relative flex flex-col items-center justify-center animate-gg-message-logo">
-            <div className="absolute -inset-6 rounded-full bg-gradient-to-tr from-[#0F4C5C]/15 via-[#14B8A6]/15 to-[#7E22CE]/15 blur-2xl pointer-events-none" />
+      {/* Floating Incoming Call Notification while browsing Storefront */}
+      {portalView !== 'gg-message' && incomingGgCalls.length > 0 && (
+        <div className="no-print fixed top-20 right-4 z-[75] w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-[#E9D5FF] bg-[#1F122B] text-white p-3.5 shadow-2xl">
+          <div className="flex items-center gap-3">
             <img
-              src="/gg-message-logo.png"
-              alt="GG MESSAGE"
-              loading="eager"
-              decoding="sync"
-              className="relative w-36 h-36 sm:w-44 sm:h-44 rounded-full object-cover shadow-2xl ring-2 ring-[#0F4C5C]/15 bg-white"
+              src={incomingGgCalls[0].callerAvatar || '/gg-message-logo.png'}
+              alt={incomingGgCalls[0].callerName}
+              className="w-11 h-11 rounded-full object-cover border border-white/20 bg-white shrink-0"
             />
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                {incomingGgCalls[0].mode === 'video' ? (
+                  <Video className="w-3.5 h-3.5" />
+                ) : (
+                  <Phone className="w-3.5 h-3.5" />
+                )}
+                Incoming GG MESSAGE {incomingGgCalls[0].mode === 'video' ? 'Video' : 'Audio'} Call
+              </div>
+              <div className="text-sm font-bold truncate">
+                {incomingGgCalls[0].callerName}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const activeIncoming = incomingGgCalls[0];
+                  void api.updateGgCallSession(activeIncoming.id, {
+                    status: 'rejected',
+                    endedAt: new Date().toISOString(),
+                  });
+                }}
+                aria-label="Decline call"
+                className="w-9 h-9 rounded-full bg-rose-600 text-white hover:bg-rose-700 flex items-center justify-center cursor-pointer"
+              >
+                <PhoneOff className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const activeIncoming = incomingGgCalls[0];
+                  setPendingAcceptCallId(activeIncoming.id);
+                  setPortalView('gg-message');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-label="Answer call"
+                className="w-9 h-9 rounded-full bg-emerald-500 text-white hover:bg-emerald-600 flex items-center justify-center cursor-pointer"
+              >
+                {incomingGgCalls[0].mode === 'video' ? (
+                  <Video className="w-4 h-4" />
+                ) : (
+                  <Phone className="w-4 h-4" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

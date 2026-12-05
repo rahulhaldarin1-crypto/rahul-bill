@@ -15,6 +15,14 @@ import {
   DeliverySubscription,
   EmailOtpPurpose,
   ExpenseRecord,
+  GgCallIceCandidate,
+  GgCallMode,
+  GgCallSdpPayload,
+  GgCallSession,
+  GgCallStatus,
+  GgChatMessage,
+  GgChatMessageType,
+  GgChatThread,
   HighlightRequest,
   HighlightRequestStatus,
   Invoice,
@@ -1060,5 +1068,117 @@ export const api = {
     onError: (err: Error) => void
   ) {
     return firestoreService.subscribeSellerOrders(sellerId, onList, onError);
+  },
+
+  searchGgMessagePeers(excludeClientId: string, searchQuery = '') {
+    return firestoreService.searchGgMessagePeers(excludeClientId, searchQuery);
+  },
+
+  getOrCreateGgChatThread(
+    currentCustomer: { id: string; name: string; profilePhotoDataUrl?: string },
+    peer: { id: string; name: string; profilePhotoDataUrl?: string }
+  ) {
+    return firestoreService.getOrCreateGgChatThread(currentCustomer, peer);
+  },
+
+  subscribeGgChatThreads(
+    clientId: string,
+    onThreads: (threads: GgChatThread[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgChatThreads(clientId, onThreads, onError);
+  },
+
+  subscribeGgChatMessages(
+    threadId: string,
+    onMessages: (messages: GgChatMessage[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgChatMessages(threadId, onMessages, onError);
+  },
+
+  sendGgChatMessage(payload: {
+    threadId?: string;
+    sender: { id: string; name: string; profilePhotoDataUrl?: string };
+    receiver: { id: string; name: string; profilePhotoDataUrl?: string };
+    type: GgChatMessageType;
+    text?: string;
+    mediaUrl?: string;
+    mediaType?: MediaResourceType;
+    cloudinaryPublicId?: string;
+    callMode?: GgCallMode;
+    callStatus?: 'missed' | 'ended' | 'declined';
+    callDurationSec?: number;
+  }) {
+    return firestoreService.sendGgChatMessage(payload);
+  },
+
+  markGgChatThreadRead(threadId: string, clientId: string) {
+    return firestoreService.markGgChatThreadRead(threadId, clientId);
+  },
+
+  createGgCallSession(payload: {
+    threadId: string;
+    caller: { id: string; name: string; profilePhotoDataUrl?: string };
+    callee: { id: string; name: string; profilePhotoDataUrl?: string };
+    mode: GgCallMode;
+    offer: GgCallSdpPayload;
+  }) {
+    return firestoreService.createGgCallSession(payload);
+  },
+
+  updateGgCallSession(
+    callId: string,
+    patch: {
+      status?: GgCallStatus;
+      answer?: GgCallSdpPayload;
+      answeredAt?: string;
+      endedAt?: string;
+    }
+  ) {
+    return firestoreService.updateGgCallSession(callId, patch);
+  },
+
+  addGgCallIceCandidate(
+    callId: string,
+    role: 'caller' | 'callee',
+    candidate: {
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+      senderId: string;
+    }
+  ) {
+    return firestoreService.addGgCallIceCandidate(callId, role, candidate);
+  },
+
+  subscribeGgCallSession(
+    callId: string,
+    onSession: (session: GgCallSession | null) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgCallSession(callId, onSession, onError);
+  },
+
+  subscribeGgCallIceCandidates(
+    callId: string,
+    remoteRole: 'caller' | 'callee',
+    onCandidate: (cand: GgCallIceCandidate) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgCallIceCandidates(
+      callId,
+      remoteRole,
+      onCandidate,
+      onError
+    );
+  },
+
+  subscribeIncomingGgCalls(
+    calleeId: string,
+    onCalls: (calls: GgCallSession[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeIncomingGgCalls(calleeId, onCalls, onError);
   },
 };

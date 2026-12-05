@@ -54,6 +54,7 @@ export type MediaEntityType =
   | 'seller_kyc'
   | 'seller_profile'
   | 'customer_avatar'
+  | 'gg_chat'
   | 'branding';
 
 export interface CloudinaryMediaRecord {
@@ -942,3 +943,92 @@ export interface SentMailRecord {
   error?: string;
   sentAt: string;
 }
+
+export interface CustomerChatPeer {
+  id: string;
+  name: string;
+  profilePhotoDataUrl?: string;
+  city?: string;
+  state?: string;
+  phoneTail?: string;
+}
+
+export type GgChatMessageType = 'text' | 'image' | 'video' | 'call';
+
+export interface GgChatThread {
+  id: string;
+  participantIds: string[];
+  participantAId: string;
+  participantAName: string;
+  participantAAvatar?: string;
+  participantBId: string;
+  participantBName: string;
+  participantBAvatar?: string;
+  lastMessageText: string;
+  lastMessageType: GgChatMessageType;
+  lastSenderId: string;
+  unreadCountByUser?: Record<string, number>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GgChatMessage {
+  id: string;
+  threadId: string;
+  senderId: string;
+  receiverId: string;
+  senderName: string;
+  type: GgChatMessageType;
+  text: string;
+  mediaUrl?: string;
+  mediaType?: MediaResourceType;
+  cloudinaryPublicId?: string;
+  callMode?: GgCallMode;
+  callStatus?: 'missed' | 'ended' | 'declined';
+  callDurationSec?: number;
+  createdAt: string;
+}
+
+export type GgCallMode = 'audio' | 'video';
+
+export type GgCallStatus =
+  | 'ringing'
+  | 'accepted'
+  | 'rejected'
+  | 'ended'
+  | 'missed'
+  | 'busy';
+
+export interface GgCallSdpPayload {
+  type: string;
+  sdp: string;
+}
+
+export interface GgCallIceCandidate {
+  id: string;
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  senderId: string;
+  createdAt: string;
+}
+
+export interface GgCallSession {
+  id: string;
+  threadId: string;
+  callerId: string;
+  callerName: string;
+  callerAvatar?: string;
+  calleeId: string;
+  calleeName: string;
+  calleeAvatar?: string;
+  mode: GgCallMode;
+  status: GgCallStatus;
+  offer?: GgCallSdpPayload;
+  answer?: GgCallSdpPayload;
+  answeredAt?: string;
+  endedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+

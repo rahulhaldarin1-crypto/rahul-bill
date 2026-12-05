@@ -1,0 +1,2034 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  Copy,
+  Image as ImageIcon,
+  Loader2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneCall,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOff,
+  RefreshCw,
+  Search,
+  Send,
+  SwitchCamera,
+  UserCheck,
+  Users,
+  Video,
+  VideoOff,
+  X,
+} from 'lucide-react';
+import {
+  Client,
+  CustomerChatPeer,
+  GgCallMode,
+  GgCallSession,
+  GgChatMessage,
+  GgChatThread,
+  MediaResourceType,
+} from '../types/business';
+import { api, formatApiError } from '../utils/api';
+import {
+  formatDateDDMMYYYY,
+  resizeImageFileToDataUrl,
+} from '../utils/calculations';
+import {
+  getOptimizedMediaUrl,
+  isVideoUrl,
+  uploadMediaToCloudinary,
+} from '../utils/cloudinary';
+import { CustomerAvatar } from './CustomerAvatar';
+
+const RTC_ICE_CONFIG: RTCConfiguration = {
+  iceServers: [
+    {
+      urls: [
+        'stun:stun.l.google.com:19302',
+        'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
+      ],
+    },
+  ],
+  iceCandidatePoolSize: 4,
+};
+
+interface GgMessageViewProps {
+  loggedInCustomer: Client | null;
+  incomingCalls?: GgCallSession[];
+  autoAcceptCallId?: string | null;
+  onConsumeAutoAcceptCall?: () => void;
+  onBackToShop: () => void;
+  onRequestSignIn: () => void;
+}
+
+function dataUrlToFile(dataUrl: string, fileName: string): File {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0]?.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(parts[1] || '');
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new File([bytes], fileName, { type: mime });
+}
+
+function formatChatTimestamp(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const datePart = formatDateDDMMYYYY(dt);
+  const timePart = dt.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `${datePart} · ${timePart}`;
+}
+
+function formatDurationClock(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function mapMediaPermissionError(err: unknown, mode: GgCallMode): string {
+  const name =
+    err && typeof err === 'object' && 'name' in err
+      ? String((err as { name?: unknown }).name || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (
+    name === 'NotAllowedError' ||
+    name === 'PermissionDeniedError' ||
+    msg.toLowerCase().includes('permission')
+  ) {
+    return mode === 'video'
+      ? 'Camera & microphone permission was denied. Please allow camera and microphone access in your browser settings and try again.'
+      : 'Microphone permission was denied. Please allow microphone access in your browser settings and try again.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return mode === 'video'
+      ? 'No camera or microphone was detected on this device.'
+      : 'No microphone was detected on this device.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Your camera or microphone is currently being used by another app or tab.';
+  }
+  if (name === 'OverconstrainedError') {
+    return 'Requested camera resolution is not supported on this device.';
+  }
+  return msg || 'Could not access microphone or camera for calling.';
+}
+
+function getPeerFromThread(
+  thread: GgChatThread,
+  myId: string,
+  directoryById: Map<string, CustomerChatPeer>
+): CustomerChatPeer {
+  const isParticipantA = thread.participantAId === myId;
+  const peerId = isParticipantA ? thread.participantBId : thread.participantAId;
+  const fromDir = directoryById.get(peerId);
+  return {
+    id: peerId,
+    name:
+      fromDir?.name ||
+      (isParticipantA ? thread.participantBName : thread.participantAName) ||
+      'Customer',
+    profilePhotoDataUrl:
+      fromDir?.profilePhotoDataUrl ||
+      (isParticipantA ? thread.participantBAvatar : thread.participantAAvatar),
+    city: fromDir?.city,
+    state: fromDir?.state,
+    phoneTail: fromDir?.phoneTail,
+  };
+}
+
+export const GgMessageView: React.FC<GgMessageViewProps> = ({
+  loggedInCustomer,
+  incomingCalls = [],
+  autoAcceptCallId = null,
+  onConsumeAutoAcceptCall,
+  onBackToShop,
+  onRequestSignIn,
+}) => {
+  const [sidebarTab, setSidebarTab] = useState<'chats' | 'directory'>('chats');
+  const [threads, setThreads] = useState<GgChatThread[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [directoryPeers, setDirectoryPeers] = useState<CustomerChatPeer[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [searchText, setSearchText] = useState('');
+  const [copiedOwnId, setCopiedOwnId] = useState(false);
+
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activePeerOverride, setActivePeerOverride] =
+    useState<CustomerChatPeer | null>(null);
+  const [messages, setMessages] = useState<GgChatMessage[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messageInput, setMessageInput] = useState('');
+  const [sendingMessage, setSendingMessage] = useState(false);
+
+  // Media upload state (Cloudinary only)
+  const [uploadingMediaType, setUploadingMediaType] =
+    useState<MediaResourceType | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [lightboxMedia, setLightboxMedia] = useState<{
+    url: string;
+    type: MediaResourceType;
+  } | null>(null);
+
+  const [chatError, setChatError] = useState('');
+  const [callError, setCallError] = useState('');
+
+  // WebRTC Active Call State
+  const [activeCall, setActiveCall] = useState<GgCallSession | null>(null);
+  const [callPhase, setCallPhase] = useState<
+    'idle' | 'starting' | 'ringing_outgoing' | 'connecting' | 'connected'
+  >('idle');
+  const [micMuted, setMicMuted] = useState(false);
+  const [cameraOff, setCameraOff] = useState(false);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [callElapsedSec, setCallElapsedSec] = useState(0);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  // WebRTC Refs
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const pendingLocalIceRef = useRef<RTCIceCandidate[]>([]);
+  const callSessionUnsubRef = useRef<(() => void) | null>(null);
+  const remoteIceUnsubRef = useRef<(() => void) | null>(null);
+  const ringTimeoutRef = useRef<number | null>(null);
+  const activeCallRef = useRef<GgCallSession | null>(null);
+  const callPhaseRef = useRef(callPhase);
+  const callRoleRef = useRef<'caller' | 'callee' | null>(null);
+  const callConnectedAtMsRef = useRef<number | null>(null);
+  const loggedCallIdsRef = useRef<Set<string>>(new Set());
+  const autoAcceptedIdsRef = useRef<Set<string>>(new Set());
+
+  activeCallRef.current = activeCall;
+  callPhaseRef.current = callPhase;
+
+  const myId = loggedInCustomer?.id || '';
+
+  const directoryById = useMemo(() => {
+    const map = new Map<string, CustomerChatPeer>();
+    for (const p of directoryPeers) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [directoryPeers]);
+
+  const activeThread = useMemo(
+    () => threads.find((t) => t.id === activeThreadId) || null,
+    [threads, activeThreadId]
+  );
+
+  const activePeer = useMemo<CustomerChatPeer | null>(() => {
+    if (activeThread && myId) {
+      return getPeerFromThread(activeThread, myId, directoryById);
+    }
+    return activePeerOverride;
+  }, [activeThread, activePeerOverride, myId, directoryById]);
+
+  const loadDirectory = useCallback(
+    async (queryText = '') => {
+      if (!myId) return;
+      setDirectoryLoading(true);
+      try {
+        const list = await api.searchGgMessagePeers(myId, queryText);
+        setDirectoryPeers(list);
+      } catch (err) {
+        setChatError(
+          formatApiError(err, 'Could not load registered customers right now.')
+        );
+      } finally {
+        setDirectoryLoading(false);
+      }
+    },
+    [myId]
+  );
+
+  // Load initial customer directory once signed in
+  useEffect(() => {
+    if (!myId) {
+      setDirectoryPeers([]);
+      setThreads([]);
+      setActiveThreadId(null);
+      setActivePeerOverride(null);
+      return;
+    }
+    void loadDirectory('');
+  }, [myId, loadDirectory]);
+
+  // Debounced server-filtered directory search
+  useEffect(() => {
+    if (!myId) return;
+    const timer = window.setTimeout(() => {
+      void loadDirectory(searchText);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [myId, searchText, loadDirectory]);
+
+  // Real-time conversations subscription
+  useEffect(() => {
+    if (!myId) return;
+    setThreadsLoading(true);
+    const unsub = api.subscribeGgChatThreads(
+      myId,
+      (nextThreads) => {
+        setThreads(nextThreads);
+        setThreadsLoading(false);
+      },
+      (err) => {
+        setThreadsLoading(false);
+        setChatError(formatApiError(err, 'Could not sync messages.'));
+      }
+    );
+    return () => unsub();
+  }, [myId]);
+
+  // Real-time messages subscription for selected thread
+  useEffect(() => {
+    if (!activeThreadId || !myId) {
+      setMessages([]);
+      return;
+    }
+    setMessagesLoading(true);
+    const unsub = api.subscribeGgChatMessages(
+      activeThreadId,
+      (nextMessages) => {
+        setMessages(nextMessages);
+        setMessagesLoading(false);
+      },
+      (err) => {
+        setMessagesLoading(false);
+        setChatError(formatApiError(err, 'Could not load conversation messages.'));
+      }
+    );
+    void api.markGgChatThreadRead(activeThreadId, myId);
+    return () => unsub();
+  }, [activeThreadId, myId]);
+
+  // Clear unread counter when new messages arrive in active thread
+  useEffect(() => {
+    if (!activeThread || !myId) return;
+    const unread = Number(activeThread.unreadCountByUser?.[myId]) || 0;
+    if (unread > 0) {
+      void api.markGgChatThreadRead(activeThread.id, myId);
+    }
+  }, [activeThread, myId]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, activeThreadId]);
+
+  // Call elapsed timer while connected
+  useEffect(() => {
+    if (callPhase !== 'connected') {
+      setCallElapsedSec(0);
+      return;
+    }
+    const startMs = callConnectedAtMsRef.current || Date.now();
+    const timer = window.setInterval(() => {
+      setCallElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [callPhase]);
+
+  // Attach MediaStreams to DOM video/audio elements whenever stream or phase updates
+  const attachStreamsToElements = useCallback(() => {
+    if (localVideoRef.current && localStreamRef.current) {
+      if (localVideoRef.current.srcObject !== localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+    }
+    if (remoteVideoRef.current && remoteStreamRef.current) {
+      if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+        remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      }
+    }
+    if (remoteAudioRef.current && remoteStreamRef.current) {
+      if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
+        remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      }
+      void remoteAudioRef.current.play().catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    attachStreamsToElements();
+  }, [callPhase, activeCall?.mode, hasRemoteVideo, attachStreamsToElements]);
+
+  const cleanupCallResources = useCallback(() => {
+    if (ringTimeoutRef.current !== null) {
+      window.clearTimeout(ringTimeoutRef.current);
+      ringTimeoutRef.current = null;
+    }
+    if (callSessionUnsubRef.current) {
+      callSessionUnsubRef.current();
+      callSessionUnsubRef.current = null;
+    }
+    if (remoteIceUnsubRef.current) {
+      remoteIceUnsubRef.current();
+      remoteIceUnsubRef.current = null;
+    }
+    if (pcRef.current) {
+      try {
+        pcRef.current.ontrack = null;
+        pcRef.current.onicecandidate = null;
+        pcRef.current.onconnectionstatechange = null;
+        pcRef.current.close();
+      } catch {
+        // ignore close errors
+      }
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      localStreamRef.current = null;
+    }
+    if (remoteStreamRef.current) {
+      for (const track of remoteStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      remoteStreamRef.current = null;
+    }
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+
+    pendingIceCandidatesRef.current = [];
+    pendingLocalIceRef.current = [];
+    callConnectedAtMsRef.current = null;
+    callRoleRef.current = null;
+    setActiveCall(null);
+    setCallPhase('idle');
+    setMicMuted(false);
+    setCameraOff(false);
+    setHasRemoteVideo(false);
+    setCallElapsedSec(0);
+  }, []);
+
+  // Ensure calls tear down on unmount or page leave
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      const current = activeCallRef.current;
+      if (current && current.id) {
+        void api
+          .updateGgCallSession(current.id, {
+            status: 'ended',
+            endedAt: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      cleanupCallResources();
+    };
+  }, [cleanupCallResources]);
+
+  const logCallInThread = useCallback(
+    async (
+      session: GgCallSession,
+      callStatus: 'missed' | 'ended' | 'declined',
+      durationSec = 0
+    ) => {
+      if (!loggedInCustomer || loggedCallIdsRef.current.has(session.id)) return;
+      loggedCallIdsRef.current.add(session.id);
+
+      const isCaller = session.callerId === loggedInCustomer.id;
+      const peerObj = isCaller
+        ? {
+            id: session.calleeId,
+            name: session.calleeName,
+            profilePhotoDataUrl: session.calleeAvatar,
+          }
+        : {
+            id: session.callerId,
+            name: session.callerName,
+            profilePhotoDataUrl: session.callerAvatar,
+          };
+
+      const labelMode = session.mode === 'video' ? 'Video Call' : 'Audio Call';
+      const summary =
+        callStatus === 'ended' && durationSec > 0
+          ? `${labelMode} · ${formatDurationClock(durationSec)}`
+          : callStatus === 'declined'
+            ? `${labelMode} declined`
+            : `Missed ${labelMode}`;
+
+      try {
+        await api.sendGgChatMessage({
+          threadId: session.threadId,
+          sender: {
+            id: loggedInCustomer.id,
+            name: loggedInCustomer.name,
+            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          },
+          receiver: peerObj,
+          type: 'call',
+          text: summary,
+          callMode: session.mode,
+          callStatus,
+          callDurationSec: durationSec,
+        });
+      } catch {
+        // Non-blocking call log entry
+      }
+    },
+    [loggedInCustomer]
+  );
+
+  const endActiveCall = useCallback(
+    async (reason: 'ended' | 'missed' = 'ended') => {
+      const session = activeCallRef.current;
+      const durationSec = callConnectedAtMsRef.current
+        ? Math.max(1, Math.round((Date.now() - callConnectedAtMsRef.current) / 1000))
+        : 0;
+      const wasCaller = callRoleRef.current === 'caller';
+      cleanupCallResources();
+      if (session) {
+        try {
+          await api.updateGgCallSession(session.id, {
+            status: reason,
+            endedAt: new Date().toISOString(),
+          });
+        } catch {
+          // ignore
+        }
+        if (wasCaller || reason === 'ended') {
+          await logCallInThread(session, reason, durationSec);
+        }
+      }
+    },
+    [cleanupCallResources, logCallInThread]
+  );
+
+  const drainPendingRemoteIce = useCallback(async (pc: RTCPeerConnection) => {
+    if (!pc.remoteDescription) return;
+    const queued = [...pendingIceCandidatesRef.current];
+    pendingIceCandidatesRef.current = [];
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // ignore stale ICE candidate
+      }
+    }
+  }, []);
+
+  const acquireLocalMedia = useCallback(async (mode: GgCallMode) => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      throw new Error(
+        'Audio and video calling require a secure HTTPS browser with microphone/camera support.'
+      );
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video:
+          mode === 'video'
+            ? {
+                facingMode: 'user',
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              }
+            : false,
+      });
+      return stream;
+    } catch (err) {
+      throw new Error(mapMediaPermissionError(err, mode));
+    }
+  }, []);
+
+  const setupPeerConnection = useCallback(
+    (localStream: MediaStream, role: 'caller' | 'callee', callIdRef: { id: string }) => {
+      const pc = new RTCPeerConnection(RTC_ICE_CONFIG);
+      const remoteStream = new MediaStream();
+      localStreamRef.current = localStream;
+      remoteStreamRef.current = remoteStream;
+      pcRef.current = pc;
+
+      for (const track of localStream.getTracks()) {
+        pc.addTrack(track, localStream);
+      }
+
+      pc.ontrack = (event) => {
+        const incomingStream = event.streams?.[0];
+        if (incomingStream) {
+          for (const t of incomingStream.getTracks()) {
+            const exists = remoteStream.getTracks().some((ex) => ex.id === t.id);
+            if (!exists) {
+              remoteStream.addTrack(t);
+            }
+          }
+        } else if (event.track) {
+          const exists = remoteStream.getTracks().some((ex) => ex.id === event.track.id);
+          if (!exists) {
+            remoteStream.addTrack(event.track);
+          }
+        }
+        setHasRemoteVideo(remoteStream.getVideoTracks().length > 0);
+        attachStreamsToElements();
+      };
+
+      pc.onicecandidate = (event) => {
+        if (!event.candidate || !loggedInCustomer?.id) return;
+        if (!callIdRef.id) {
+          pendingLocalIceRef.current.push(event.candidate);
+          return;
+        }
+        void api
+          .addGgCallIceCandidate(callIdRef.id, role, {
+            candidate: event.candidate.candidate,
+            sdpMid: event.candidate.sdpMid,
+            sdpMLineIndex: event.candidate.sdpMLineIndex,
+            senderId: loggedInCustomer.id,
+          })
+          .catch(() => undefined);
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          if (!callConnectedAtMsRef.current) {
+            callConnectedAtMsRef.current = Date.now();
+          }
+          setCallPhase('connected');
+        } else if (
+          pc.connectionState === 'failed' ||
+          pc.connectionState === 'closed'
+        ) {
+          if (activeCallRef.current && callPhaseRef.current === 'connected') {
+            void endActiveCall('ended');
+          }
+        }
+      };
+
+      attachStreamsToElements();
+      return pc;
+    },
+    [attachStreamsToElements, endActiveCall, loggedInCustomer?.id]
+  );
+
+  const attachCallListeners = useCallback(
+    (callId: string, remoteRole: 'caller' | 'callee', pc: RTCPeerConnection) => {
+      callSessionUnsubRef.current = api.subscribeGgCallSession(
+        callId,
+        async (updatedSession) => {
+          if (!updatedSession) return;
+          setActiveCall(updatedSession);
+
+          if (
+            updatedSession.status === 'accepted' &&
+            updatedSession.answer &&
+            callRoleRef.current === 'caller'
+          ) {
+            if (ringTimeoutRef.current !== null) {
+              window.clearTimeout(ringTimeoutRef.current);
+              ringTimeoutRef.current = null;
+            }
+            if (!pc.currentRemoteDescription) {
+              try {
+                await pc.setRemoteDescription(
+                  new RTCSessionDescription({
+                    type: updatedSession.answer.type as RTCSdpType,
+                    sdp: updatedSession.answer.sdp,
+                  })
+                );
+                await drainPendingRemoteIce(pc);
+                if (!callConnectedAtMsRef.current) {
+                  callConnectedAtMsRef.current = Date.now();
+                }
+                setCallPhase('connected');
+              } catch {
+                setCallError('Call connection setup failed. Please try again.');
+              }
+            }
+          } else if (
+            updatedSession.status === 'rejected' ||
+            updatedSession.status === 'ended' ||
+            updatedSession.status === 'missed' ||
+            updatedSession.status === 'busy'
+          ) {
+            const wasConnected = Boolean(callConnectedAtMsRef.current);
+            const dur = callConnectedAtMsRef.current
+              ? Math.max(
+                  1,
+                  Math.round((Date.now() - callConnectedAtMsRef.current) / 1000)
+                )
+              : 0;
+            const roleNow = callRoleRef.current;
+            cleanupCallResources();
+            if (updatedSession.status === 'rejected') {
+              setCallError(`${updatedSession.calleeName} declined the call.`);
+              if (roleNow === 'caller') {
+                await logCallInThread(updatedSession, 'declined', 0);
+              }
+            } else if (updatedSession.status === 'missed') {
+              setCallError('No answer from customer.');
+            } else if (wasConnected && roleNow === 'caller') {
+              await logCallInThread(updatedSession, 'ended', dur);
+            }
+          }
+        },
+        (err) => {
+          setCallError(formatApiError(err, 'Call connection interrupted.'));
+        }
+      );
+
+      remoteIceUnsubRef.current = api.subscribeGgCallIceCandidates(
+        callId,
+        remoteRole,
+        async (cand) => {
+          const iceInit: RTCIceCandidateInit = {
+            candidate: cand.candidate,
+            sdpMid: cand.sdpMid ?? undefined,
+            sdpMLineIndex:
+              typeof cand.sdpMLineIndex === 'number'
+                ? cand.sdpMLineIndex
+                : undefined,
+          };
+          if (pc.remoteDescription) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(iceInit));
+            } catch {
+              // ignore stale candidate
+            }
+          } else {
+            pendingIceCandidatesRef.current.push(iceInit);
+          }
+        },
+        () => undefined
+      );
+    },
+    [cleanupCallResources, drainPendingRemoteIce, logCallInThread]
+  );
+
+  const startOutgoingCall = async (mode: GgCallMode) => {
+    if (!loggedInCustomer || !activePeer) return;
+    if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
+
+    setCallError('');
+    setCallPhase('starting');
+    callRoleRef.current = 'caller';
+
+    try {
+      const thread =
+        activeThread ||
+        (await api.getOrCreateGgChatThread(
+          {
+            id: loggedInCustomer.id,
+            name: loggedInCustomer.name,
+            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          },
+          activePeer
+        ));
+      setActiveThreadId(thread.id);
+
+      const localStream = await acquireLocalMedia(mode);
+      const callIdRef = { id: '' };
+      const pc = setupPeerConnection(localStream, 'caller', callIdRef);
+
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: mode === 'video',
+      });
+      await pc.setLocalDescription(offer);
+
+      const session = await api.createGgCallSession({
+        threadId: thread.id,
+        caller: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        callee: activePeer,
+        mode,
+        offer: {
+          type: offer.type,
+          sdp: offer.sdp || '',
+        },
+      });
+
+      callIdRef.id = session.id;
+      setActiveCall(session);
+      setCallPhase('ringing_outgoing');
+
+      // Flush any early ICE candidates gathered before Firestore doc returned
+      const bufferedIce = [...pendingLocalIceRef.current];
+      pendingLocalIceRef.current = [];
+      for (const c of bufferedIce) {
+        void api
+          .addGgCallIceCandidate(session.id, 'caller', {
+            candidate: c.candidate,
+            sdpMid: c.sdpMid,
+            sdpMLineIndex: c.sdpMLineIndex,
+            senderId: loggedInCustomer.id,
+          })
+          .catch(() => undefined);
+      }
+
+      attachCallListeners(session.id, 'callee', pc);
+
+      ringTimeoutRef.current = window.setTimeout(() => {
+        if (
+          activeCallRef.current?.id === session.id &&
+          callPhaseRef.current === 'ringing_outgoing'
+        ) {
+          void endActiveCall('missed');
+          setCallError(`${activePeer.name} did not answer.`);
+        }
+      }, 45_000);
+    } catch (err) {
+      cleanupCallResources();
+      setCallError(formatApiError(err, 'Could not start call.'));
+    }
+  };
+
+  const acceptIncomingCall = useCallback(
+    async (incoming: GgCallSession) => {
+      if (!loggedInCustomer) return;
+      if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
+      if (!incoming.offer?.sdp) {
+        setCallError('Call offer is incomplete or expired.');
+        return;
+      }
+
+      setCallError('');
+      setCallPhase('connecting');
+      callRoleRef.current = 'callee';
+
+      // Open the caller's conversation thread seamlessly
+      setActiveThreadId(incoming.threadId);
+      setActivePeerOverride({
+        id: incoming.callerId,
+        name: incoming.callerName,
+        profilePhotoDataUrl: incoming.callerAvatar,
+      });
+
+      try {
+        const localStream = await acquireLocalMedia(incoming.mode);
+        const callIdRef = { id: incoming.id };
+        const pc = setupPeerConnection(localStream, 'callee', callIdRef);
+
+        await pc.setRemoteDescription(
+          new RTCSessionDescription({
+            type: incoming.offer.type as RTCSdpType,
+            sdp: incoming.offer.sdp,
+          })
+        );
+        await drainPendingRemoteIce(pc);
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        const updated = await api.updateGgCallSession(incoming.id, {
+          status: 'accepted',
+          answer: {
+            type: answer.type,
+            sdp: answer.sdp || '',
+          },
+          answeredAt: new Date().toISOString(),
+        });
+
+        setActiveCall(updated || incoming);
+        if (!callConnectedAtMsRef.current) {
+          callConnectedAtMsRef.current = Date.now();
+        }
+        setCallPhase('connected');
+
+        const bufferedIce = [...pendingLocalIceRef.current];
+        pendingLocalIceRef.current = [];
+        for (const c of bufferedIce) {
+          void api
+            .addGgCallIceCandidate(incoming.id, 'callee', {
+              candidate: c.candidate,
+              sdpMid: c.sdpMid,
+              sdpMLineIndex: c.sdpMLineIndex,
+              senderId: loggedInCustomer.id,
+            })
+            .catch(() => undefined);
+        }
+
+        attachCallListeners(incoming.id, 'caller', pc);
+      } catch (err) {
+        cleanupCallResources();
+        setCallError(formatApiError(err, 'Could not connect call.'));
+      }
+    },
+    [
+      acquireLocalMedia,
+      attachCallListeners,
+      cleanupCallResources,
+      drainPendingRemoteIce,
+      loggedInCustomer,
+      setupPeerConnection,
+    ]
+  );
+
+  const declineIncomingCall = useCallback(
+    async (incoming: GgCallSession) => {
+      try {
+        await api.updateGgCallSession(incoming.id, {
+          status: 'rejected',
+          endedAt: new Date().toISOString(),
+        });
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
+
+  // Auto-accept when launched from StartPortal's global incoming call banner
+  useEffect(() => {
+    if (!autoAcceptCallId || !loggedInCustomer) return;
+    if (autoAcceptedIdsRef.current.has(autoAcceptCallId)) return;
+    const match = incomingCalls.find((c) => c.id === autoAcceptCallId);
+    if (match) {
+      autoAcceptedIdsRef.current.add(autoAcceptCallId);
+      onConsumeAutoAcceptCall?.();
+      void acceptIncomingCall(match);
+    }
+  }, [
+    autoAcceptCallId,
+    incomingCalls,
+    loggedInCustomer,
+    acceptIncomingCall,
+    onConsumeAutoAcceptCall,
+  ]);
+
+  const toggleMuteMic = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const nextMuted = !micMuted;
+    for (const track of stream.getAudioTracks()) {
+      track.enabled = !nextMuted;
+    }
+    setMicMuted(nextMuted);
+  };
+
+  const toggleCamera = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const nextOff = !cameraOff;
+    for (const track of stream.getVideoTracks()) {
+      track.enabled = !nextOff;
+    }
+    setCameraOff(nextOff);
+  };
+
+  const switchCamera = async () => {
+    const stream = localStreamRef.current;
+    const pc = pcRef.current;
+    if (!stream || !pc || activeCall?.mode !== 'video') return;
+    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    try {
+      const nextCamStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: nextFacing },
+      });
+      const newVideoTrack = nextCamStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender) {
+        await sender.replaceTrack(newVideoTrack);
+      }
+      for (const oldTrack of stream.getVideoTracks()) {
+        oldTrack.stop();
+        stream.removeTrack(oldTrack);
+      }
+      newVideoTrack.enabled = !cameraOff;
+      stream.addTrack(newVideoTrack);
+      setFacingMode(nextFacing);
+      attachStreamsToElements();
+    } catch {
+      setCallError('Could not switch camera on this device.');
+    }
+  };
+
+  const handleSelectPeer = async (peer: CustomerChatPeer) => {
+    if (!loggedInCustomer) return;
+    setChatError('');
+    setActivePeerOverride(peer);
+    try {
+      const thread = await api.getOrCreateGgChatThread(
+        {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        peer
+      );
+      setActiveThreadId(thread.id);
+      setSidebarTab('chats');
+    } catch (err) {
+      setChatError(formatApiError(err, 'Could not open conversation.'));
+    }
+  };
+
+  const handleSendTextMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loggedInCustomer || !activePeer) return;
+    const cleanText = messageInput.trim();
+    if (!cleanText || sendingMessage) return;
+
+    setChatError('');
+    setSendingMessage(true);
+    try {
+      const { thread } = await api.sendGgChatMessage({
+        threadId: activeThreadId || undefined,
+        sender: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        receiver: activePeer,
+        type: 'text',
+        text: cleanText,
+      });
+      setActiveThreadId(thread.id);
+      setMessageInput('');
+    } catch (err) {
+      setChatError(formatApiError(err, 'Could not send message. Please try again.'));
+    } finally {
+      setSendingMessage(false);
+    }
+  };
+
+  const handleMediaFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    expectedType: MediaResourceType
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !loggedInCustomer || !activePeer) return;
+
+    setChatError('');
+    setUploadingMediaType(expectedType);
+    setUploadProgress(5);
+
+    try {
+      const thread =
+        activeThread ||
+        (await api.getOrCreateGgChatThread(
+          {
+            id: loggedInCustomer.id,
+            name: loggedInCustomer.name,
+            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          },
+          activePeer
+        ));
+      setActiveThreadId(thread.id);
+
+      let fileToUpload = file;
+      if (expectedType === 'image') {
+        const compressedDataUrl = await resizeImageFileToDataUrl(file, 1200, {
+          quality: 0.86,
+        });
+        fileToUpload = dataUrlToFile(
+          compressedDataUrl,
+          `gg-chat-${Date.now()}.jpg`
+        );
+      }
+
+      const record = await uploadMediaToCloudinary(fileToUpload, {
+        role: 'customer',
+        folder: 'glamour-galleria/gg-message',
+        relatedEntityType: 'gg_chat',
+        relatedEntityId: thread.id,
+        uploadedByUid: loggedInCustomer.id,
+        allowedTypes: [expectedType],
+        onProgress: (pct) => setUploadProgress(pct),
+      });
+
+      const caption = messageInput.trim();
+      await api.sendGgChatMessage({
+        threadId: thread.id,
+        sender: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        receiver: activePeer,
+        type: record.resourceType,
+        text: caption,
+        mediaUrl: record.secureUrl,
+        mediaType: record.resourceType,
+        cloudinaryPublicId: record.publicId,
+      });
+
+      if (caption) {
+        setMessageInput('');
+      }
+    } catch (err) {
+      setChatError(
+        formatApiError(
+          err,
+          `Could not upload ${expectedType === 'video' ? 'video' : 'photo'} to Cloudinary.`
+        )
+      );
+    } finally {
+      setUploadingMediaType(null);
+      setUploadProgress(0);
+    }
+  };
+
+  const handleCopyOwnId = async () => {
+    if (!loggedInCustomer?.id) return;
+    try {
+      await navigator.clipboard.writeText(loggedInCustomer.id);
+      setCopiedOwnId(true);
+      window.setTimeout(() => setCopiedOwnId(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const filteredThreads = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter((t) => {
+      const peer = getPeerFromThread(t, myId, directoryById);
+      return (
+        peer.name.toLowerCase().includes(q) ||
+        peer.id.toLowerCase().includes(q) ||
+        t.lastMessageText.toLowerCase().includes(q)
+      );
+    });
+  }, [threads, searchText, myId, directoryById]);
+
+  const activeIncomingRing = useMemo(() => {
+    if (activeCall || callPhase !== 'idle') return null;
+    return incomingCalls.find((c) => c.status === 'ringing') || null;
+  }, [incomingCalls, activeCall, callPhase]);
+
+  const totalUnreadCount = useMemo(() => {
+    if (!myId) return 0;
+    return threads.reduce(
+      (sum, t) => sum + Math.max(0, Number(t.unreadCountByUser?.[myId]) || 0),
+      0
+    );
+  }, [threads, myId]);
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-4">
+      {/* Top Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBackToShop}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Shop</span>
+        </button>
+
+        <div className="flex items-center gap-2.5">
+          {loggedInCustomer ? (
+            <div className="flex items-center gap-2 rounded-xl border border-[#E6D9EE] bg-white px-3 py-1.5">
+              <CustomerAvatar
+                photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                name={loggedInCustomer.name}
+                size={26}
+              />
+              <div className="min-w-0 text-left">
+                <div className="text-xs font-bold text-[#1F122B] truncate max-w-[140px]">
+                  {loggedInCustomer.name}
+                </div>
+                <div className="text-[10px] font-mono-num text-[#6B5B7B] truncate max-w-[160px]">
+                  ID: {loggedInCustomer.id}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyOwnId}
+                title="Copy your Customer ID"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#FAF5FF] border border-[#E9D5FF] px-2 py-1 text-[10px] font-semibold text-[#6D28D9] hover:bg-[#F3E8FF] cursor-pointer shrink-0"
+              >
+                {copiedOwnId ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy ID</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>Sign In</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main GG MESSAGE Container */}
+      <div className="rounded-3xl border border-[#EFE2F5] bg-white/95 backdrop-blur-md shadow-sm overflow-hidden">
+        {/* Branded Header */}
+        <div className="px-4 sm:px-6 py-3.5 border-b border-[#F4ECF8] bg-gradient-to-r from-[#F0FDFA] via-white to-[#FAF5FF] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/gg-message-logo.png"
+              alt="GG MESSAGE"
+              className="w-11 h-11 rounded-full object-cover border border-[#0F4C5C]/20 shadow-xs shrink-0 bg-white"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="font-display-serif text-lg sm:text-xl font-bold text-[#1F122B] truncate">
+                  GG MESSAGE
+                </h1>
+                {totalUnreadCount > 0 && (
+                  <span className="text-xs font-mono-num font-semibold text-[#0F4C5C]">
+                    · {totalUnreadCount} unread
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#6B5B7B] truncate">
+                Customer-to-customer real-time chat, Cloudinary photos/videos, and voice &amp; video calls
+              </p>
+            </div>
+          </div>
+
+          {loggedInCustomer && (
+            <button
+              type="button"
+              onClick={() => void loadDirectory(searchText)}
+              disabled={directoryLoading}
+              title="Refresh customer directory"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#0F4C5C] hover:text-[#0F4C5C] shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${directoryLoading ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          )}
+        </div>
+
+        {(chatError || callError) && (
+          <div className="mx-4 sm:mx-6 mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2.5 text-xs font-medium text-[#BE123C]">
+            <span>{callError || chatError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setChatError('');
+                setCallError('');
+              }}
+              aria-label="Dismiss alert"
+              className="p-0.5 text-[#BE123C] hover:opacity-75 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Guest Gate */}
+        {!loggedInCustomer ? (
+          <div className="p-8 sm:p-12 flex flex-col items-center text-center space-y-4">
+            <img
+              src="/gg-message-logo.png"
+              alt="GG MESSAGE"
+              className="w-24 h-24 rounded-full object-cover shadow-md border border-[#0F4C5C]/20 bg-white"
+            />
+            <div className="space-y-1.5 max-w-md">
+              <h2 className="font-display-serif text-xl sm:text-2xl font-bold text-[#1F122B]">
+                Sign in to use GG MESSAGE
+              </h2>
+              <p className="text-xs sm:text-sm text-[#6B5B7B] leading-relaxed">
+                Message other registered Glamour Galleria shoppers, share compressed photos and videos, and make voice or video calls right inside the store.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-6 py-3 text-sm font-bold text-white shadow-sm hover:opacity-95 cursor-pointer"
+            >
+              <UserCheck className="w-4 h-4" />
+              <span>Sign In or Create Customer Account</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-[320px_1fr] min-h-[540px] max-h-[75vh]">
+            {/* Left Pane: Chats & Customer Directory */}
+            <aside
+              className={`border-r border-[#F4ECF8] bg-[#FDFBFE] flex flex-col min-h-0 ${
+                activePeer ? 'hidden md:flex' : 'flex'
+              }`}
+            >
+              <div className="p-3.5 border-b border-[#F4ECF8] space-y-2.5 bg-white">
+                {/* Segmented Tabs */}
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F5EFF9]">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarTab('chats')}
+                    className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
+                      sidebarTab === 'chats'
+                        ? 'bg-white text-[#1F122B] shadow-xs'
+                        : 'text-[#6B5B7B] hover:text-[#1F122B]'
+                    }`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Chats ({threads.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarTab('directory')}
+                    className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
+                      sidebarTab === 'directory'
+                        ? 'bg-white text-[#1F122B] shadow-xs'
+                        : 'text-[#6B5B7B] hover:text-[#1F122B]'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Customers ({directoryPeers.length})</span>
+                  </button>
+                </div>
+
+                {/* Search Input */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#8E7C9E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    placeholder={
+                      sidebarTab === 'chats'
+                        ? 'Search chats or customer ID...'
+                        : 'Find by Name, Customer ID, or City...'
+                    }
+                    className="w-full rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] pl-8 pr-8 py-2 text-xs text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
+                  />
+                  {searchText && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchText('')}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8E7C9E] hover:text-[#1F122B] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Scrollable List */}
+              <div className="flex-1 overflow-y-auto divide-y divide-[#F4ECF8]">
+                {sidebarTab === 'chats' ? (
+                  threadsLoading && filteredThreads.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#6B5B7B]">
+                      Loading conversations...
+                    </div>
+                  ) : filteredThreads.length === 0 ? (
+                    <div className="p-6 text-center space-y-3">
+                      <MessageSquare className="w-9 h-9 text-[#D8B4FE] mx-auto" />
+                      <div className="text-xs font-bold text-[#1F122B]">
+                        No conversations yet
+                      </div>
+                      <p className="text-[11px] text-[#6B5B7B]">
+                        Find any registered Glamour Galleria customer to start messaging or calling.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setSidebarTab('directory')}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:opacity-95 cursor-pointer"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>Browse Customers</span>
+                      </button>
+                    </div>
+                  ) : (
+                    filteredThreads.map((thread) => {
+                      const peer = getPeerFromThread(thread, myId, directoryById);
+                      const isSelected = activeThreadId === thread.id;
+                      const unread = Number(thread.unreadCountByUser?.[myId]) || 0;
+                      return (
+                        <button
+                          key={thread.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveThreadId(thread.id);
+                            setActivePeerOverride(peer);
+                          }}
+                          className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#F0FDFA]'
+                              : 'hover:bg-white bg-transparent'
+                          }`}
+                        >
+                          <CustomerAvatar
+                            photoDataUrl={peer.profilePhotoDataUrl}
+                            name={peer.name}
+                            size={40}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs sm:text-sm font-bold text-[#1F122B] truncate">
+                                {peer.name}
+                              </span>
+                              {unread > 0 && (
+                                <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
+                                  {unread}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#6B5B7B] truncate mt-0.5">
+                              {thread.lastMessageText || 'Say hello...'}
+                            </div>
+                            <div className="text-[10px] text-[#8E7C9E] font-mono-num truncate mt-0.5">
+                              ID: {peer.id}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )
+                ) : directoryLoading && directoryPeers.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#6B5B7B]">
+                    Finding registered customers...
+                  </div>
+                ) : directoryPeers.length === 0 ? (
+                  <div className="p-6 text-center space-y-2">
+                    <Users className="w-9 h-9 text-[#D8B4FE] mx-auto" />
+                    <div className="text-xs font-bold text-[#1F122B]">
+                      No matching customers found
+                    </div>
+                    <p className="text-[11px] text-[#6B5B7B]">
+                      Try searching with a customer's full name, customer ID, city, or phone number.
+                    </p>
+                  </div>
+                ) : (
+                  directoryPeers.map((peer) => (
+                    <button
+                      key={peer.id}
+                      type="button"
+                      onClick={() => void handleSelectPeer(peer)}
+                      className="w-full px-3.5 py-3 flex items-center gap-3 text-left hover:bg-white transition-colors cursor-pointer"
+                    >
+                      <CustomerAvatar
+                        photoDataUrl={peer.profilePhotoDataUrl}
+                        name={peer.name}
+                        size={40}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs sm:text-sm font-bold text-[#1F122B] truncate">
+                          {peer.name}
+                        </div>
+                        <div className="text-[11px] text-[#6B5B7B] truncate">
+                          {[
+                            peer.city && peer.state
+                              ? `${peer.city}, ${peer.state}`
+                              : peer.city || peer.state,
+                            peer.phoneTail ? `••••${peer.phoneTail}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || 'Registered Customer'}
+                        </div>
+                        <div className="text-[10px] font-mono-num text-[#8E7C9E] truncate">
+                          ID: {peer.id}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-bold text-[#0F4C5C] shrink-0">
+                        Chat
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </aside>
+
+            {/* Right Pane: Active Conversation */}
+            <section
+              className={`flex flex-col min-h-0 bg-[#FDFBFE] ${
+                !activePeer ? 'hidden md:flex' : 'flex'
+              }`}
+            >
+              {!activePeer ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+                  <img
+                    src="/gg-message-logo.png"
+                    alt="GG MESSAGE"
+                    className="w-16 h-16 rounded-full object-cover border border-[#0F4C5C]/20 bg-white opacity-90"
+                  />
+                  <div className="space-y-1 max-w-sm">
+                    <h2 className="text-base font-bold text-[#1F122B]">
+                      Select a customer to start chatting
+                    </h2>
+                    <p className="text-xs text-[#6B5B7B]">
+                      Pick an existing conversation on the left or open Customers to find a shopper by Name or Customer ID.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Conversation Top Bar */}
+                  <div className="px-4 py-3 border-b border-[#F4ECF8] bg-white flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveThreadId(null);
+                          setActivePeerOverride(null);
+                        }}
+                        aria-label="Back to customer list"
+                        className="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#E6D9EE] text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer shrink-0"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                      <CustomerAvatar
+                        photoDataUrl={activePeer.profilePhotoDataUrl}
+                        name={activePeer.name}
+                        size={38}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[#1F122B] truncate">
+                          {activePeer.name}
+                        </div>
+                        <div className="text-[11px] font-mono-num text-[#6B5B7B] truncate">
+                          ID: {activePeer.id}
+                          {activePeer.city ? ` · ${activePeer.city}` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Audio & Video Call Triggers */}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void startOutgoingCall('audio')}
+                        disabled={callPhase !== 'idle'}
+                        title="Start Audio Call"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-[#FAF5FF] px-3 py-2 text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#F3E8FF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Audio Call</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void startOutgoingCall('video')}
+                        disabled={callPhase !== 'idle'}
+                        title="Start Video Call"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Video Call</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Messages Feed */}
+                  <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[340px]">
+                    {messagesLoading && messages.length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-xs font-semibold text-[#6D28D9]">
+                        Loading messages...
+                      </div>
+                    ) : messages.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2">
+                        <MessageSquare className="w-9 h-9 text-[#D8B4FE]" />
+                        <div className="text-sm font-bold text-[#1F122B]">
+                          Start chatting with {activePeer.name}
+                        </div>
+                        <p className="text-xs text-[#6B5B7B] max-w-xs">
+                          Send a text, share photos or videos, or start an audio/video call.
+                        </p>
+                      </div>
+                    ) : (
+                      messages.map((msg) => {
+                        const isMine = msg.senderId === myId;
+
+                        if (msg.type === 'call') {
+                          return (
+                            <div
+                              key={msg.id}
+                              className="flex flex-col items-center py-1"
+                            >
+                              <div className="inline-flex items-center gap-2 rounded-xl border border-[#EFE2F5] bg-white px-3.5 py-1.5 text-xs text-[#4A3B59] shadow-2xs">
+                                {msg.callStatus === 'missed' ||
+                                msg.callStatus === 'declined' ? (
+                                  <PhoneMissed className="w-3.5 h-3.5 text-[#BE123C]" />
+                                ) : msg.callMode === 'video' ? (
+                                  <Video className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                                ) : (
+                                  <PhoneCall className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                                )}
+                                <span className="font-semibold">{msg.text}</span>
+                                <span className="text-[10px] text-[#8E7C9E] font-mono-num">
+                                  · {formatChatTimestamp(msg.createdAt)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        const mediaIsVideo =
+                          msg.type === 'video' ||
+                          isVideoUrl(msg.mediaUrl, msg.mediaType);
+
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`flex flex-col ${
+                              isMine ? 'items-end' : 'items-start'
+                            }`}
+                          >
+                            <div
+                              className={`max-w-[82%] sm:max-w-[70%] rounded-2xl overflow-hidden shadow-2xs ${
+                                isMine
+                                  ? 'bg-gradient-to-br from-[#0F4C5C] to-[#4C1D95] text-white rounded-br-sm'
+                                  : 'bg-white border border-[#EFE2F5] text-[#1F122B] rounded-bl-sm'
+                              }`}
+                            >
+                              {msg.mediaUrl && (
+                                <div className="bg-black/5">
+                                  {mediaIsVideo ? (
+                                    <video
+                                      src={msg.mediaUrl}
+                                      controls
+                                      playsInline
+                                      preload="metadata"
+                                      className="w-full max-w-[320px] max-h-[260px] object-contain bg-black"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLightboxMedia({
+                                          url: msg.mediaUrl || '',
+                                          type: 'image',
+                                        })
+                                      }
+                                      className="block w-full cursor-pointer"
+                                    >
+                                      <img
+                                        src={getOptimizedMediaUrl(
+                                          msg.mediaUrl,
+                                          'image'
+                                        )}
+                                        alt={msg.text || 'Shared photo'}
+                                        referrerPolicy="no-referrer"
+                                        className="w-full max-w-[300px] max-h-[260px] object-cover block"
+                                      />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              {msg.text && (
+                                <div className="px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
+                                  {msg.text}
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-[#8E7C9E] mt-1 px-1 font-mono-num">
+                              {formatChatTimestamp(msg.createdAt)}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                    <div ref={messagesEndRef} />
+                  </div>
+
+                  {/* Upload Progress Indicator */}
+                  {uploadingMediaType && (
+                    <div className="px-4 py-2 border-t border-[#F4ECF8] bg-[#F0FDFA] flex items-center justify-between gap-3 text-xs font-semibold text-[#0F4C5C]">
+                      <div className="flex items-center gap-2">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>
+                          Uploading {uploadingMediaType === 'video' ? 'video' : 'photo'}...
+                        </span>
+                      </div>
+                      <span className="font-mono-num">{uploadProgress}%</span>
+                    </div>
+                  )}
+
+                  {/* Message & Media Composer */}
+                  <form
+                    onSubmit={handleSendTextMessage}
+                    className="p-3 sm:p-3.5 border-t border-[#F4ECF8] bg-white flex items-center gap-2"
+                  >
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleMediaFileSelected(e, 'image')}
+                      className="sr-only"
+                    />
+                    <input
+                      ref={videoInputRef}
+                      type="file"
+                      accept="video/*"
+                      onChange={(e) => void handleMediaFileSelected(e, 'video')}
+                      className="sr-only"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      disabled={Boolean(uploadingMediaType)}
+                      title="Send Photo"
+                      aria-label="Send Photo"
+                      className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF] disabled:opacity-50 shrink-0 cursor-pointer"
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => videoInputRef.current?.click()}
+                      disabled={Boolean(uploadingMediaType)}
+                      title="Send Video"
+                      aria-label="Send Video"
+                      className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] text-[#0F4C5C] hover:border-[#0F4C5C] hover:bg-[#F0FDFA] disabled:opacity-50 shrink-0 cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                    </button>
+
+                    <input
+                      type="text"
+                      value={messageInput}
+                      onChange={(e) => setMessageInput(e.target.value)}
+                      placeholder={`Message ${activePeer.name}...`}
+                      className="flex-1 min-w-0 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3.5 py-2.5 text-xs sm:text-sm text-[#1F122B] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={sendingMessage || !messageInput.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:opacity-95 disabled:opacity-50 shrink-0 cursor-pointer"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span className="hidden sm:inline">
+                        {sendingMessage ? 'Sending...' : 'Send'}
+                      </span>
+                    </button>
+                  </form>
+                </>
+              )}
+            </section>
+          </div>
+        )}
+      </div>
+
+      {/* Incoming Call Modal (while inside GG MESSAGE) */}
+      {activeIncomingRing && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Incoming call"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#1F122B]/65 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl border border-[#EFE2F5] bg-white p-6 text-center shadow-2xl space-y-5">
+            <div className="flex flex-col items-center space-y-3">
+              <div className="relative">
+                <CustomerAvatar
+                  photoDataUrl={activeIncomingRing.callerAvatar}
+                  name={activeIncomingRing.callerName}
+                  size={76}
+                />
+                <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#0F4C5C] text-white flex items-center justify-center shadow-sm">
+                  {activeIncomingRing.mode === 'video' ? (
+                    <Video className="w-3.5 h-3.5" />
+                  ) : (
+                    <PhoneIncoming className="w-3.5 h-3.5" />
+                  )}
+                </span>
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-[#1F122B]">
+                  {activeIncomingRing.callerName}
+                </h3>
+                <p className="text-xs font-semibold text-[#0F4C5C] mt-0.5">
+                  Incoming {activeIncomingRing.mode === 'video' ? 'Video Call' : 'Audio Call'}...
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => void declineIncomingCall(activeIncomingRing)}
+                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] px-4 py-3 text-xs font-bold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
+              >
+                <PhoneOff className="w-4 h-4" />
+                <span>Decline</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void acceptIncomingCall(activeIncomingRing)}
+                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#0F4C5C] px-4 py-3 text-xs font-bold text-white hover:opacity-95 cursor-pointer"
+              >
+                <Phone className="w-4 h-4" />
+                <span>Accept</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active Outgoing / Connected WebRTC Call Overlay */}
+      {callPhase !== 'idle' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Active call"
+          className="fixed inset-0 z-[90] flex flex-col bg-[#0F172A] text-white"
+        >
+          {/* Hidden/Attached Audio Output Element for Remote Audio */}
+          <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+
+          {/* Top Bar */}
+          <div className="px-5 py-4 flex items-center justify-between bg-black/30 backdrop-blur-sm z-10">
+            <div className="flex items-center gap-3">
+              <img
+                src="/gg-message-logo.png"
+                alt="GG MESSAGE"
+                className="w-8 h-8 rounded-full object-cover bg-white"
+              />
+              <div>
+                <div className="text-sm font-bold">
+                  {activeCall
+                    ? activeCall.callerId === myId
+                      ? activeCall.calleeName
+                      : activeCall.callerName
+                    : activePeer?.name || 'Customer'}
+                </div>
+                <div className="text-xs text-slate-300 font-mono-num">
+                  {callPhase === 'starting'
+                    ? 'Preparing microphone & camera...'
+                    : callPhase === 'ringing_outgoing'
+                      ? 'Ringing...'
+                      : callPhase === 'connecting'
+                        ? 'Connecting call...'
+                        : `Connected · ${formatDurationClock(callElapsedSec)}`}
+                </div>
+              </div>
+            </div>
+            <div className="text-xs font-semibold text-teal-300">
+              {activeCall?.mode === 'video' ? 'Video Call' : 'Audio Call'}
+            </div>
+          </div>
+
+          {/* Center Video / Audio Stage */}
+          <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+            {activeCall?.mode === 'video' ? (
+              <>
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  className={`w-full h-full object-cover ${
+                    hasRemoteVideo && callPhase === 'connected'
+                      ? 'opacity-100'
+                      : 'opacity-0'
+                  }`}
+                />
+                {(!hasRemoteVideo || callPhase !== 'connected') && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0F172A]">
+                    <CustomerAvatar
+                      photoDataUrl={
+                        activeCall?.callerId === myId
+                          ? activeCall?.calleeAvatar
+                          : activeCall?.callerAvatar
+                      }
+                      name={
+                        activeCall?.callerId === myId
+                          ? activeCall?.calleeName
+                          : activeCall?.callerName
+                      }
+                      size={96}
+                    />
+                    <div className="text-sm text-slate-300">
+                      {callPhase === 'ringing_outgoing'
+                        ? 'Waiting for answer...'
+                        : 'Connecting video stream...'}
+                    </div>
+                  </div>
+                )}
+
+                {/* Picture-in-Picture Local Camera */}
+                <div className="absolute bottom-4 right-4 w-28 sm:w-36 aspect-[3/4] rounded-2xl overflow-hidden border border-white/25 bg-black shadow-2xl">
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className={`w-full h-full object-cover ${
+                      facingMode === 'user' ? '-scale-x-100' : ''
+                    } ${cameraOff ? 'opacity-0' : 'opacity-100'}`}
+                  />
+                  {cameraOff && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-slate-900 text-xs text-slate-300">
+                      Camera Off
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-col items-center text-center px-6 space-y-4">
+                <CustomerAvatar
+                  photoDataUrl={
+                    activeCall
+                      ? activeCall.callerId === myId
+                        ? activeCall.calleeAvatar
+                        : activeCall.callerAvatar
+                      : activePeer?.profilePhotoDataUrl
+                  }
+                  name={
+                    activeCall
+                      ? activeCall.callerId === myId
+                        ? activeCall.calleeName
+                        : activeCall.callerName
+                      : activePeer?.name
+                  }
+                  size={112}
+                />
+                <div className="space-y-1">
+                  <div className="text-xl font-bold">
+                    {activeCall
+                      ? activeCall.callerId === myId
+                        ? activeCall.calleeName
+                        : activeCall.callerName
+                      : activePeer?.name}
+                  </div>
+                  <div className="text-sm text-teal-300 font-mono-num">
+                    {callPhase === 'connected'
+                      ? formatDurationClock(callElapsedSec)
+                      : callPhase === 'ringing_outgoing'
+                        ? 'Ringing...'
+                        : 'Connecting...'}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Controls */}
+          <div className="px-6 py-6 bg-black/40 backdrop-blur-md flex items-center justify-center gap-4">
+            <button
+              type="button"
+              onClick={toggleMuteMic}
+              aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+              className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                micMuted
+                  ? 'bg-white text-slate-900'
+                  : 'bg-white/15 text-white hover:bg-white/25'
+              }`}
+            >
+              {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            </button>
+
+            {activeCall?.mode === 'video' && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleCamera}
+                  aria-label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
+                  className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    cameraOff
+                      ? 'bg-white text-slate-900'
+                      : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                >
+                  {cameraOff ? (
+                    <VideoOff className="w-5 h-5" />
+                  ) : (
+                    <Video className="w-5 h-5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void switchCamera()}
+                  aria-label="Switch camera"
+                  className="w-12 h-12 rounded-full bg-white/15 text-white hover:bg-white/25 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <SwitchCamera className="w-5 h-5" />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void endActiveCall('ended')}
+              aria-label="End call"
+              className="w-14 h-14 rounded-full bg-rose-600 text-white hover:bg-rose-700 flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+            >
+              <PhoneOff className="w-6 h-6" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Photo Lightbox Preview */}
+      {lightboxMedia && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxMedia(null)}
+          className="fixed inset-0 z-[95] bg-black/85 flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxMedia(null)}
+            aria-label="Close image preview"
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 text-white hover:bg-white/25 flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={getOptimizedMediaUrl(lightboxMedia.url, 'image')}
+            alt="Chat attachment preview"
+            referrerPolicy="no-referrer"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[88vh] rounded-2xl object-contain"
+          />
+        </div>
+      )}
+    </div>
+  );
+};

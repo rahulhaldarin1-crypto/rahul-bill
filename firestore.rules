@@ -385,6 +385,148 @@ service cloud.firestore {
       allow create, update: if isValidId(productId) && isValidProductViewStat(request.resource.data);
     }
 
+    function isValidGgChatThread(data) {
+      return data.keys().hasAll(['id', 'participantIds', 'participantAId', 'participantAName', 'participantBId', 'participantBName', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'participantIds', 'participantAId', 'participantAName', 'participantAAvatar', 'participantBId', 'participantBName', 'participantBAvatar', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadCountByUser', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.participantIds is list && data.participantIds.size() == 2
+        && data.participantIds[0] is string && data.participantIds[1] is string
+        && isValidId(data.participantAId)
+        && data.participantAName is string && data.participantAName.size() >= 1 && data.participantAName.size() <= 160
+        && (!('participantAAvatar' in data) || (data.participantAAvatar is string && data.participantAAvatar.size() <= 1000))
+        && isValidId(data.participantBId)
+        && data.participantBName is string && data.participantBName.size() >= 1 && data.participantBName.size() <= 160
+        && (!('participantBAvatar' in data) || (data.participantBAvatar is string && data.participantBAvatar.size() <= 1000))
+        && data.lastMessageText is string && data.lastMessageText.size() <= 1000
+        && data.lastMessageType in ['text', 'image', 'video', 'call']
+        && isValidId(data.lastSenderId)
+        && (!('unreadCountByUser' in data) || data.unreadCountByUser is map)
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.updatedAt is string && data.updatedAt.size() <= 60;
+    }
+
+    function isValidGgChatMessage(data, threadId) {
+      return data.keys().hasAll(['id', 'threadId', 'senderId', 'receiverId', 'senderName', 'type', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'threadId', 'senderId', 'receiverId', 'senderName', 'type', 'text', 'mediaUrl', 'mediaType', 'cloudinaryPublicId', 'callMode', 'callStatus', 'callDurationSec', 'createdAt'])
+        && isValidId(data.id)
+        && data.threadId == threadId
+        && isValidId(data.senderId)
+        && isValidId(data.receiverId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 160
+        && data.type in ['text', 'image', 'video', 'call']
+        && data.text is string && data.text.size() <= 2000
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1000 && data.mediaUrl.matches('^https://.*')))
+        && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
+        && (!(data.type in ['image', 'video']) || ('mediaUrl' in data && 'mediaType' in data))
+        && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 300))
+        && (!('callMode' in data) || data.callMode in ['audio', 'video'])
+        && (!('callStatus' in data) || data.callStatus in ['missed', 'ended', 'declined'])
+        && (!('callDurationSec' in data) || (data.callDurationSec is number && data.callDurationSec >= 0))
+        && data.createdAt is string && data.createdAt.size() <= 60;
+    }
+
+    match /gg_chat_threads/{threadId} {
+      allow list: if true;
+      allow get: if isValidId(threadId);
+      allow create: if isValidId(threadId)
+        && isValidGgChatThread(request.resource.data)
+        && request.resource.data.id == threadId
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.participantAId))
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.participantBId));
+      allow update: if isValidId(threadId)
+        && isValidGgChatThread(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.participantIds == resource.data.participantIds
+        && request.resource.data.participantAId == resource.data.participantAId
+        && request.resource.data.participantBId == resource.data.participantBId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isValidId(threadId);
+
+      match /messages/{messageId} {
+        allow list: if isValidId(threadId);
+        allow get: if isValidId(threadId) && isValidId(messageId);
+        allow create: if isValidId(threadId)
+          && isValidId(messageId)
+          && isValidGgChatMessage(request.resource.data, threadId)
+          && request.resource.data.id == messageId
+          && exists(/databases/$(database)/documents/gg_chat_threads/$(threadId));
+        allow delete: if isValidId(threadId) && isValidId(messageId);
+      }
+    }
+
+    function isValidGgCallSession(data) {
+      return data.keys().hasAll(['id', 'threadId', 'callerId', 'callerName', 'calleeId', 'calleeName', 'mode', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'threadId', 'callerId', 'callerName', 'callerAvatar', 'calleeId', 'calleeName', 'calleeAvatar', 'mode', 'status', 'offer', 'answer', 'answeredAt', 'endedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.threadId)
+        && isValidId(data.callerId)
+        && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 160
+        && (!('callerAvatar' in data) || (data.callerAvatar is string && data.callerAvatar.size() <= 1000))
+        && isValidId(data.calleeId)
+        && data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 160
+        && (!('calleeAvatar' in data) || (data.calleeAvatar is string && data.calleeAvatar.size() <= 1000))
+        && data.mode in ['audio', 'video']
+        && data.status in ['ringing', 'accepted', 'rejected', 'ended', 'missed', 'busy']
+        && (!('offer' in data) || (data.offer is map && data.offer.keys().hasAll(['type', 'sdp']) && data.offer.type is string && data.offer.type.size() <= 40 && data.offer.sdp is string && data.offer.sdp.size() <= 50000))
+        && (!('answer' in data) || (data.answer is map && data.answer.keys().hasAll(['type', 'sdp']) && data.answer.type is string && data.answer.type.size() <= 40 && data.answer.sdp is string && data.answer.sdp.size() <= 50000))
+        && (!('answeredAt' in data) || (data.answeredAt is string && data.answeredAt.size() <= 60))
+        && (!('endedAt' in data) || (data.endedAt is string && data.endedAt.size() <= 60))
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.updatedAt is string && data.updatedAt.size() <= 60;
+    }
+
+    function isValidGgCallIceCandidate(data) {
+      return data.keys().hasAll(['id', 'candidate', 'senderId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'candidate', 'sdpMid', 'sdpMLineIndex', 'senderId', 'createdAt'])
+        && isValidId(data.id)
+        && data.candidate is string && data.candidate.size() <= 2000
+        && (!('sdpMid' in data) || data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 100))
+        && (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null || (data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 64))
+        && isValidId(data.senderId)
+        && data.createdAt is string && data.createdAt.size() <= 60;
+    }
+
+    match /gg_calls/{callId} {
+      allow list: if true;
+      allow get: if isValidId(callId);
+      allow create: if isValidId(callId)
+        && isValidGgCallSession(request.resource.data)
+        && request.resource.data.id == callId
+        && request.resource.data.status == 'ringing'
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.callerId))
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.calleeId));
+      allow update: if isValidId(callId)
+        && isValidGgCallSession(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.callerId == resource.data.callerId
+        && request.resource.data.calleeId == resource.data.calleeId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (!(resource.data.status in ['ended', 'rejected', 'missed', 'busy']) || request.resource.data.status == resource.data.status);
+      allow delete: if isValidId(callId);
+
+      match /callerCandidates/{candidateId} {
+        allow list: if isValidId(callId);
+        allow get: if isValidId(callId) && isValidId(candidateId);
+        allow create: if isValidId(callId)
+          && isValidId(candidateId)
+          && isValidGgCallIceCandidate(request.resource.data)
+          && request.resource.data.id == candidateId
+          && exists(/databases/$(database)/documents/gg_calls/$(callId));
+        allow delete: if isValidId(callId) && isValidId(candidateId);
+      }
+
+      match /calleeCandidates/{candidateId} {
+        allow list: if isValidId(callId);
+        allow get: if isValidId(callId) && isValidId(candidateId);
+        allow create: if isValidId(callId)
+          && isValidId(candidateId)
+          && isValidGgCallIceCandidate(request.resource.data)
+          && request.resource.data.id == candidateId
+          && exists(/databases/$(database)/documents/gg_calls/$(callId));
+        allow delete: if isValidId(callId) && isValidId(candidateId);
+      }
+    }
+
     match /test/connection {
       allow get: if true;
     }

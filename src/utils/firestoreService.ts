@@ -5,7 +5,9 @@ import {
   getDoc,
   getDocs,
   increment,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -23,6 +25,7 @@ import {
   Client,
   CloudinaryMediaRecord,
   CustomerCartItem,
+  CustomerChatPeer,
   CustomerEngagementProfile,
   CustomerOrder,
   CustomerOrderItem,
@@ -33,6 +36,14 @@ import {
   EmailOtpPurpose,
   EmailOtpRecord,
   ExpenseRecord,
+  GgCallIceCandidate,
+  GgCallMode,
+  GgCallSdpPayload,
+  GgCallSession,
+  GgCallStatus,
+  GgChatMessage,
+  GgChatMessageType,
+  GgChatThread,
   HighlightRequest,
   HighlightRequestStatus,
   Invoice,
@@ -163,8 +174,43 @@ const SUBSCRIPTIONS_COL = 'subscriptions';
 const ORDER_EXCHANGES_COL = 'order_exchanges';
 const SITE_ANALYTICS_DAILY_COL = 'site_analytics_daily';
 const PRODUCT_VIEW_STATS_COL = 'product_view_stats';
+const GG_CHAT_THREADS_COL = 'gg_chat_threads';
+const GG_CHAT_MESSAGES_SUBCOL = 'messages';
+const GG_CALLS_COL = 'gg_calls';
+const GG_CALL_CALLER_CANDIDATES_SUBCOL = 'callerCandidates';
+const GG_CALL_CALLEE_CANDIDATES_SUBCOL = 'calleeCandidates';
 const SENT_MAIL_BOX_DOC = 'sent_mail_box';
 const SENT_MAIL_LOCAL_KEY = 'gg_admin_sent_mail_box_v1';
+
+function sanitizeGgDocIdSegment(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function safeHttpsAvatarUrl(raw?: string): string | undefined {
+  const clean = String(raw || '').trim();
+  if (!clean) return undefined;
+  if (clean.startsWith('https://') && clean.length <= 1000) {
+    return clean;
+  }
+  return undefined;
+}
+
+export function buildGgChatThreadId(idA: string, idB: string): string {
+  const [p1, p2] = [sanitizeGgDocIdSegment(idA), sanitizeGgDocIdSegment(idB)].sort(
+    (a, b) => a.localeCompare(b)
+  );
+  const combined = `thr-${p1}__${p2}`;
+  if (combined.length <= 120) return combined;
+  let hash = 2166136261;
+  for (let i = 0; i < combined.length; i += 1) {
+    hash ^= combined.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0');
+  return `thr-${p1.slice(0, 48)}__${p2.slice(0, 48)}_${hex}`;
+}
 
 async function triggerOrderConfirmationEmail(
   orderId: string,
@@ -8413,6 +8459,584 @@ export const firestoreService = {
         }
         try {
           handleFirestoreError(err, OperationType.LIST, ORDERS_COL);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  async searchGgMessagePeers(
+    excludeClientId: string,
+    searchQuery = ''
+  ): Promise<CustomerChatPeer[]> {
+    const cleanExcludeId = String(excludeClientId || '').trim();
+    const rawQ = String(searchQuery || '').trim().toLowerCase();
+    const qDigits = rawQ.replace(/\D/g, '');
+    try {
+      const snap = await getDocs(query(collection(db, CLIENTS_COL), limit(300)));
+      const seen = new Set<string>();
+      const results: CustomerChatPeer[] = [];
+
+      for (const docSnap of snap.docs) {
+        const data = docSnap.data() as Client;
+        const cid = String(data.id || docSnap.id || '').trim();
+        if (!cid || cid === cleanExcludeId || seen.has(cid)) continue;
+        const name = String(data.name || '').trim();
+        if (!name) continue;
+
+        const city = String(data.city || '').trim() || undefined;
+        const state = String(data.state || '').trim() || undefined;
+        const rawPhoneDigits = String(
+          data.normalizedPhone || data.mobile || data.phone || ''
+        ).replace(/\D/g, '');
+        const phoneTail =
+          rawPhoneDigits.length >= 4
+            ? rawPhoneDigits.slice(-4)
+            : undefined;
+
+        if (rawQ) {
+          const idMatch = cid.toLowerCase().includes(rawQ);
+          const nameMatch = name.toLowerCase().includes(rawQ);
+          const cityMatch = Boolean(city && city.toLowerCase().includes(rawQ));
+          const phoneMatch =
+            qDigits.length >= 4 && rawPhoneDigits.includes(qDigits);
+          if (!idMatch && !nameMatch && !cityMatch && !phoneMatch) {
+            continue;
+          }
+        }
+
+        seen.add(cid);
+        results.push({
+          id: cid,
+          name,
+          profilePhotoDataUrl: String(data.profilePhotoDataUrl || '').trim() || undefined,
+          city,
+          state,
+          phoneTail,
+        });
+      }
+
+      return results.sort((a, b) => a.name.localeCompare(b.name));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+  },
+
+  async getOrCreateGgChatThread(
+    currentCustomer: { id: string; name: string; profilePhotoDataUrl?: string },
+    peer: { id: string; name: string; profilePhotoDataUrl?: string }
+  ): Promise<GgChatThread> {
+    const myId = String(currentCustomer.id || '').trim();
+    const peerId = String(peer.id || '').trim();
+    if (!myId || !peerId) {
+      throw new Error('Both customers must have valid customer IDs.');
+    }
+    if (myId === peerId) {
+      throw new Error('Cannot start a chat with your own account.');
+    }
+
+    const sortedPair = [
+      {
+        id: myId,
+        name: String(currentCustomer.name || 'Customer').trim().slice(0, 160) || 'Customer',
+        avatar: safeHttpsAvatarUrl(currentCustomer.profilePhotoDataUrl),
+      },
+      {
+        id: peerId,
+        name: String(peer.name || 'Customer').trim().slice(0, 160) || 'Customer',
+        avatar: safeHttpsAvatarUrl(peer.profilePhotoDataUrl),
+      },
+    ].sort((a, b) => a.id.localeCompare(b.id));
+
+    const threadId = buildGgChatThreadId(sortedPair[0].id, sortedPair[1].id);
+    const ref = doc(db, GG_CHAT_THREADS_COL, threadId);
+
+    try {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        return existingSnap.data() as GgChatThread;
+      }
+
+      const nowIso = new Date().toISOString();
+      const thread: GgChatThread = stripUndefinedDeep({
+        id: threadId,
+        participantIds: [sortedPair[0].id, sortedPair[1].id],
+        participantAId: sortedPair[0].id,
+        participantAName: sortedPair[0].name,
+        participantAAvatar: sortedPair[0].avatar,
+        participantBId: sortedPair[1].id,
+        participantBName: sortedPair[1].name,
+        participantBAvatar: sortedPair[1].avatar,
+        lastMessageText: '',
+        lastMessageType: 'text',
+        lastSenderId: myId,
+        unreadCountByUser: {
+          [sortedPair[0].id]: 0,
+          [sortedPair[1].id]: 0,
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await setDoc(ref, thread);
+      return thread;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${GG_CHAT_THREADS_COL}/${threadId}`
+      );
+    }
+  },
+
+  subscribeGgChatThreads(
+    clientId: string,
+    onThreads: (threads: GgChatThread[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanId = String(clientId || '').trim();
+    if (!cleanId) {
+      onThreads([]);
+      return () => undefined;
+    }
+    return onSnapshot(
+      query(
+        collection(db, GG_CHAT_THREADS_COL),
+        where('participantIds', 'array-contains', cleanId),
+        limit(60)
+      ),
+      (snap) => {
+        const list = sortDescByUpdated(
+          snap.docs.map((d) => d.data() as GgChatThread)
+        );
+        onThreads(list);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onThreads([]);
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.LIST, GG_CHAT_THREADS_COL);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  subscribeGgChatMessages(
+    threadId: string,
+    onMessages: (messages: GgChatMessage[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanThreadId = String(threadId || '').trim();
+    if (!cleanThreadId) {
+      onMessages([]);
+      return () => undefined;
+    }
+    const messagesPath = `${GG_CHAT_THREADS_COL}/${cleanThreadId}/${GG_CHAT_MESSAGES_SUBCOL}`;
+    return onSnapshot(
+      query(
+        collection(db, GG_CHAT_THREADS_COL, cleanThreadId, GG_CHAT_MESSAGES_SUBCOL),
+        orderBy('createdAt', 'asc'),
+        limit(150)
+      ),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as GgChatMessage)
+          .sort((a, b) =>
+            coerceIsoString(a.createdAt).localeCompare(coerceIsoString(b.createdAt))
+          );
+        onMessages(list);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onMessages([]);
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.LIST, messagesPath);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  async sendGgChatMessage(payload: {
+    threadId?: string;
+    sender: { id: string; name: string; profilePhotoDataUrl?: string };
+    receiver: { id: string; name: string; profilePhotoDataUrl?: string };
+    type: GgChatMessageType;
+    text?: string;
+    mediaUrl?: string;
+    mediaType?: MediaResourceType;
+    cloudinaryPublicId?: string;
+    callMode?: GgCallMode;
+    callStatus?: 'missed' | 'ended' | 'declined';
+    callDurationSec?: number;
+  }): Promise<{ thread: GgChatThread; message: GgChatMessage }> {
+    const cleanText = String(payload.text || '').trim().slice(0, 2000);
+    const cleanMediaUrl = String(payload.mediaUrl || '').trim();
+
+    if (payload.type === 'text' && !cleanText) {
+      throw new Error('Please enter a message before sending.');
+    }
+
+    if (payload.type === 'image' || payload.type === 'video') {
+      if (
+        !cleanMediaUrl ||
+        !cleanMediaUrl.startsWith('https://') ||
+        cleanMediaUrl.startsWith('data:') ||
+        cleanMediaUrl.startsWith('blob:')
+      ) {
+        throw new Error(
+          'Media must be uploaded to Cloudinary first before saving in chat.'
+        );
+      }
+    }
+
+    const thread = await this.getOrCreateGgChatThread(
+      payload.sender,
+      payload.receiver
+    );
+
+    const nowIso = new Date().toISOString();
+    const msgId = `msg-${crypto.randomUUID()}`;
+    const previewText =
+      payload.type === 'image'
+        ? cleanText || 'Sent a photo'
+        : payload.type === 'video'
+          ? cleanText || 'Sent a video'
+          : payload.type === 'call'
+            ? cleanText || `${payload.callMode === 'video' ? 'Video' : 'Audio'} call`
+            : cleanText;
+
+    const message: GgChatMessage = stripUndefinedDeep({
+      id: msgId,
+      threadId: thread.id,
+      senderId: payload.sender.id,
+      receiverId: payload.receiver.id,
+      senderName:
+        String(payload.sender.name || 'Customer').trim().slice(0, 160) || 'Customer',
+      type: payload.type,
+      text: cleanText,
+      mediaUrl:
+        payload.type === 'image' || payload.type === 'video'
+          ? cleanMediaUrl.slice(0, 1000)
+          : undefined,
+      mediaType:
+        payload.type === 'image' || payload.type === 'video'
+          ? payload.mediaType || payload.type
+          : undefined,
+      cloudinaryPublicId:
+        payload.cloudinaryPublicId
+          ? String(payload.cloudinaryPublicId).trim().slice(0, 300)
+          : undefined,
+      callMode: payload.callMode,
+      callStatus: payload.callStatus,
+      callDurationSec: payload.callDurationSec,
+      createdAt: nowIso,
+    });
+
+    const prevUnread = thread.unreadCountByUser || {};
+    const nextUnread: Record<string, number> = {
+      ...prevUnread,
+      [payload.sender.id]: 0,
+      [payload.receiver.id]: Math.max(0, Number(prevUnread[payload.receiver.id]) || 0) + 1,
+    };
+
+    const updatedThread: GgChatThread = stripUndefinedDeep({
+      ...thread,
+      participantAName:
+        thread.participantAId === payload.sender.id
+          ? String(payload.sender.name || thread.participantAName).trim().slice(0, 160)
+          : String(payload.receiver.name || thread.participantAName).trim().slice(0, 160),
+      participantAAvatar:
+        thread.participantAId === payload.sender.id
+          ? safeHttpsAvatarUrl(payload.sender.profilePhotoDataUrl) ?? thread.participantAAvatar
+          : safeHttpsAvatarUrl(payload.receiver.profilePhotoDataUrl) ?? thread.participantAAvatar,
+      participantBName:
+        thread.participantBId === payload.sender.id
+          ? String(payload.sender.name || thread.participantBName).trim().slice(0, 160)
+          : String(payload.receiver.name || thread.participantBName).trim().slice(0, 160),
+      participantBAvatar:
+        thread.participantBId === payload.sender.id
+          ? safeHttpsAvatarUrl(payload.sender.profilePhotoDataUrl) ?? thread.participantBAvatar
+          : safeHttpsAvatarUrl(payload.receiver.profilePhotoDataUrl) ?? thread.participantBAvatar,
+      lastMessageText: previewText.slice(0, 1000),
+      lastMessageType: payload.type,
+      lastSenderId: payload.sender.id,
+      unreadCountByUser: nextUnread,
+      updatedAt: nowIso,
+    });
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, GG_CHAT_THREADS_COL, thread.id, GG_CHAT_MESSAGES_SUBCOL, msgId),
+        message
+      );
+      batch.set(doc(db, GG_CHAT_THREADS_COL, thread.id), updatedThread);
+      await batch.commit();
+      return { thread: updatedThread, message };
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${GG_CHAT_THREADS_COL}/${thread.id}/${GG_CHAT_MESSAGES_SUBCOL}/${msgId}`
+      );
+    }
+  },
+
+  async markGgChatThreadRead(threadId: string, clientId: string): Promise<void> {
+    const cleanThreadId = String(threadId || '').trim();
+    const cleanClientId = String(clientId || '').trim();
+    if (!cleanThreadId || !cleanClientId) return;
+    const ref = doc(db, GG_CHAT_THREADS_COL, cleanThreadId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const existing = snap.data() as GgChatThread;
+      const prevUnread = existing.unreadCountByUser || {};
+      if ((Number(prevUnread[cleanClientId]) || 0) === 0) return;
+      const updated: GgChatThread = stripUndefinedDeep({
+        ...existing,
+        unreadCountByUser: {
+          ...prevUnread,
+          [cleanClientId]: 0,
+        },
+        updatedAt: existing.updatedAt || new Date().toISOString(),
+      });
+      await setDoc(ref, updated);
+    } catch {
+      // Non-blocking unread badge sync
+    }
+  },
+
+  async createGgCallSession(payload: {
+    threadId: string;
+    caller: { id: string; name: string; profilePhotoDataUrl?: string };
+    callee: { id: string; name: string; profilePhotoDataUrl?: string };
+    mode: GgCallMode;
+    offer: GgCallSdpPayload;
+  }): Promise<GgCallSession> {
+    const callId = `call-${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const session: GgCallSession = stripUndefinedDeep({
+      id: callId,
+      threadId: payload.threadId,
+      callerId: payload.caller.id,
+      callerName:
+        String(payload.caller.name || 'Customer').trim().slice(0, 160) || 'Customer',
+      callerAvatar: safeHttpsAvatarUrl(payload.caller.profilePhotoDataUrl),
+      calleeId: payload.callee.id,
+      calleeName:
+        String(payload.callee.name || 'Customer').trim().slice(0, 160) || 'Customer',
+      calleeAvatar: safeHttpsAvatarUrl(payload.callee.profilePhotoDataUrl),
+      mode: payload.mode,
+      status: 'ringing',
+      offer: {
+        type: String(payload.offer.type || 'offer'),
+        sdp: String(payload.offer.sdp || ''),
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    try {
+      await setDoc(doc(db, GG_CALLS_COL, callId), session);
+      return session;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `${GG_CALLS_COL}/${callId}`
+      );
+    }
+  },
+
+  async updateGgCallSession(
+    callId: string,
+    patch: {
+      status?: GgCallStatus;
+      answer?: GgCallSdpPayload;
+      answeredAt?: string;
+      endedAt?: string;
+    }
+  ): Promise<GgCallSession | null> {
+    const cleanId = String(callId || '').trim();
+    if (!cleanId) return null;
+    const ref = doc(db, GG_CALLS_COL, cleanId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return null;
+      const existing = snap.data() as GgCallSession;
+      const terminalStatuses: GgCallStatus[] = ['ended', 'rejected', 'missed', 'busy'];
+      if (terminalStatuses.includes(existing.status)) {
+        return existing;
+      }
+      const nowIso = new Date().toISOString();
+      const updated: GgCallSession = stripUndefinedDeep({
+        ...existing,
+        status: patch.status ?? existing.status,
+        answer: patch.answer
+          ? {
+              type: String(patch.answer.type || 'answer'),
+              sdp: String(patch.answer.sdp || ''),
+            }
+          : existing.answer,
+        answeredAt: patch.answeredAt ?? existing.answeredAt,
+        endedAt: patch.endedAt ?? existing.endedAt,
+        updatedAt: nowIso,
+      });
+      await setDoc(ref, updated);
+      return updated;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `${GG_CALLS_COL}/${cleanId}`
+      );
+    }
+  },
+
+  async addGgCallIceCandidate(
+    callId: string,
+    role: 'caller' | 'callee',
+    candidate: {
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+      senderId: string;
+    }
+  ): Promise<void> {
+    const cleanCallId = String(callId || '').trim();
+    if (!cleanCallId || !candidate.candidate) return;
+    const subcol =
+      role === 'caller'
+        ? GG_CALL_CALLER_CANDIDATES_SUBCOL
+        : GG_CALL_CALLEE_CANDIDATES_SUBCOL;
+    const candId = `cand-${crypto.randomUUID()}`;
+    const record: GgCallIceCandidate = {
+      id: candId,
+      candidate: String(candidate.candidate).slice(0, 2000),
+      sdpMid: candidate.sdpMid ?? null,
+      sdpMLineIndex:
+        typeof candidate.sdpMLineIndex === 'number'
+          ? candidate.sdpMLineIndex
+          : null,
+      senderId: candidate.senderId,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(doc(db, GG_CALLS_COL, cleanCallId, subcol, candId), record);
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `${GG_CALLS_COL}/${cleanCallId}/${subcol}/${candId}`
+      );
+    }
+  },
+
+  subscribeGgCallSession(
+    callId: string,
+    onSession: (session: GgCallSession | null) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanId = String(callId || '').trim();
+    if (!cleanId) {
+      onSession(null);
+      return () => undefined;
+    }
+    return onSnapshot(
+      doc(db, GG_CALLS_COL, cleanId),
+      (snap) => {
+        onSession(snap.exists() ? (snap.data() as GgCallSession) : null);
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.GET, `${GG_CALLS_COL}/${cleanId}`);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  subscribeGgCallIceCandidates(
+    callId: string,
+    remoteRole: 'caller' | 'callee',
+    onCandidate: (cand: GgCallIceCandidate) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanCallId = String(callId || '').trim();
+    if (!cleanCallId) return () => undefined;
+    const subcol =
+      remoteRole === 'caller'
+        ? GG_CALL_CALLER_CANDIDATES_SUBCOL
+        : GG_CALL_CALLEE_CANDIDATES_SUBCOL;
+    const seenIds = new Set<string>();
+    return onSnapshot(
+      collection(db, GG_CALLS_COL, cleanCallId, subcol),
+      (snap) => {
+        for (const change of snap.docChanges()) {
+          if (change.type === 'added') {
+            const data = change.doc.data() as GgCallIceCandidate;
+            if (data && data.id && !seenIds.has(data.id)) {
+              seenIds.add(data.id);
+              onCandidate(data);
+            }
+          }
+        }
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) return;
+        try {
+          handleFirestoreError(
+            err,
+            OperationType.LIST,
+            `${GG_CALLS_COL}/${cleanCallId}/${subcol}`
+          );
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  subscribeIncomingGgCalls(
+    calleeId: string,
+    onCalls: (calls: GgCallSession[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanId = String(calleeId || '').trim();
+    if (!cleanId) {
+      onCalls([]);
+      return () => undefined;
+    }
+    return onSnapshot(
+      query(
+        collection(db, GG_CALLS_COL),
+        where('calleeId', '==', cleanId),
+        where('status', '==', 'ringing'),
+        limit(10)
+      ),
+      (snap) => {
+        const list = sortDescByCreated(
+          snap.docs.map((d) => d.data() as GgCallSession)
+        );
+        onCalls(list);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onCalls([]);
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.LIST, GG_CALLS_COL);
         } catch (wrapped) {
           onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
         }
