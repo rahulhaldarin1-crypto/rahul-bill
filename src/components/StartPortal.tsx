@@ -24,7 +24,6 @@ import {
   Menu,
   MessageCircle,
   MessageSquare,
-  Mic,
   Minus,
   Package,
   PackageSearch,
@@ -5254,8 +5253,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                           aria-label="Search by Keyword, ID or Photo"
                           className={`w-full rounded-full border border-[#E6D9EE] bg-[#FDFBFE] pl-9 sm:pl-10 ${
                             searchQuery
-                              ? 'pr-[132px] sm:pr-[148px]'
-                              : 'pr-[106px] sm:pr-[118px]'
+                              ? 'pr-[182px] sm:pr-[196px]'
+                              : 'pr-[154px] sm:pr-[168px]'
                           } py-2.5 text-xs sm:text-sm text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#9333EA] focus:bg-white focus:outline-none`}
                         />
                         <div className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
@@ -5286,24 +5285,18 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                               <Camera className="w-4 h-4" />
                             )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              dismissSearchKeyboard();
-                              setGgAiMinimized(false);
-                              setGgAiModalOpen(true);
-                            }}
-                            aria-label="Open GG AI Voice Assistant"
-                            title="GG AI Voice Assistant"
-                            className={`inline-flex items-center justify-center gap-1 h-8 px-2 sm:px-2.5 rounded-full text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                              ggAiModalOpen
-                                ? 'bg-gradient-to-r from-[#7E22CE] to-[#DB2777] text-white shadow-xs'
-                                : 'border border-[#E9D5FF] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[#7E22CE] hover:border-[#DB2777] hover:text-[#DB2777]'
-                            }`}
+                          <a
+                            href="https://message2-three.vercel.app"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => dismissSearchKeyboard()}
+                            aria-label="Open GG MESSAGE"
+                            title="GG MESSAGE"
+                            className="inline-flex items-center justify-center gap-1 h-8 px-2 sm:px-2.5 rounded-full text-[10.5px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 border border-[#E9D5FF] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[#7E22CE] hover:border-[#DB2777] hover:text-[#DB2777]"
                           >
-                            <Mic className="w-3.5 h-3.5 shrink-0" />
-                            <span>GG AI</span>
-                          </button>
+                            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>GG MESSAGE</span>
+                          </a>
                         </div>
                         <input
                           ref={visualSearchInputRef}
