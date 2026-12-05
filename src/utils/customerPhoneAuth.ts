@@ -1,7 +1,20 @@
 // Customer Phone + Password Auth & Recovery Helper for Glamour Galleria
 
+export const CUSTOMER_SECURITY_QUESTIONS: string[] = [
+  'What is your birth city or hometown?',
+  'What is your favorite color?',
+  'What is your childhood nickname?',
+  "What is your mother's first name?",
+];
+
 export function normalizeIndianPhone(rawPhone = ''): string {
   const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length === 14 && digits.startsWith('0091')) {
+    return digits.slice(4);
+  }
+  if (digits.length === 13 && digits.startsWith('091')) {
+    return digits.slice(3);
+  }
   if (digits.length === 12 && digits.startsWith('91')) {
     return digits.slice(2);
   }
@@ -14,6 +27,13 @@ export function normalizeIndianPhone(rawPhone = ''): string {
 export function isValidIndianPhone(rawPhone = ''): boolean {
   const clean = normalizeIndianPhone(rawPhone);
   return /^[6-9]\d{9}$/.test(clean);
+}
+
+export function normalizeSecurityAnswer(answer = ''): string {
+  return String(answer || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
 }
 
 export function normalizeRecoveryEmail(email = ''): string {
@@ -50,6 +70,17 @@ export function maskEmailForDisplay(email = ''): string {
   return `${visible}${'*'.repeat(Math.max(2, local.length - visible.length))}${domain}`;
 }
 
+export function maskPhoneForDisplay(rawPhone = ''): string {
+  const digits = normalizeIndianPhone(rawPhone);
+  if (digits.length >= 10) {
+    return `+91 ••••••${digits.slice(-4)}`;
+  }
+  if (digits.length >= 4) {
+    return `••••${digits.slice(-4)}`;
+  }
+  return 'Registered mobile number';
+}
+
 export function mapCustomerAuthError(errorCode = ''): string {
   switch (errorCode) {
     case 'auth/email-already-in-use':
@@ -67,7 +98,7 @@ export function mapCustomerAuthError(errorCode = ''): string {
     case 'auth/network-request-failed':
       return 'Network error. Please check your internet connection and try again.';
     case 'auth/operation-not-allowed':
-      return 'Phone & Password sign-in is not enabled in Firebase Authentication yet. Please enable Email/Password sign-in or Continue with Google.';
+      return 'Could not sign in with Firebase Email/Password directly. Please try again or Continue with Google.';
     default:
       return 'Unable to complete request. Please check your details and try again.';
   }

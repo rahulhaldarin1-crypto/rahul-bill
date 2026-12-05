@@ -321,6 +321,7 @@ export interface Client {
   name: string;
   email?: string;
   phone?: string;
+  normalizedPhone?: string;
   recoveryEmail?: string;
   authEmail?: string;
   authProvider?: 'google' | 'phone_password' | string;
@@ -339,6 +340,13 @@ export interface Client {
   runningPasswordEnc?: string;
   passwordUpdatedAt?: string;
   passwordResetAuthPending?: boolean;
+  securityQuestion?: string;
+  securityAnswerSalt?: string;
+  securityAnswerHash?: string;
+  recoveryFailedAttempts?: number;
+  recoveryLockedUntil?: string;
+  recoveryRequestSubmittedAt?: string;
+  recoveryVerifiedAt?: string;
   cart?: CustomerCartItem[];
   favoriteProductIds?: string[];
   referralCode?: string;

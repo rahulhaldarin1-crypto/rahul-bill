@@ -182,12 +182,14 @@ export const api = {
   },
 
   syncPhonePasswordCustomerProfile(payload: {
-    uid: string;
+    uid?: string;
     authEmail: string;
     phone: string;
     name?: string;
     recoveryEmail?: string;
     password?: string;
+    securityQuestion?: string;
+    securityAnswer?: string;
     referredBy?: string;
     mode: 'signup' | 'login';
   }) {
@@ -200,6 +202,36 @@ export const api = {
 
   lookupCustomerPasswordRecoveryTarget(rawIdentifier: string) {
     return firestoreService.lookupCustomerPasswordRecoveryTarget(rawIdentifier);
+  },
+
+  verifyAndResetCustomerPasswordWithoutEmail(payload: {
+    clientId?: string;
+    phone: string;
+    fullName: string;
+    securityAnswer?: string;
+    accountDetail?: string;
+    newPassword: string;
+  }) {
+    return firestoreService.verifyAndResetCustomerPasswordWithoutEmail(payload);
+  },
+
+  submitNonEmailPasswordRecoveryRequest(payload: {
+    clientId?: string;
+    phone: string;
+    fullName: string;
+  }) {
+    return firestoreService.submitNonEmailPasswordRecoveryRequest(payload);
+  },
+
+  updateCustomerRecoverySettings(
+    clientId: string,
+    payload: {
+      recoveryEmail?: string;
+      securityQuestion?: string;
+      securityAnswer?: string;
+    }
+  ) {
+    return firestoreService.updateCustomerRecoverySettings(clientId, payload);
   },
 
   updateCustomerDeliveryAddress(

@@ -71,6 +71,10 @@ import {
 } from '../utils/calculations';
 import { getOptimizedMediaUrl, uploadMediaToCloudinary } from '../utils/cloudinary';
 import { sanitizeNumericInput } from '../utils/numberInput';
+import {
+  CUSTOMER_SECURITY_QUESTIONS,
+  isInternalCustomerAuthEmail,
+} from '../utils/customerPhoneAuth';
 import { getStorefrontImageProps } from '../utils/seo';
 import {
   getCartAwareRecommendations,
@@ -164,6 +168,20 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
   const [savingAddress, setSavingAddress] = useState(false);
   const [addressError, setAddressError] = useState('');
   const [addressSuccess, setAddressSuccess] = useState('');
+
+  // Optional Password Recovery Settings in Account
+  const [editingRecovery, setEditingRecovery] = useState(false);
+  const [recoveryEmailDraft, setRecoveryEmailDraft] = useState(() => {
+    const raw = String(client.recoveryEmail || client.email || '').trim();
+    return raw && !isInternalCustomerAuthEmail(raw) ? raw : '';
+  });
+  const [securityQuestionDraft, setSecurityQuestionDraft] = useState(
+    () => client.securityQuestion || CUSTOMER_SECURITY_QUESTIONS[0]
+  );
+  const [securityAnswerDraft, setSecurityAnswerDraft] = useState('');
+  const [savingRecovery, setSavingRecovery] = useState(false);
+  const [recoveryError, setRecoveryError] = useState('');
+  const [recoverySuccess, setRecoverySuccess] = useState('');
 
   // Cart & Checkout states
   const [cartBusy, setCartBusy] = useState(false);
@@ -533,6 +551,28 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
       setAddressError(formatApiError(err, 'Could not save delivery address.'));
     } finally {
       setSavingAddress(false);
+    }
+  };
+
+  const handleSaveRecoverySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError('');
+    setRecoverySuccess('');
+    setSavingRecovery(true);
+    try {
+      const updated = await api.updateCustomerRecoverySettings(client.id, {
+        recoveryEmail: recoveryEmailDraft.trim(),
+        securityQuestion: securityAnswerDraft.trim() ? securityQuestionDraft : undefined,
+        securityAnswer: securityAnswerDraft.trim() || undefined,
+      });
+      onClientUpdated(updated);
+      setSecurityAnswerDraft('');
+      setEditingRecovery(false);
+      setRecoverySuccess('Password recovery settings updated.');
+    } catch (err) {
+      setRecoveryError(formatApiError(err, 'Could not save recovery settings.'));
+    } finally {
+      setSavingRecovery(false);
     }
   };
 
@@ -1080,6 +1120,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                   type="button"
                   onClick={() => {
                     setEditingAddress((prev) => !prev);
+                    setEditingRecovery(false);
                     setAddressError('');
                     setAddressSuccess('');
                   }}
@@ -1094,6 +1135,23 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
                         : 'Add Delivery Address'}
                   </span>
                 </button>
+                {client.authProvider === 'phone_password' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingRecovery((prev) => !prev);
+                      setEditingAddress(false);
+                      setRecoveryError('');
+                      setRecoverySuccess('');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E6D9EE] bg-[#FDFBFE] px-2.5 py-1 text-[11px] font-semibold text-[#6D28D9] hover:border-[#9333EA] cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>
+                      {editingRecovery ? 'Cancel Recovery' : 'Recovery Options'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1195,6 +1253,81 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>{savingAddress ? 'Saving...' : 'Save Address'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {recoverySuccess && (
+          <div className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2 text-xs font-semibold text-[#15803D] flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{recoverySuccess}</span>
+          </div>
+        )}
+
+        {editingRecovery && (
+          <form
+            onSubmit={handleSaveRecoverySettings}
+            className="rounded-2xl border border-[#EFE2F5] bg-[#FDF9FC] p-4 space-y-3"
+          >
+            <div className="text-xs font-bold text-[#1F122B]">
+              Password Recovery Options (Optional Email &amp; Security Question)
+            </div>
+            {recoveryError && (
+              <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3 py-2 text-xs font-medium text-[#BE123C]">
+                {recoveryError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                  Recovery Email / Gmail (Optional)
+                </label>
+                <input
+                  type="email"
+                  value={recoveryEmailDraft}
+                  onChange={(e) => setRecoveryEmailDraft(e.target.value)}
+                  placeholder="you@gmail.com (optional)"
+                  className="w-full rounded-xl border border-[#E6D9EE] bg-white px-3 py-2 text-xs text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                  Security Question {client.securityAnswerHash ? '(Already set)' : '(Optional)'}
+                </label>
+                <select
+                  value={securityQuestionDraft}
+                  onChange={(e) => setSecurityQuestionDraft(e.target.value)}
+                  className="w-full rounded-xl border border-[#E6D9EE] bg-white px-3 py-2 text-xs text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+                >
+                  {CUSTOMER_SECURITY_QUESTIONS.map((q) => (
+                    <option key={q} value={q}>
+                      {q}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#4A3B59] mb-1">
+                New Security Answer (leave blank to keep unchanged)
+              </label>
+              <input
+                type="text"
+                value={securityAnswerDraft}
+                onChange={(e) => setSecurityAnswerDraft(e.target.value)}
+                placeholder="Enter a secret answer for no-email password reset"
+                className="w-full rounded-xl border border-[#E6D9EE] bg-white px-3 py-2 text-xs text-[#1F122B] focus:border-[#9333EA] focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="submit"
+                disabled={savingRecovery}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white hover:opacity-95 cursor-pointer disabled:opacity-60"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{savingRecovery ? 'Saving...' : 'Save Recovery Options'}</span>
               </button>
             </div>
           </form>

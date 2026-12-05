@@ -78,6 +78,7 @@ import {
   addDaysIsoDate,
   ADMIN_OTP_EMAIL,
   ALL_ORDER_TRACKING_STATUSES,
+  buildForgotPasswordWhatsAppUrl,
   COD_DELIVERY_CHARGE_PER_ITEM,
   computeCategoryScore,
   DEFAULT_ADMIN_PAYMENT_SETTINGS,
@@ -122,8 +123,10 @@ import {
   isValidIndianPhone,
   isValidRecoveryEmail,
   maskEmailForDisplay,
+  maskPhoneForDisplay,
   normalizeIndianPhone as normalizeIndianPhoneDigits,
   normalizeRecoveryEmail,
+  normalizeSecurityAnswer,
   phoneToInternalAuthEmail,
 } from './customerPhoneAuth';
 import {
@@ -2657,8 +2660,13 @@ export const firestoreService = {
     }
 
     const desiredCountry = isBdAccount ? 'BD' : matched.detectedCountry;
+    const inferredNormalizedPhone = isValidIndianPhone(matched.phone || matched.mobile || '')
+      ? normalizeIndianPhoneDigits(matched.phone || matched.mobile || '')
+      : matched.normalizedPhone || '';
     const needsSync =
       matched.authUid !== cleanUid ||
+      matched.authProvider !== (matched.authProvider || 'google') ||
+      (inferredNormalizedPhone && matched.normalizedPhone !== inferredNormalizedPhone) ||
       (cleanEmail && String(matched.email || '').trim().toLowerCase() !== cleanEmail) ||
       (!matched.profilePhotoDataUrl && cleanPhoto) ||
       (desiredCountry && matched.detectedCountry !== desiredCountry) ||
@@ -2669,6 +2677,8 @@ export const firestoreService = {
       const updated: Client = stripUndefinedDeep({
         ...matched,
         authUid: cleanUid,
+        authProvider: matched.authProvider || 'google',
+        normalizedPhone: inferredNormalizedPhone || undefined,
         email: cleanEmail || matched.email || '',
         profilePhotoDataUrl: matched.profilePhotoDataUrl || cleanPhoto || '',
         detectedCountry: desiredCountry,
@@ -2802,15 +2812,22 @@ export const firestoreService = {
         ? formatPhoneWithPlus91(matched.whatsapp)
         : '';
 
+    const normalizedIndianDigits = isValidIndianPhone(cleanPhone)
+      ? normalizeIndianPhoneDigits(cleanPhone)
+      : '';
+
     const client: Client = stripUndefinedDeep({
       ...(matched || {}),
       id,
       name: cleanName,
       email: cleanEmail || matched?.email || '',
       authUid: cleanUid,
+      authProvider: matched?.authProvider || 'google',
       profileCompleted: true,
       detectedCountry: resolvedCountry,
       mobile: cleanPhone,
+      phone: cleanPhone || matched?.phone || '',
+      normalizedPhone: normalizedIndianDigits || matched?.normalizedPhone || undefined,
       whatsapp: existingCleanWhatsapp || cleanPhone,
       address: matched?.address || '',
       city: matched?.city || '',
@@ -2870,7 +2887,13 @@ export const firestoreService = {
     }
     const formattedPhone = `+91${phone10}`;
     const internalAliasEmail = phoneToInternalAuthEmail(phone10);
-    const cleanRecovery = String(recoveryEmail || '').trim().toLowerCase();
+    const cleanRecovery = normalizeRecoveryEmail(recoveryEmail || '');
+    if (
+      cleanRecovery &&
+      (!isValidRecoveryEmail(cleanRecovery) || isInternalCustomerAuthEmail(cleanRecovery))
+    ) {
+      throw new Error('Please enter a valid email address or leave it blank.');
+    }
 
     let allClients: Client[] = [];
     try {
@@ -2882,6 +2905,7 @@ export const firestoreService = {
 
     const matched = allClients.find(
       (c) =>
+        c.normalizedPhone === phone10 ||
         normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
         phoneNumbersMatch(c.mobile, formattedPhone) ||
         phoneNumbersMatch(c.whatsapp, formattedPhone)
@@ -2896,17 +2920,29 @@ export const firestoreService = {
       throw new Error('This mobile number is already registered. Please log in.');
     }
 
+    if (
+      matched &&
+      matched.authUid &&
+      (matched.authProvider === 'google' ||
+        (Boolean(matched.email) && !isInternalCustomerAuthEmail(matched.authEmail || '')))
+    ) {
+      throw new Error(
+        'This mobile number is already linked to a Google Sign-In account. Please tap Continue with Google to sign in.'
+      );
+    }
+
     if (cleanRecovery) {
       const recoveryTaken = allClients.find(
         (c) =>
           c.id !== matched?.id &&
-          c.authProvider === 'phone_password' &&
-          (String(c.recoveryEmail || '').trim().toLowerCase() === cleanRecovery ||
-            String(c.authEmail || '').trim().toLowerCase() === cleanRecovery)
+          (c.authProvider === 'phone_password' || Boolean(c.passwordHash)) &&
+          (normalizeRecoveryEmail(c.recoveryEmail || '') === cleanRecovery ||
+            normalizeRecoveryEmail(c.email || '') === cleanRecovery ||
+            normalizeRecoveryEmail(c.authEmail || '') === cleanRecovery)
       );
       if (recoveryTaken) {
         throw new Error(
-          'This recovery email is already linked to another account. Please use a different email or leave it blank.'
+          'This email is already linked to another customer account. Please use a different email or leave it blank.'
         );
       }
     }
@@ -2934,20 +2970,16 @@ export const firestoreService = {
       handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
     }
 
+    const matchesPhone = (c: Client) =>
+      c.normalizedPhone === phone10 ||
+      normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+      phoneNumbersMatch(c.mobile, formattedPhone) ||
+      phoneNumbersMatch(c.whatsapp, formattedPhone);
+
     const matched =
-      allClients.find(
-        (c) =>
-          c.authProvider === 'phone_password' &&
-          (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
-            phoneNumbersMatch(c.mobile, formattedPhone) ||
-            phoneNumbersMatch(c.whatsapp, formattedPhone))
-      ) ||
-      allClients.find(
-        (c) =>
-          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
-          phoneNumbersMatch(c.mobile, formattedPhone) ||
-          phoneNumbersMatch(c.whatsapp, formattedPhone)
-      ) ||
+      allClients.find((c) => c.authProvider === 'phone_password' && matchesPhone(c)) ||
+      allClients.find((c) => Boolean(c.passwordHash) && matchesPhone(c)) ||
+      allClients.find(matchesPhone) ||
       null;
 
     const candidates: string[] = [];
@@ -2975,27 +3007,39 @@ export const firestoreService = {
   },
 
   async syncPhonePasswordCustomerProfile(payload: {
-    uid: string;
+    uid?: string;
     authEmail: string;
     phone: string;
     name?: string;
     recoveryEmail?: string;
     password?: string;
+    securityQuestion?: string;
+    securityAnswer?: string;
     referredBy?: string;
     mode: 'signup' | 'login';
   }): Promise<Client> {
-    const cleanUid = String(payload.uid || '').trim();
-    const cleanAuthEmail = String(payload.authEmail || '').trim().toLowerCase();
     const phone10 = normalizeIndianPhoneDigits(payload.phone);
-    if (!cleanUid) {
-      throw new Error('Authentication session is missing. Please try again.');
-    }
     if (!isValidIndianPhone(phone10)) {
       throw new Error('Please enter a valid 10-digit Indian mobile number.');
+    }
+    const cleanUid =
+      String(payload.uid || '').trim() ||
+      (payload.mode === 'signup' ? `phone-${phone10}` : '');
+    const cleanAuthEmail = String(payload.authEmail || '').trim().toLowerCase();
+    if (!cleanUid) {
+      throw new Error('Authentication session is missing. Please try again.');
     }
 
     const formattedPhone = `+91${phone10}`;
     const cleanRecoveryEmail = normalizeRecoveryEmail(payload.recoveryEmail || '');
+    if (
+      cleanRecoveryEmail &&
+      (!isValidRecoveryEmail(cleanRecoveryEmail) ||
+        isInternalCustomerAuthEmail(cleanRecoveryEmail))
+    ) {
+      throw new Error('Please enter a valid email address or leave it blank.');
+    }
+
     const rawName = String(payload.name || '').trim();
     const nameCheck = rawName ? validateEnglishName(rawName, 'Full Name') : null;
     if (payload.mode === 'signup' && (!nameCheck || !nameCheck.valid)) {
@@ -3014,6 +3058,7 @@ export const firestoreService = {
       allClients.find((c) => c.authUid === cleanUid) ||
       allClients.find(
         (c) =>
+          c.normalizedPhone === phone10 ||
           normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
           phoneNumbersMatch(c.mobile, formattedPhone) ||
           phoneNumbersMatch(c.whatsapp, formattedPhone)
@@ -3026,6 +3071,7 @@ export const firestoreService = {
       matched.authProvider === 'phone_password' &&
       matched.phone === formattedPhone &&
       matched.mobile === formattedPhone &&
+      matched.normalizedPhone === phone10 &&
       matched.authEmail === cleanAuthEmail &&
       matched.profileCompleted === true
     ) {
@@ -3092,11 +3138,24 @@ export const firestoreService = {
       nextPasswordResetAuthPending = false;
     }
 
+    let nextSecurityQuestion = matched?.securityQuestion;
+    let nextSecurityAnswerSalt = matched?.securityAnswerSalt;
+    let nextSecurityAnswerHash = matched?.securityAnswerHash;
+    const cleanSecQuestion = String(payload.securityQuestion || '').trim().slice(0, 180);
+    const cleanSecAnswer = normalizeSecurityAnswer(payload.securityAnswer || '');
+    if (payload.mode === 'signup' && cleanSecAnswer.length >= 2 && cleanSecQuestion) {
+      const hashedAnswer = await hashCustomerPassword(cleanSecAnswer);
+      nextSecurityQuestion = cleanSecQuestion;
+      nextSecurityAnswerSalt = hashedAnswer.salt;
+      nextSecurityAnswerHash = hashedAnswer.hash;
+    }
+
     const client: Client = stripUndefinedDeep({
       ...(matched || {}),
       id,
       name: finalName,
       phone: formattedPhone,
+      normalizedPhone: phone10,
       mobile: formattedPhone,
       whatsapp: existingCleanWhatsapp || formattedPhone,
       email: inferredRecoveryEmail || existingRealEmail || '',
@@ -3109,6 +3168,9 @@ export const firestoreService = {
       passwordHash: nextPasswordHash,
       passwordUpdatedAt: nextPasswordUpdatedAt,
       passwordResetAuthPending: nextPasswordResetAuthPending,
+      securityQuestion: nextSecurityQuestion,
+      securityAnswerSalt: nextSecurityAnswerSalt,
+      securityAnswerHash: nextSecurityAnswerHash,
       address: matched?.address || '',
       city: matched?.city || '',
       state: matched?.state || '',
@@ -3157,20 +3219,16 @@ export const firestoreService = {
       handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
     }
 
+    const matchesPhone = (c: Client) =>
+      c.normalizedPhone === phone10 ||
+      normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+      phoneNumbersMatch(c.mobile, formattedPhone) ||
+      phoneNumbersMatch(c.whatsapp, formattedPhone);
+
     const matched =
-      allClients.find(
-        (c) =>
-          c.authProvider === 'phone_password' &&
-          (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
-            phoneNumbersMatch(c.mobile, formattedPhone) ||
-            phoneNumbersMatch(c.whatsapp, formattedPhone))
-      ) ||
-      allClients.find(
-        (c) =>
-          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
-          phoneNumbersMatch(c.mobile, formattedPhone) ||
-          phoneNumbersMatch(c.whatsapp, formattedPhone)
-      );
+      allClients.find((c) => c.authProvider === 'phone_password' && matchesPhone(c)) ||
+      allClients.find((c) => Boolean(c.passwordHash) && matchesPhone(c)) ||
+      allClients.find(matchesPhone);
 
     if (!matched || !matched.passwordHash) {
       throw new Error('Incorrect mobile number or password.');
@@ -3191,14 +3249,29 @@ export const firestoreService = {
   async lookupCustomerPasswordRecoveryTarget(rawIdentifier: string): Promise<
     | {
         canSendReset: true;
+        mode: 'email_otp';
         clientId: string;
         phone10: string;
         resetEmail: string;
         maskedEmail: string;
       }
     | {
+        canSendReset: true;
+        mode: 'non_email_verify';
+        clientId: string;
+        phone10: string;
+        maskedPhone: string;
+        hasSecurityQuestion: boolean;
+        securityQuestionLabel: string;
+        hasPinCode: boolean;
+        hasCity: boolean;
+        hasRecentOrder: boolean;
+        isLocked: boolean;
+        lockMinutesRemaining: number;
+      }
+    | {
         canSendReset: false;
-        reason: 'not_found' | 'no_recovery_email' | 'google_account';
+        reason: 'not_found' | 'google_account';
         maskedEmail?: string;
       }
   > {
@@ -3218,11 +3291,8 @@ export const firestoreService = {
     let matched: Client | undefined;
     if (trimmed.includes('@')) {
       const cleanEmail = normalizeRecoveryEmail(trimmed);
-      if (!isValidRecoveryEmail(cleanEmail)) {
+      if (!isValidRecoveryEmail(cleanEmail) || isInternalCustomerAuthEmail(cleanEmail)) {
         throw new Error('Please enter a valid recovery email address.');
-      }
-      if (isInternalCustomerAuthEmail(cleanEmail)) {
-        return { canSendReset: false, reason: 'no_recovery_email' };
       }
       matched =
         allClients.find(
@@ -3246,20 +3316,16 @@ export const firestoreService = {
         );
       }
       const formattedPhone = `+91${phone10}`;
+      const matchesPhone = (c: Client) =>
+        c.normalizedPhone === phone10 ||
+        normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+        phoneNumbersMatch(c.mobile, formattedPhone) ||
+        phoneNumbersMatch(c.whatsapp, formattedPhone);
+
       matched =
-        allClients.find(
-          (c) =>
-            c.authProvider === 'phone_password' &&
-            (normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
-              phoneNumbersMatch(c.mobile, formattedPhone) ||
-              phoneNumbersMatch(c.whatsapp, formattedPhone))
-        ) ||
-        allClients.find(
-          (c) =>
-            normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
-            phoneNumbersMatch(c.mobile, formattedPhone) ||
-            phoneNumbersMatch(c.whatsapp, formattedPhone)
-        );
+        allClients.find((c) => c.authProvider === 'phone_password' && matchesPhone(c)) ||
+        allClients.find((c) => Boolean(c.passwordHash) && matchesPhone(c)) ||
+        allClients.find(matchesPhone);
     }
 
     if (!matched) {
@@ -3291,18 +3357,500 @@ export const firestoreService = {
       };
     }
 
-    if (!candidateRecovery) {
-      return { canSendReset: false, reason: 'no_recovery_email' };
+    const rawPhoneDigits = normalizeIndianPhoneDigits(
+      matched.normalizedPhone || matched.phone || matched.mobile || ''
+    );
+    const phone10 = isValidIndianPhone(rawPhoneDigits) ? rawPhoneDigits : '';
+
+    if (candidateRecovery) {
+      return {
+        canSendReset: true,
+        mode: 'email_otp',
+        clientId: matched.id,
+        phone10,
+        resetEmail: candidateRecovery,
+        maskedEmail: maskEmailForDisplay(candidateRecovery),
+      };
     }
 
-    const phone10 = normalizeIndianPhoneDigits(matched.phone || matched.mobile || '');
+    // No email linked on this account -> inspect available non-email verification signals
+    // without exposing any stored PII (city, PIN, order number, or name) to the UI.
+    const hasSecurityQuestion = Boolean(
+      String(matched.securityQuestion || '').trim() &&
+        String(matched.securityAnswerHash || '').trim()
+    );
+    const hasPinCode = String(matched.pinCode || '').trim().length >= 4;
+    const hasCity = String(matched.city || '').trim().length >= 2;
+
+    let hasRecentOrder = false;
+    try {
+      const ordersByClient = await getDocs(
+        query(collection(db, ORDERS_COL), where('clientId', '==', matched.id))
+      );
+      if (!ordersByClient.empty) {
+        hasRecentOrder = true;
+      } else if (phone10) {
+        const ordersByPhone = await getDocs(
+          query(collection(db, ORDERS_COL), where('normalizedPhone', '==', phone10))
+        );
+        hasRecentOrder = !ordersByPhone.empty;
+      }
+    } catch {
+      hasRecentOrder = false;
+    }
+
+    const lockedUntilMs = Date.parse(matched.recoveryLockedUntil || '');
+    const nowMs = Date.now();
+    const isLocked = Number.isFinite(lockedUntilMs) && lockedUntilMs > nowMs;
+    const lockMinutesRemaining = isLocked
+      ? Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60_000))
+      : 0;
+
     return {
       canSendReset: true,
+      mode: 'non_email_verify',
       clientId: matched.id,
-      phone10: isValidIndianPhone(phone10) ? phone10 : '',
-      resetEmail: candidateRecovery,
-      maskedEmail: maskEmailForDisplay(candidateRecovery),
+      phone10,
+      maskedPhone: maskPhoneForDisplay(phone10 || matched.mobile),
+      hasSecurityQuestion,
+      securityQuestionLabel: hasSecurityQuestion
+        ? String(matched.securityQuestion || '').trim()
+        : '',
+      hasPinCode,
+      hasCity,
+      hasRecentOrder,
+      isLocked,
+      lockMinutesRemaining,
     };
+  },
+
+  async verifyAndResetCustomerPasswordWithoutEmail(payload: {
+    clientId?: string;
+    phone: string;
+    fullName: string;
+    securityAnswer?: string;
+    accountDetail?: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; phone10: string }> {
+    const phone10 = normalizeIndianPhoneDigits(payload.phone);
+    if (!isValidIndianPhone(phone10)) {
+      throw new Error('Please enter your valid 10-digit registered mobile number.');
+    }
+    const cleanInputName = normalizeSecurityAnswer(payload.fullName || '');
+    if (cleanInputName.length < 2) {
+      throw new Error('Please enter your registered full name.');
+    }
+    const cleanNewPassword = String(payload.newPassword || '').trim();
+    if (cleanNewPassword.length < 6) {
+      throw new Error('New password must be at least 6 characters long.');
+    }
+
+    const formattedPhone = `+91${phone10}`;
+    let matched: Client | undefined;
+    try {
+      if (payload.clientId) {
+        const directSnap = await getDoc(
+          doc(db, CLIENTS_COL, String(payload.clientId).trim())
+        );
+        if (directSnap.exists()) {
+          matched = directSnap.data() as Client;
+        }
+      }
+      if (!matched) {
+        const snap = await getDocs(collection(db, CLIENTS_COL));
+        const allClients = snap.docs.map((d) => d.data() as Client);
+        const matchesPhone = (c: Client) =>
+          c.normalizedPhone === phone10 ||
+          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+          phoneNumbersMatch(c.mobile, formattedPhone) ||
+          phoneNumbersMatch(c.whatsapp, formattedPhone);
+        matched =
+          allClients.find((c) => c.authProvider === 'phone_password' && matchesPhone(c)) ||
+          allClients.find(matchesPhone);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    if (!matched) {
+      throw new Error('No customer account matches that mobile number.');
+    }
+
+    const lockedUntilMs = Date.parse(matched.recoveryLockedUntil || '');
+    if (Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
+      const waitMins = Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 60_000));
+      throw new Error(
+        `Too many failed verification attempts. Please wait ${waitMins} minute${waitMins === 1 ? '' : 's'} or contact Glamour Galleria support.`
+      );
+    }
+
+    const recordPhoneMatches =
+      matched.normalizedPhone === phone10 ||
+      normalizeIndianPhoneDigits(matched.phone || matched.mobile || '') === phone10 ||
+      phoneNumbersMatch(matched.mobile, formattedPhone) ||
+      phoneNumbersMatch(matched.whatsapp, formattedPhone);
+
+    const recordNameMatches =
+      normalizeSecurityAnswer(matched.name || '') === cleanInputName;
+
+    const hasSecurityQuestion = Boolean(
+      String(matched.securityQuestion || '').trim() &&
+        String(matched.securityAnswerHash || '').trim()
+    );
+
+    let secondaryCheckPassed = false;
+    if (hasSecurityQuestion) {
+      const cleanSecAns = normalizeSecurityAnswer(payload.securityAnswer || '');
+      if (!cleanSecAns) {
+        throw new Error('Please enter the answer to your account security question.');
+      }
+      secondaryCheckPassed = await verifyCustomerPassword(
+        cleanSecAns,
+        matched.securityAnswerSalt,
+        matched.securityAnswerHash
+      );
+    } else {
+      const rawDetail = String(payload.accountDetail || '').trim();
+      if (!rawDetail) {
+        throw new Error(
+          'Please enter your saved PIN code, delivery city, or a recent order number.'
+        );
+      }
+      const normDetail = normalizeSecurityAnswer(rawDetail);
+      const pinMatches =
+        Boolean(String(matched.pinCode || '').trim()) &&
+        String(matched.pinCode || '').trim() === rawDetail.replace(/\s+/g, '');
+      const cityMatches =
+        Boolean(String(matched.city || '').trim()) &&
+        normalizeSecurityAnswer(matched.city || '') === normDetail;
+
+      let orderMatches = false;
+      if (!pinMatches && !cityMatches) {
+        try {
+          const cleanOrderRef = rawDetail.replace(/\s+/g, '').toUpperCase();
+          const ordersByClient = await getDocs(
+            query(collection(db, ORDERS_COL), where('clientId', '==', matched.id))
+          );
+          const candidateOrders = ordersByClient.docs.map((d) => d.data() as CustomerOrder);
+          if (candidateOrders.length === 0 && phone10) {
+            const ordersByPhone = await getDocs(
+              query(collection(db, ORDERS_COL), where('normalizedPhone', '==', phone10))
+            );
+            candidateOrders.push(
+              ...ordersByPhone.docs.map((d) => d.data() as CustomerOrder)
+            );
+          }
+          orderMatches = candidateOrders.some(
+            (ord) =>
+              String(ord.orderNumber || '').trim().toUpperCase() === cleanOrderRef
+          );
+        } catch {
+          orderMatches = false;
+        }
+      }
+
+      secondaryCheckPassed = pinMatches || cityMatches || orderMatches;
+    }
+
+    const now = new Date().toISOString();
+    if (!recordPhoneMatches || !recordNameMatches || !secondaryCheckPassed) {
+      const nextAttempts = Math.max(0, Number(matched.recoveryFailedAttempts) || 0) + 1;
+      const reachedLimit = nextAttempts >= 5;
+      const nextLockIso = reachedLimit
+        ? new Date(Date.now() + 15 * 60_000).toISOString()
+        : undefined;
+      try {
+        await setDoc(
+          doc(db, CLIENTS_COL, matched.id),
+          stripUndefinedDeep({
+            ...matched,
+            recoveryFailedAttempts: reachedLimit ? 0 : nextAttempts,
+            recoveryLockedUntil: nextLockIso,
+            updatedAt: now,
+          })
+        );
+      } catch {
+        // ignore secondary telemetry update failure
+      }
+      if (reachedLimit) {
+        throw new Error(
+          'Too many failed verification attempts. Self-service recovery is paused for 15 minutes — please try again later or contact store support.'
+        );
+      }
+      const remaining = 5 - nextAttempts;
+      throw new Error(
+        `Verification details did not match our records (${remaining} attempt${remaining === 1 ? '' : 's'} remaining).`
+      );
+    }
+
+    const { salt, hash } = await hashCustomerPassword(cleanNewPassword);
+    const updated: Client = stripUndefinedDeep({
+      ...matched,
+      phone: formattedPhone,
+      normalizedPhone: phone10,
+      mobile: matched.mobile || formattedPhone,
+      passwordSalt: salt,
+      passwordHash: hash,
+      runningPasswordEnc: '',
+      passwordUpdatedAt: now,
+      passwordResetAuthPending: true,
+      recoveryFailedAttempts: 0,
+      recoveryLockedUntil: '',
+      recoveryVerifiedAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(doc(db, CLIENTS_COL, matched.id), updated);
+      return { ok: true, phone10 };
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `${CLIENTS_COL}/${matched.id}`
+      );
+    }
+  },
+
+  async submitNonEmailPasswordRecoveryRequest(payload: {
+    clientId?: string;
+    phone: string;
+    fullName: string;
+  }): Promise<{ ok: boolean; phone10: string; whatsappUrl: string }> {
+    const phone10 = normalizeIndianPhoneDigits(payload.phone);
+    if (!isValidIndianPhone(phone10)) {
+      throw new Error('Please enter your valid 10-digit registered mobile number.');
+    }
+    const cleanInputName = normalizeSecurityAnswer(payload.fullName || '');
+    if (cleanInputName.length < 2) {
+      throw new Error('Please enter your registered full name.');
+    }
+
+    const formattedPhone = `+91${phone10}`;
+    let matched: Client | undefined;
+    try {
+      if (payload.clientId) {
+        const directSnap = await getDoc(
+          doc(db, CLIENTS_COL, String(payload.clientId).trim())
+        );
+        if (directSnap.exists()) {
+          matched = directSnap.data() as Client;
+        }
+      }
+      if (!matched) {
+        const snap = await getDocs(collection(db, CLIENTS_COL));
+        const allClients = snap.docs.map((d) => d.data() as Client);
+        const matchesPhone = (c: Client) =>
+          c.normalizedPhone === phone10 ||
+          normalizeIndianPhoneDigits(c.phone || c.mobile) === phone10 ||
+          phoneNumbersMatch(c.mobile, formattedPhone) ||
+          phoneNumbersMatch(c.whatsapp, formattedPhone);
+        matched =
+          allClients.find((c) => c.authProvider === 'phone_password' && matchesPhone(c)) ||
+          allClients.find(matchesPhone);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    if (!matched) {
+      throw new Error('No customer account matches that mobile number.');
+    }
+
+    const lockedUntilMs = Date.parse(matched.recoveryLockedUntil || '');
+    if (Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
+      const waitMins = Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 60_000));
+      throw new Error(
+        `Too many failed attempts. Please wait ${waitMins} minute${waitMins === 1 ? '' : 's'} or message store WhatsApp directly.`
+      );
+    }
+
+    const now = new Date().toISOString();
+    const nameMatches = normalizeSecurityAnswer(matched.name || '') === cleanInputName;
+    if (!nameMatches) {
+      const nextAttempts = Math.max(0, Number(matched.recoveryFailedAttempts) || 0) + 1;
+      const reachedLimit = nextAttempts >= 5;
+      const nextLockIso = reachedLimit
+        ? new Date(Date.now() + 15 * 60_000).toISOString()
+        : undefined;
+      try {
+        await setDoc(
+          doc(db, CLIENTS_COL, matched.id),
+          stripUndefinedDeep({
+            ...matched,
+            recoveryFailedAttempts: reachedLimit ? 0 : nextAttempts,
+            recoveryLockedUntil: nextLockIso,
+            updatedAt: now,
+          })
+        );
+      } catch {
+        // ignore secondary telemetry update failure
+      }
+      throw new Error('Registered full name did not match this mobile number.');
+    }
+
+    const chatId = `chat-phone-${phone10}`;
+    const chatRef = doc(db, SUPPORT_CHATS_COL, chatId);
+    const requestMessage: SupportChatMessage = {
+      id: `msg-${crypto.randomUUID()}`,
+      senderRole: 'customer',
+      senderName: matched.name,
+      text: `Password Recovery Verification Request (No Email Linked) — Customer confirmed registered phone (${formattedPhone}) and full name (${matched.name}). Please verify and help reset password.`,
+      createdAt: now,
+    };
+
+    try {
+      const existingChat = await getDoc(chatRef);
+      if (existingChat.exists()) {
+        const data = existingChat.data() as SupportChatThread;
+        const msgs = Array.isArray(data.messages) ? [...data.messages, requestMessage] : [requestMessage];
+        await setDoc(
+          chatRef,
+          stripUndefinedDeep({
+            ...data,
+            clientId: matched.id,
+            customerName: matched.name,
+            customerPhone: formattedPhone,
+            normalizedPhone: phone10,
+            lastMessage: requestMessage.text.slice(0, 180),
+            lastSenderRole: 'customer',
+            unreadForAdmin: (Number(data.unreadForAdmin) || 0) + 1,
+            messages: msgs.slice(-80),
+            updatedAt: now,
+          })
+        );
+      } else {
+        await setDoc(
+          chatRef,
+          stripUndefinedDeep({
+            id: chatId,
+            clientId: matched.id,
+            customerName: matched.name,
+            customerPhone: formattedPhone,
+            normalizedPhone: phone10,
+            lastMessage: requestMessage.text.slice(0, 180),
+            lastSenderRole: 'customer',
+            unreadForAdmin: 1,
+            unreadForCustomer: 0,
+            messages: [requestMessage],
+            createdAt: now,
+            updatedAt: now,
+          })
+        );
+      }
+
+      await setDoc(
+        doc(db, CLIENTS_COL, matched.id),
+        stripUndefinedDeep({
+          ...matched,
+          recoveryFailedAttempts: 0,
+          recoveryLockedUntil: '',
+          recoveryRequestSubmittedAt: now,
+          updatedAt: now,
+        })
+      );
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${SUPPORT_CHATS_COL}/${chatId}`
+      );
+    }
+
+    return {
+      ok: true,
+      phone10,
+      whatsappUrl: buildForgotPasswordWhatsAppUrl(formattedPhone, matched.name),
+    };
+  },
+
+  async updateCustomerRecoverySettings(
+    clientId: string,
+    payload: {
+      recoveryEmail?: string;
+      securityQuestion?: string;
+      securityAnswer?: string;
+    }
+  ): Promise<Client> {
+    const cleanId = String(clientId || '').trim();
+    if (!cleanId) throw new Error('Customer account not found.');
+
+    const cleanRecoveryEmail = normalizeRecoveryEmail(payload.recoveryEmail || '');
+    if (
+      cleanRecoveryEmail &&
+      (!isValidRecoveryEmail(cleanRecoveryEmail) ||
+        isInternalCustomerAuthEmail(cleanRecoveryEmail))
+    ) {
+      throw new Error('Please enter a valid recovery email address or leave it blank.');
+    }
+
+    const cleanSecQuestion = String(payload.securityQuestion || '').trim().slice(0, 180);
+    const cleanSecAnswer = normalizeSecurityAnswer(payload.securityAnswer || '');
+    if (cleanSecAnswer && cleanSecAnswer.length < 2) {
+      throw new Error('Security answer must be at least 2 characters long.');
+    }
+
+    const ref = doc(db, CLIENTS_COL, cleanId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Customer account not found.');
+      const existing = snap.data() as Client;
+
+      if (cleanRecoveryEmail) {
+        const allSnap = await getDocs(collection(db, CLIENTS_COL));
+        const taken = allSnap.docs
+          .map((d) => d.data() as Client)
+          .find(
+            (c) =>
+              c.id !== cleanId &&
+              (c.authProvider === 'phone_password' || Boolean(c.passwordHash)) &&
+              (normalizeRecoveryEmail(c.recoveryEmail || '') === cleanRecoveryEmail ||
+                normalizeRecoveryEmail(c.email || '') === cleanRecoveryEmail)
+          );
+        if (taken) {
+          throw new Error('This email address is already linked to another customer account.');
+        }
+      }
+
+      let nextSecQ = existing.securityQuestion;
+      let nextSecSalt = existing.securityAnswerSalt;
+      let nextSecHash = existing.securityAnswerHash;
+      if (cleanSecAnswer && cleanSecQuestion) {
+        const hashed = await hashCustomerPassword(cleanSecAnswer);
+        nextSecQ = cleanSecQuestion;
+        nextSecSalt = hashed.salt;
+        nextSecHash = hashed.hash;
+      }
+
+      const now = new Date().toISOString();
+      const updated: Client = stripUndefinedDeep({
+        ...existing,
+        recoveryEmail:
+          payload.recoveryEmail !== undefined
+            ? cleanRecoveryEmail
+            : existing.recoveryEmail,
+        email:
+          payload.recoveryEmail !== undefined
+            ? cleanRecoveryEmail || ''
+            : existing.email,
+        securityQuestion: nextSecQ,
+        securityAnswerSalt: nextSecSalt,
+        securityAnswerHash: nextSecHash,
+        updatedAt: now,
+      });
+
+      await setDoc(ref, updated);
+      return updated;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('Customer account not found') ||
+          error.message.includes('already linked'))
+      ) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${cleanId}`);
+    }
   },
 
   async updateCustomerFavorites(

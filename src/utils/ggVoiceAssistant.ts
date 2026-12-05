@@ -1285,7 +1285,7 @@ function buildFaqResponse<T extends GgVoiceProductItem>(
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
-  // Account Creation, Google Sign-In, Phone/Password, & Email OTP Recovery
+  // Account Creation, Google Sign-In, Phone/Password, & Conditional Password Recovery
   if (
     /\b(login|log in|sign in|signup|sign up|register|create account|open account|forgot password|reset password|otp|google sign|phone login)\b/i.test(
       lower
@@ -1298,10 +1298,10 @@ function buildFaqResponse<T extends GgVoiceProductItem>(
     const reply = customPhrase
       ? customPhrase.account
       : lang === 'hi-IN'
-      ? 'glamourgalleria.top पर आप Google Sign-In से एक क्लिक में, या अपने फ़ोन नंबर और पासवर्ड से नया अकाउंट बना सकते हैं। पासवर्ड भूलने पर Email OTP से रीसेट भी हो जाता है, और अकाउंट में आपको GG PASS (₹99 / 28 दिन फ्री डिलीवरी), Offers Mail व My Orders हिस्ट्री भी मिलती है।'
+      ? 'glamourgalleria.top पर आप Google Sign-In से एक क्लिक में, या अपने मोबाइल नंबर, पासवर्ड और वैकल्पिक ईमेल (बिना किसी sign-up OTP के) से अकाउंट बना सकते हैं। पासवर्ड भूलने पर लिंक्ड ईमेल हो तो Email OTP और ईमेल न होने पर मोबाइल + अकाउंट/सिक्योरिटी वेरिफिकेशन से पासवर्ड रीसेट हो जाता है।'
       : lang === 'bn-IN'
-      ? 'glamourgalleria.top-এ আপনি Google Sign-In দিয়ে এক ক্লিকে, অথবা ফোন নম্বর ও পাসওয়ার্ড দিয়ে সহজেই অ্যাকাউন্ট খুলতে পারবেন (পাসওয়ার্ড ভুলে গেলে Email OTP দিয়ে রিসেট করা যায়)। অ্যাকাউন্ট থেকে GG PASS (₹99 / ২৮ দিন ফ্রি ডেলিভারি), Offers Mail ও My Orders-এর অর্ডার হিস্ট্রিও পাবেন।'
-      : 'You can create an account or sign in easily on glamourgalleria.top via Google Sign-In or Phone & Password, with Email OTP recovery if you forget your password. Your account also unlocks GG PASS (₹99 for 28 days Free Delivery), Offers Mail, and order history in My Orders.';
+      ? 'glamourgalleria.top-এ আপনি Google Sign-In দিয়ে এক ক্লিকে, অথবা মোবাইল নম্বর, পাসওয়ার্ড ও ঐচ্ছিক ইমেইল দিয়ে (সাইন-আপে কোনো OTP ছাড়াই) অ্যাকাউন্ট খুলতে পারবেন। পাসওয়ার্ড ভুলে গেলে ইমেইল যুক্ত থাকলে Email OTP, আর ইমেইল না থাকলে মোবাইল নম্বর ও অ্যাকাউন্ট/সিকিউরিটি যাচাইয়ের মাধ্যমে সহজেই পাসওয়ার্ড রিসেট করা যায়।'
+      : 'You can sign in with Google or create an account using your mobile number, password, and an optional email (no OTP required during sign-up). If you forget your password, linked-email accounts verify via Email OTP while accounts without an email use mobile + account or security verification.';
     return { action: 'faq', spokenReply: reply, displayReply: reply };
   }
 
