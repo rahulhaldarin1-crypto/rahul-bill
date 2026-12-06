@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
-import { isAdminOnlyAppMode } from '../utils/appMode';
+import { isAdminOnlyAppMode, isStandaloneGgMessageHost } from '../utils/appMode';
 
 interface PWAInstallButtonProps {
   variant?: 'menu-card' | 'header-chip';
@@ -15,11 +15,22 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const adminMode = isAdminOnlyAppMode();
-  const appTitle = adminMode ? 'GG Admin App' : 'Glamour Galleria App';
-  const appShortTitle = adminMode ? 'GG Admin' : 'Glamour Galleria';
+  const messageMode = isStandaloneGgMessageHost();
+  const appTitle = adminMode
+    ? 'GG Admin App'
+    : messageMode
+      ? 'GG MESSAGE'
+      : 'Glamour Galleria App';
+  const appShortTitle = adminMode
+    ? 'GG Admin'
+    : messageMode
+      ? 'GG MESSAGE'
+      : 'Glamour Galleria';
   const installSubtext = adminMode
     ? 'Add to home screen for fast full-screen Admin access'
-    : 'Add to home screen for fast full-screen shopping';
+    : messageMode
+      ? 'Install GG MESSAGE for instant chats & calls'
+      : 'Add to home screen for fast full-screen shopping';
 
   if (isInstalled) {
     return null;
@@ -37,8 +48,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         }}
         title={`Install ${appTitle}`}
         className={`${
-          adminMode ? 'inline-flex' : 'hidden sm:inline-flex'
-        } items-center gap-1.5 rounded-full border border-[#D8B4FE] bg-[#FAF5FF] px-3 py-1.5 text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#F3E8FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
+          adminMode || messageMode ? 'inline-flex' : 'hidden sm:inline-flex'
+        } items-center gap-1.5 rounded-full border ${
+          messageMode
+            ? 'border-[#0F4C5C]/25 bg-[#F0FDFA] text-[#0F4C5C] hover:border-[#0F4C5C] hover:bg-[#CCFBF1]/60'
+            : 'border-[#D8B4FE] bg-[#FAF5FF] text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#F3E8FF]'
+        } px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
       >
         <Download className="w-3.5 h-3.5" />
         <span>Install App</span>

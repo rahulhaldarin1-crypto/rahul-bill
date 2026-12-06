@@ -4,14 +4,21 @@
  * are never served stale or corrupted with an HTML fallback.
  */
 
-const CACHE_NAME = 'glamour-galleria-shell-v3';
+const CACHE_NAME = 'glamour-galleria-shell-v4';
 const SHELL_URLS = [
   '/manifest.json',
   '/manifest-admin.json',
+  '/manifest-message.json',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
+  '/gg-message-logo.png',
+  '/gg-message-192x192.png',
+  '/gg-message-512x512.png',
+  '/gg-message-maskable-512x512.png',
+  '/gg-message-apple-touch-icon.png',
+  '/gg-message-og.png',
   '/icon.svg',
 ];
 
@@ -124,7 +131,11 @@ self.addEventListener('fetch', (event) => {
 
   // Same-origin manifest & PWA icons
   const url = new URL(request.url);
-  if (url.pathname === '/manifest.json' || url.pathname === '/manifest-admin.json') {
+  if (
+    url.pathname === '/manifest.json' ||
+    url.pathname === '/manifest-admin.json' ||
+    url.pathname === '/manifest-message.json'
+  ) {
     event.respondWith(
       fetch(request)
         .then((response) => {

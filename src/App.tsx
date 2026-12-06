@@ -287,12 +287,33 @@ export default function App() {
 
     if (standaloneMessageMode) {
       document.title = 'GG MESSAGE - Glamour Galleria';
-      const iconLinks = document.head.querySelectorAll<HTMLLinkElement>(
-        'link[rel="icon"], link[rel="apple-touch-icon"]'
-      );
+      const manifestLink = document.head.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+      if (manifestLink) {
+        manifestLink.href = '/manifest-message.json';
+      }
+      const iconLinks = document.head.querySelectorAll<HTMLLinkElement>('link[rel="icon"]');
       iconLinks.forEach((link) => {
-        link.href = '/gg-message-logo.png';
+        link.href = '/gg-message-192x192.png';
+        link.type = 'image/png';
       });
+      const appleIcon = document.head.querySelector<HTMLLinkElement>(
+        'link[rel="apple-touch-icon"]'
+      );
+      if (appleIcon) {
+        appleIcon.href = '/gg-message-apple-touch-icon.png';
+      }
+      const themeMeta = document.head.querySelector<HTMLMetaElement>(
+        'meta[name="theme-color"]'
+      );
+      if (themeMeta) {
+        themeMeta.setAttribute('content', '#0F4C5C');
+      }
+      const appleTitleMeta = document.head.querySelector<HTMLMetaElement>(
+        'meta[name="apple-mobile-web-app-title"]'
+      );
+      if (appleTitleMeta) {
+        appleTitleMeta.setAttribute('content', 'GG MESSAGE');
+      }
     }
   }, [adminOnlyMode, standaloneMessageMode]);
 

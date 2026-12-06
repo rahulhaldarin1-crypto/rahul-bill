@@ -3654,26 +3654,31 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       const ggTitle =
         portalView === 'account'
           ? 'My Profile | GG MESSAGE'
-          : 'GG MESSAGE | Glamour Galleria';
+          : 'GG MESSAGE - Glamour Galleria';
       const ggDesc =
         'Chat with verified Glamour Galleria shoppers, share photos & videos, and place voice or video calls in GG MESSAGE.';
-      const ggImage = `${httpsOrigin}/gg-message-logo.png`;
+      const ggImage = `${httpsOrigin}/gg-message-og.png`;
       const ggUrl = `${httpsOrigin}/`;
       document.title = ggTitle;
       upsertCanonical(ggUrl);
       upsertMeta('name', 'robots', 'noindex, nofollow');
       upsertMeta('name', 'description', ggDesc);
-      upsertMeta('property', 'og:site_name', 'GG MESSAGE - Glamour Galleria');
+      upsertMeta('property', 'og:site_name', 'GG MESSAGE');
       upsertMeta('property', 'og:title', ggTitle);
       upsertMeta('property', 'og:description', ggDesc);
       upsertMeta('property', 'og:type', 'website');
       upsertMeta('property', 'og:url', ggUrl);
       upsertMeta('property', 'og:image', ggImage);
       upsertMeta('property', 'og:image:secure_url', ggImage);
-      upsertMeta('name', 'twitter:card', 'summary');
+      upsertMeta('property', 'og:image:type', 'image/png');
+      upsertMeta('property', 'og:image:width', '800');
+      upsertMeta('property', 'og:image:height', '800');
+      upsertMeta('property', 'og:image:alt', ggTitle);
+      upsertMeta('name', 'twitter:card', 'summary_large_image');
       upsertMeta('name', 'twitter:title', ggTitle);
       upsertMeta('name', 'twitter:description', ggDesc);
       upsertMeta('name', 'twitter:image', ggImage);
+      upsertMeta('name', 'twitter:image:alt', ggTitle);
       upsertJsonLd(null);
       return;
     }

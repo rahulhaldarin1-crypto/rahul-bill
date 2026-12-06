@@ -14,6 +14,10 @@ const DEFAULT_TITLE = 'Glamour Galleria - Online Shopping';
 const DEFAULT_DESCRIPTION =
   "Shop Women's sarees, kurtis, jewellery, Men's apparel & Unisex perfumes at Glamour Galleria. Great prices, quality styles & fast delivery.";
 const DEFAULT_IMAGE_PATH = '/pwa-512x512.png';
+const GG_MESSAGE_TITLE = 'GG MESSAGE - Glamour Galleria';
+const GG_MESSAGE_DESCRIPTION =
+  'Chat with verified Glamour Galleria shoppers, share photos & videos, and place voice or video calls in GG MESSAGE.';
+const GG_MESSAGE_OG_IMAGE_PATH = '/gg-message-og.png';
 const VIDEO_URL_REGEX = /\.(mp4|webm|mov|m4v|ogg|ogv|avi|mkv)(\?.*)?$/i;
 
 const KNOWN_PRODUCT_CATEGORIES = [
@@ -901,8 +905,11 @@ async function getHtmlTemplate(origin: string): Promise<string> {
   return getMinimalFallbackHtml();
 }
 
-function stripExistingSeoMetaTags(html: string): string {
-  return html
+function stripExistingSeoMetaTags(
+  html: string,
+  includeAppShellIcons = false
+): string {
+  let out = html
     .replace(/<title[^>]*>[\s\S]*?<\/title>\s*/gi, '')
     .replace(/<meta[^>]+name=["']description["'][^>]*>\s*/gi, '')
     .replace(/<meta[^>]+name=["']robots["'][^>]*>\s*/gi, '')
@@ -914,6 +921,29 @@ function stripExistingSeoMetaTags(html: string): string {
       /<script[^>]+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi,
       ''
     );
+
+  if (includeAppShellIcons) {
+    out = out
+      .replace(/<link[^>]+rel=["']manifest["'][^>]*>\s*/gi, '')
+      .replace(/<link[^>]+rel=["']apple-touch-icon["'][^>]*>\s*/gi, '')
+      .replace(/<link[^>]+rel=["']icon["'][^>]*>\s*/gi, '')
+      .replace(/<meta[^>]+name=["']theme-color["'][^>]*>\s*/gi, '')
+      .replace(/<meta[^>]+name=["']apple-mobile-web-app-title["'][^>]*>\s*/gi, '');
+  }
+
+  return out;
+}
+
+function isStandaloneGgMessageOrigin(origin: string): boolean {
+  try {
+    const hostname = new URL(origin).hostname.trim().toLowerCase();
+    return (
+      hostname === 'message.glamourgalleria.top' ||
+      hostname.startsWith('message.')
+    );
+  } catch {
+    return false;
+  }
 }
 
 function buildBrowseMetaFromContext(
@@ -996,7 +1026,54 @@ function injectMetaTags(
   origin: string,
   fallbackLogoUrl: string
 ): string {
-  const cleaned = stripExistingSeoMetaTags(baseHtml);
+  const isGgMessageHost = isStandaloneGgMessageOrigin(origin);
+  const cleaned = stripExistingSeoMetaTags(baseHtml, isGgMessageHost);
+
+  if (isGgMessageHost) {
+    const canonicalUrl = `${origin}/`;
+    const ogImgUrl = `${origin}${GG_MESSAGE_OG_IMAGE_PATH}`;
+    const ggTags = [
+      `    <title>${escapeHtmlAttr(GG_MESSAGE_TITLE)}</title>`,
+      `    <meta name="theme-color" content="#0F4C5C" />`,
+      `    <meta name="apple-mobile-web-app-title" content="GG MESSAGE" />`,
+      `    <link rel="manifest" href="/manifest-message.json" />`,
+      `    <link rel="apple-touch-icon" href="/gg-message-apple-touch-icon.png" />`,
+      `    <link rel="icon" type="image/png" sizes="192x192" href="/gg-message-192x192.png" />`,
+      `    <link rel="icon" type="image/png" sizes="512x512" href="/gg-message-512x512.png" />`,
+      `    <meta name="robots" content="noindex, nofollow" />`,
+      `    <meta name="description" content="${escapeHtmlAttr(GG_MESSAGE_DESCRIPTION)}" />`,
+      `    <link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+      `    <meta property="og:locale" content="en_IN" />`,
+      `    <meta property="og:site_name" content="GG MESSAGE" />`,
+      `    <meta property="og:title" content="${escapeHtmlAttr(GG_MESSAGE_TITLE)}" />`,
+      `    <meta property="og:description" content="${escapeHtmlAttr(GG_MESSAGE_DESCRIPTION)}" />`,
+      `    <meta property="og:type" content="website" />`,
+      `    <meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+      `    <meta property="og:image" content="${escapeHtmlAttr(ogImgUrl)}" />`,
+      `    <meta property="og:image:secure_url" content="${escapeHtmlAttr(ogImgUrl)}" />`,
+      `    <meta property="og:image:type" content="image/png" />`,
+      `    <meta property="og:image:width" content="800" />`,
+      `    <meta property="og:image:height" content="800" />`,
+      `    <meta property="og:image:alt" content="${escapeHtmlAttr(GG_MESSAGE_TITLE)}" />`,
+      `    <meta name="twitter:card" content="summary_large_image" />`,
+      `    <meta name="twitter:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+      `    <meta name="twitter:title" content="${escapeHtmlAttr(GG_MESSAGE_TITLE)}" />`,
+      `    <meta name="twitter:description" content="${escapeHtmlAttr(GG_MESSAGE_DESCRIPTION)}" />`,
+      `    <meta name="twitter:image" content="${escapeHtmlAttr(ogImgUrl)}" />`,
+      `    <meta name="twitter:image:alt" content="${escapeHtmlAttr(GG_MESSAGE_TITLE)}" />`,
+    ];
+    const ggBlock = ggTags.join('\n');
+    if (/<meta[^>]+charset=[^>]*>/i.test(cleaned)) {
+      return cleaned.replace(
+        /<meta[^>]+charset=[^>]*>/i,
+        (match) => `${match}\n${ggBlock}`
+      );
+    }
+    if (/<head[^>]*>/i.test(cleaned)) {
+      return cleaned.replace(/<head[^>]*>/i, (match) => `${match}\n${ggBlock}`);
+    }
+    return `${ggBlock}\n${cleaned}`;
+  }
 
   const fallbackDims = detectImageDimensions(fallbackLogoUrl);
   const fallbackImgObj: ResolvedProductImage = {
@@ -1273,19 +1350,26 @@ export default async function handler(
       : [];
     const pathSlug = pathSegments.length > 0 ? pathSegments[pathSegments.length - 1] : '';
 
-    const productKey = String(
-      queryProduct || urlProduct || querySlug || pathSlug || ''
-    ).trim();
-    const browseCtx = productKey ? null : parseBrowseContext(parsedUrl);
+    const isGgMessageHost = isStandaloneGgMessageOrigin(origin);
+    const productKey = isGgMessageHost
+      ? ''
+      : String(queryProduct || urlProduct || querySlug || pathSlug || '').trim();
+    const browseCtx =
+      isGgMessageHost || productKey ? null : parseBrowseContext(parsedUrl);
 
     const [baseHtml, resolved] = await Promise.all([
       getHtmlTemplate(origin),
-      productKey
-        ? resolveProductByKey(productKey, origin)
-        : resolveStoreLogoFallback(origin).then((fallbackLogoUrl) => ({
+      isGgMessageHost
+        ? Promise.resolve({
             product: null,
-            fallbackLogoUrl,
-          })),
+            fallbackLogoUrl: `${origin}${GG_MESSAGE_OG_IMAGE_PATH}`,
+          })
+        : productKey
+          ? resolveProductByKey(productKey, origin)
+          : resolveStoreLogoFallback(origin).then((fallbackLogoUrl) => ({
+              product: null,
+              fallbackLogoUrl,
+            })),
     ]);
 
     const html = injectMetaTags(

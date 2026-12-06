@@ -35,6 +35,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   Client,
   CustomerChatPeer,
@@ -2325,14 +2326,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={onRequestSignIn}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>Sign In</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {standaloneMode && <PWAInstallButton variant="header-chip" />}
+              <button
+                type="button"
+                onClick={onRequestSignIn}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Sign In</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -2384,6 +2388,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
           {loggedInCustomer && (
             <div className="flex items-center gap-2 shrink-0">
+              {standaloneMode && <PWAInstallButton variant="header-chip" />}
               {notifPermission === 'default' && (
                 <button
                   type="button"

@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "GG MESSAGE",
+  "short_name": "GG MESSAGE",
+  "description": "GG MESSAGE by Glamour Galleria — Chat with verified shoppers, share photos & videos, and place voice or video calls.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#FFFFFF",
+  "theme_color": "#0F4C5C",
+  "categories": ["social", "communication"],
+  "icons": [
+    {
+      "src": "/gg-message-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/gg-message-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/gg-message-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
