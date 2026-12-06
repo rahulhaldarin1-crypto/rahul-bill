@@ -35,6 +35,20 @@ export function isAdminOnlyAppMode(): boolean {
   return getAppMode() === 'admin';
 }
 
+export const MAIN_STOREFRONT_ORIGIN = 'https://glamourgalleria.top';
+
+export function isStandaloneGgMessageHost(): boolean {
+  if (isAdminOnlyAppMode()) return false;
+  if (typeof window === 'undefined') return false;
+  const hostname = String(window.location?.hostname || '')
+    .trim()
+    .toLowerCase();
+  return (
+    hostname === 'message.glamourgalleria.top' ||
+    hostname.startsWith('message.')
+  );
+}
+
 export function resolveApiUrl(path: string): string {
   if (!path.startsWith('/')) return path;
   if (isNativeCapacitorApp()) {

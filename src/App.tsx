@@ -74,7 +74,7 @@ import {
   setAdminUnlockedStored,
   setCustomerSessionId,
 } from './utils/adminAuth';
-import { isAdminOnlyAppMode } from './utils/appMode';
+import { isAdminOnlyAppMode, isStandaloneGgMessageHost } from './utils/appMode';
 import { api } from './utils/api';
 import {
   ALL_PRESET_PRODUCT_CATEGORIES,
@@ -95,6 +95,7 @@ interface HistoryEntry {
 
 export default function App() {
   const adminOnlyMode = isAdminOnlyAppMode();
+  const standaloneMessageMode = isStandaloneGgMessageHost();
   const [loading, setLoading] = useState(true);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [workspace, setWorkspace] = useState<WorkspaceData>(createEmptyWorkspace);
@@ -268,24 +269,36 @@ export default function App() {
     selectedClientIdRef.current = selectedClientId;
   }, [route, selectedClientId]);
 
-  // Ensure Admin Mode is never indexed by search engines
+  // Ensure Admin Mode or Standalone GG MESSAGE host sets appropriate document metadata
   useEffect(() => {
-    if (!adminOnlyMode) return;
-    document.title = 'GG Admin Panel - Glamour Galleria';
-    let robotsMeta = document.head.querySelector<HTMLMetaElement>(
-      'meta[name="robots"]'
-    );
-    if (!robotsMeta) {
-      robotsMeta = document.createElement('meta');
-      robotsMeta.setAttribute('name', 'robots');
-      document.head.appendChild(robotsMeta);
+    if (adminOnlyMode) {
+      document.title = 'GG Admin Panel - Glamour Galleria';
+      let robotsMeta = document.head.querySelector<HTMLMetaElement>(
+        'meta[name="robots"]'
+      );
+      if (!robotsMeta) {
+        robotsMeta = document.createElement('meta');
+        robotsMeta.setAttribute('name', 'robots');
+        document.head.appendChild(robotsMeta);
+      }
+      robotsMeta.setAttribute('content', 'noindex, nofollow');
+      return;
     }
-    robotsMeta.setAttribute('content', 'noindex, nofollow');
-  }, [adminOnlyMode]);
+
+    if (standaloneMessageMode) {
+      document.title = 'GG MESSAGE - Glamour Galleria';
+      const iconLinks = document.head.querySelectorAll<HTMLLinkElement>(
+        'link[rel="icon"], link[rel="apple-touch-icon"]'
+      );
+      iconLinks.forEach((link) => {
+        link.href = '/gg-message-logo.png';
+      });
+    }
+  }, [adminOnlyMode, standaloneMessageMode]);
 
   // Seed { view: 'home', path: '/' } before { view: 'product', productId } immediately on direct shared link entry
   useEffect(() => {
-    if (adminOnlyMode) return;
+    if (adminOnlyMode || standaloneMessageMode) return;
     try {
       const existing = window.history.state as { ggType?: string } | null;
       if (
@@ -333,7 +346,7 @@ export default function App() {
     } catch {
       // ignore history errors
     }
-  }, [adminOnlyMode]);
+  }, [adminOnlyMode, standaloneMessageMode]);
 
   // Mobile hardware / browser Back button navigation across Admin Panel routes
   useEffect(() => {
@@ -476,6 +489,15 @@ export default function App() {
         .finally(() => {
           if (active) setLoading(false);
         });
+    } else if (standaloneMessageMode) {
+      // Standalone GG MESSAGE host (message.glamourgalleria.top): load lightweight branding without blocking on storefront catalog
+      setLoading(false);
+      api
+        .fetchPublicSettingsOnly()
+        .then((nextSettings) => {
+          if (active) setCustomerSettings(nextSettings);
+        })
+        .catch(() => undefined);
     } else {
       let realtimeProductsArrived = false;
       let realtimeSettingsArrived = false;
@@ -596,7 +618,7 @@ export default function App() {
       active = false;
       if (unsubscribe) unsubscribe();
     };
-  }, [adminOnlyMode, adminAuthChecked, adminUnlocked, showToast, storefrontRetryNonce]);
+  }, [adminOnlyMode, standaloneMessageMode, adminAuthChecked, adminUnlocked, showToast, storefrontRetryNonce]);
 
   // In Customer Mode, subscribe ONLY to the logged-in customer's own client record, orders, and bills
   useEffect(() => {
@@ -1576,7 +1598,9 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#FDF9FC] flex items-center justify-center">
         <div className="text-sm font-semibold text-[#7E22CE]">
-          Loading Glamour Galleria...
+          {standaloneMessageMode
+            ? 'Loading GG MESSAGE...'
+            : 'Loading Glamour Galleria...'}
         </div>
       </div>
     );
@@ -1585,6 +1609,7 @@ export default function App() {
   if (!adminOnlyMode) {
     return (
       <StartPortal
+        standaloneMessengerOnly={standaloneMessageMode}
         settings={customerSettings}
         paymentSettings={customerPaymentSettings}
         products={sanitizedCustomerProducts}

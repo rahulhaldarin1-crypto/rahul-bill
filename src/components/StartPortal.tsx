@@ -191,8 +191,13 @@ import { ReferEarnView } from './ReferEarnView';
 import { SellerHubView } from './SellerHubView';
 import { SubscriptionPurchaseModal } from './SubscriptionPurchaseModal';
 import { TrackOrderModal } from './TrackOrderModal';
+import {
+  MAIN_STOREFRONT_ORIGIN,
+  isStandaloneGgMessageHost,
+} from '../utils/appMode';
 
 interface StartPortalProps {
+  standaloneMessengerOnly?: boolean;
   settings?: BusinessSettings;
   paymentSettings?: AdminPaymentSettings;
   products?: Product[];
@@ -445,6 +450,7 @@ async function prepareVisualSearchPayload(file: File): Promise<{
 }
 
 export const StartPortal: React.FC<StartPortalProps> = ({
+  standaloneMessengerOnly = isStandaloneGgMessageHost(),
   settings,
   paymentSettings,
   products = [],
@@ -481,7 +487,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     | 'gg-message'
     | 'seller-profile'
     | 'favorites'
-  >('shop');
+  >(() => (standaloneMessengerOnly ? 'gg-message' : 'shop'));
   const portalViewRef = useRef(portalView);
   portalViewRef.current = portalView;
   const isSellerHubEnabled = settings?.sellerHubEnabled !== false;
@@ -1983,11 +1989,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
           view?: string;
           productId?: string | null;
         } | null;
-        const parsedEntry = parseStorefrontUrl(
-          window.location.href,
-          ALL_PRESET_PRODUCT_CATEGORIES
-        );
-        const entryProductKey = parsedEntry.extractedId || parsedEntry.productKey;
+        const parsedEntry = standaloneMessengerOnly
+          ? null
+          : parseStorefrontUrl(
+              window.location.href,
+              ALL_PRESET_PRODUCT_CATEGORIES
+            );
+        const entryProductKey = parsedEntry
+          ? parsedEntry.extractedId || parsedEntry.productKey
+          : null;
 
         if (
           existing?.ggType === 'customer-state' &&
@@ -2168,7 +2178,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         skipCustomerPushRef.current = true;
         prevCustomerSnapRef.current = customerState;
 
-        setPortalView(customerState.portalView || 'shop');
+        setPortalView(
+          standaloneMessengerOnly
+            ? customerState.portalView === 'account'
+              ? 'account'
+              : 'gg-message'
+            : customerState.portalView || 'shop'
+        );
         setViewingSellerId(customerState.viewingSellerId ?? null);
         if (customerState.accountTab) setAccountTab(customerState.accountTab);
         setAuthModalOpen(Boolean(customerState.authModalOpen));
@@ -2215,7 +2231,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
       const rootSnap: CustomerHistorySnapshot = {
         ggType: 'customer-state',
-        portalView: 'shop',
+        portalView: standaloneMessengerOnly ? 'gg-message' : 'shop',
         viewingSellerId: null,
         accountTab: 'cart',
         selectedProductId: null,
@@ -2231,7 +2247,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         customerDepthRef.current = 0;
         skipCustomerPushRef.current = true;
         prevCustomerSnapRef.current = rootSnap;
-        setPortalView('shop');
+        setPortalView(standaloneMessengerOnly ? 'gg-message' : 'shop');
         setViewingSellerId(null);
         setSelectedProduct(null);
         setPlacedOrder(null);
@@ -3634,6 +3650,34 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       : origin.replace(/^http:\/\//i, 'https://');
     const defaultImage = `${httpsOrigin}/pwa-512x512.png`;
 
+    if (standaloneMessengerOnly) {
+      const ggTitle =
+        portalView === 'account'
+          ? 'My Profile | GG MESSAGE'
+          : 'GG MESSAGE | Glamour Galleria';
+      const ggDesc =
+        'Chat with verified Glamour Galleria shoppers, share photos & videos, and place voice or video calls in GG MESSAGE.';
+      const ggImage = `${httpsOrigin}/gg-message-logo.png`;
+      const ggUrl = `${httpsOrigin}/`;
+      document.title = ggTitle;
+      upsertCanonical(ggUrl);
+      upsertMeta('name', 'robots', 'noindex, nofollow');
+      upsertMeta('name', 'description', ggDesc);
+      upsertMeta('property', 'og:site_name', 'GG MESSAGE - Glamour Galleria');
+      upsertMeta('property', 'og:title', ggTitle);
+      upsertMeta('property', 'og:description', ggDesc);
+      upsertMeta('property', 'og:type', 'website');
+      upsertMeta('property', 'og:url', ggUrl);
+      upsertMeta('property', 'og:image', ggImage);
+      upsertMeta('property', 'og:image:secure_url', ggImage);
+      upsertMeta('name', 'twitter:card', 'summary');
+      upsertMeta('name', 'twitter:title', ggTitle);
+      upsertMeta('name', 'twitter:description', ggDesc);
+      upsertMeta('name', 'twitter:image', ggImage);
+      upsertJsonLd(null);
+      return;
+    }
+
     if (selectedProduct) {
       const rawCandidates = [
         ...(Array.isArray(selectedProduct.imageDataUrls)
@@ -3888,6 +3932,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     ratingSummaryByProductId,
     settings?.businessName,
     sym,
+    standaloneMessengerOnly,
   ]);
 
   useEffect(() => {
@@ -4652,153 +4697,159 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         backgroundImageDataUrl={settings?.backgroundImageDataUrl}
       />
 
-      {/* Top Portal Header: Brand Logo + Top-Right Track Order, Download App, Favorites Heart & Profile Avatar */}
-      <header className="no-print shrink-0 sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
-        <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={() => {
-              setPortalView('shop');
-              setMenuSheetOpen(false);
-              setCategoriesSheetOpen(false);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className="flex-1 flex items-center gap-2.5 min-w-0 overflow-hidden text-left cursor-pointer"
-          >
-            <BrandLogo
-              logoDataUrl={settings?.logoDataUrl}
-              businessName={settings?.businessName}
-              size={36}
-            />
-            <div className="min-w-0 flex-1">
-              <div className="font-display-serif text-base sm:text-lg font-bold text-[#6D28D9] truncate">
-                {settings?.businessName || 'Glamour Galleria'}
-              </div>
-              <div className="text-[11px] font-medium text-[#9D174D] truncate hidden sm:block">
-                {settings?.tagline || 'Your Style, Our Priority'}
-              </div>
-            </div>
-          </button>
-
-          {/* Top-Right Action Icons: Install App (when available), Track Order, Download App, Favorites (Heart) & Profile Avatar */}
-          <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton variant="header-chip" />
-
+      {/* Top Portal Header: omitted in standalone GG MESSAGE host mode (message.glamourgalleria.top) */}
+      {!standaloneMessengerOnly && (
+        <header className="no-print shrink-0 sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
+          <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => {
+                setPortalView('shop');
                 setMenuSheetOpen(false);
                 setCategoriesSheetOpen(false);
-                setTrackOrderOpen(true);
-              }}
-              aria-label="Track Order"
-              title="Track Order"
-              className="hidden sm:inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-3 rounded-full border border-[#E6D9EE] bg-white text-xs font-bold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] hover:bg-[#FAF5FF] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              <PackageSearch className="w-4 h-4 text-[#7E22CE] shrink-0" />
-              <span>Track Order</span>
-            </button>
-
-            <a
-              href="https://drive.google.com/uc?export=download&id=1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7"
-              target="_blank"
-              rel="noopener noreferrer"
-              download
-              aria-label="Download App"
-              title="Download App"
-              className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full border border-[#D8B4FE] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[11px] sm:text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:from-[#F3E8FF] hover:to-[#FCE7F3] transition-colors shrink-0 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#DB2777] shrink-0" />
-              <span>Download App</span>
-            </a>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMenuSheetOpen(false);
-                setCategoriesSheetOpen(false);
-                setPortalView((prev) =>
-                  prev === 'favorites' ? 'shop' : 'favorites'
-                );
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              aria-label="Favorites"
-              title="Saved Favorites"
-              className={`relative inline-flex items-center justify-center w-10 h-10 rounded-full border transition-colors cursor-pointer shrink-0 ${
-                portalView === 'favorites'
-                  ? 'border-[#DB2777] bg-[#FDF2F8] text-[#DB2777]'
-                  : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#DB2777] hover:text-[#DB2777]'
-              }`}
+              className="flex-1 flex items-center gap-2.5 min-w-0 overflow-hidden text-left cursor-pointer"
             >
-              <Heart
-                className={`w-5 h-5 ${
-                  portalView === 'favorites' || favoriteItems.length > 0
-                    ? 'fill-[#DB2777] text-[#DB2777]'
-                    : ''
-                }`}
+              <BrandLogo
+                logoDataUrl={settings?.logoDataUrl}
+                businessName={settings?.businessName}
+                size={36}
               />
-              {favoriteItems.length > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DB2777] text-white text-[10px] font-mono-num font-bold flex items-center justify-center border-2 border-white">
-                  {favoriteItems.length > 99 ? '99+' : favoriteItems.length}
-                </span>
-              )}
+              <div className="min-w-0 flex-1">
+                <div className="font-display-serif text-base sm:text-lg font-bold text-[#6D28D9] truncate">
+                  {settings?.businessName || 'Glamour Galleria'}
+                </div>
+                <div className="text-[11px] font-medium text-[#9D174D] truncate hidden sm:block">
+                  {settings?.tagline || 'Your Style, Our Priority'}
+                </div>
+              </div>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMenuSheetOpen(false);
-                setCategoriesSheetOpen(false);
-                if (loggedInCustomer) {
-                  handleOpenAccount('orders');
-                } else {
-                  openAuthForAction(
-                    { type: 'account', tab: 'orders' },
-                    '',
-                    'login'
+            {/* Top-Right Action Icons: Install App (when available), Track Order, Download App, Favorites (Heart) & Profile Avatar */}
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton variant="header-chip" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuSheetOpen(false);
+                  setCategoriesSheetOpen(false);
+                  setTrackOrderOpen(true);
+                }}
+                aria-label="Track Order"
+                title="Track Order"
+                className="hidden sm:inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-3 rounded-full border border-[#E6D9EE] bg-white text-xs font-bold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] hover:bg-[#FAF5FF] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <PackageSearch className="w-4 h-4 text-[#7E22CE] shrink-0" />
+                <span>Track Order</span>
+              </button>
+
+              <a
+                href="https://drive.google.com/uc?export=download&id=1fGbHwNq8ICO-zmCnoCrVPRVDGBpB6dK7"
+                target="_blank"
+                rel="noopener noreferrer"
+                download
+                aria-label="Download App"
+                title="Download App"
+                className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full border border-[#D8B4FE] bg-gradient-to-r from-[#FAF5FF] to-[#FDF2F8] text-[11px] sm:text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:from-[#F3E8FF] hover:to-[#FCE7F3] transition-colors shrink-0 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#DB2777] shrink-0" />
+                <span>Download App</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuSheetOpen(false);
+                  setCategoriesSheetOpen(false);
+                  setPortalView((prev) =>
+                    prev === 'favorites' ? 'shop' : 'favorites'
                   );
-                }
-              }}
-              aria-label={
-                loggedInCustomer
-                  ? `Profile (${loggedInCustomer.name})`
-                  : 'Sign in or create account'
-              }
-              title={
-                loggedInCustomer
-                  ? loggedInCustomer.name
-                  : 'Sign in or create account'
-              }
-              className={`inline-flex items-center justify-center rounded-full border transition-all cursor-pointer shrink-0 ${
-                loggedInCustomer
-                  ? `p-0.5 ${
-                      portalView === 'account'
-                        ? 'border-[#7E22CE] ring-2 ring-[#7E22CE]/25'
-                        : 'border-[#E6D9EE] hover:border-[#9333EA]'
-                    }`
-                  : 'w-10 h-10 border-[#E6D9EE] bg-white text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF]'
-              }`}
-            >
-              {loggedInCustomer ? (
-                <CustomerAvatar
-                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
-                  name={loggedInCustomer.name}
-                  size={36}
-                  className="border-0"
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-label="Favorites"
+                title="Saved Favorites"
+                className={`relative inline-flex items-center justify-center w-10 h-10 rounded-full border transition-colors cursor-pointer shrink-0 ${
+                  portalView === 'favorites'
+                    ? 'border-[#DB2777] bg-[#FDF2F8] text-[#DB2777]'
+                    : 'border-[#E6D9EE] bg-white text-[#4A3B59] hover:border-[#DB2777] hover:text-[#DB2777]'
+                }`}
+              >
+                <Heart
+                  className={`w-5 h-5 ${
+                    portalView === 'favorites' || favoriteItems.length > 0
+                      ? 'fill-[#DB2777] text-[#DB2777]'
+                      : ''
+                  }`}
                 />
-              ) : (
-                <User className="w-5 h-5" />
-              )}
-            </button>
+                {favoriteItems.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DB2777] text-white text-[10px] font-mono-num font-bold flex items-center justify-center border-2 border-white">
+                    {favoriteItems.length > 99 ? '99+' : favoriteItems.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuSheetOpen(false);
+                  setCategoriesSheetOpen(false);
+                  if (loggedInCustomer) {
+                    handleOpenAccount('orders');
+                  } else {
+                    openAuthForAction(
+                      { type: 'account', tab: 'orders' },
+                      '',
+                      'login'
+                    );
+                  }
+                }}
+                aria-label={
+                  loggedInCustomer
+                    ? `Profile (${loggedInCustomer.name})`
+                    : 'Sign in or create account'
+                }
+                title={
+                  loggedInCustomer
+                    ? loggedInCustomer.name
+                    : 'Sign in or create account'
+                }
+                className={`inline-flex items-center justify-center rounded-full border transition-all cursor-pointer shrink-0 ${
+                  loggedInCustomer
+                    ? `p-0.5 ${
+                        portalView === 'account'
+                          ? 'border-[#7E22CE] ring-2 ring-[#7E22CE]/25'
+                          : 'border-[#E6D9EE] hover:border-[#9333EA]'
+                      }`
+                    : 'w-10 h-10 border-[#E6D9EE] bg-white text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF]'
+                }`}
+              >
+                {loggedInCustomer ? (
+                  <CustomerAvatar
+                    photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                    name={loggedInCustomer.name}
+                    size={36}
+                    className="border-0"
+                  />
+                ) : (
+                  <User className="w-5 h-5" />
+                )}
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
       <main
         className={
           portalView === 'gg-message'
-            ? 'relative z-10 flex-1 min-h-0 max-w-6xl w-full max-w-full mx-auto px-2 sm:px-6 pt-2 pb-[calc(68px+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(72px+env(safe-area-inset-bottom))] flex flex-col overflow-hidden'
-            : 'relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5'
+            ? standaloneMessengerOnly
+              ? 'relative z-10 flex-1 min-h-0 max-w-6xl w-full max-w-full mx-auto px-2 sm:px-6 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:pt-3 sm:pb-4 flex flex-col overflow-hidden'
+              : 'relative z-10 flex-1 min-h-0 max-w-6xl w-full max-w-full mx-auto px-2 sm:px-6 pt-2 pb-[calc(68px+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(72px+env(safe-area-inset-bottom))] flex flex-col overflow-hidden'
+            : standaloneMessengerOnly
+              ? 'relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-8 sm:pt-6 sm:pb-10 space-y-5'
+              : 'relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5'
         }
       >
         {portalView === 'favorites' ? (
@@ -5005,10 +5056,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             sellerPaymentProfiles={sellerPaymentProfiles}
             subscriptions={customerSubscriptions}
             initialTab={accountTab}
-            onBackToShop={() => setPortalView('shop')}
+            onBackToShop={() =>
+              setPortalView(standaloneMessengerOnly ? 'gg-message' : 'shop')
+            }
             onLogout={() => {
               onCustomerLogout?.();
-              setPortalView('shop');
+              setPortalView(standaloneMessengerOnly ? 'gg-message' : 'shop');
               triggerStoreNotice('Signed out of customer account.');
             }}
             onClientUpdated={(updated) => onCustomerUpdated?.(updated)}
@@ -5027,6 +5080,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                         it.id === `cat-${cleanTargetId}`)) ||
                     (lowerName && it.name.trim().toLowerCase() === lowerName)
                 ) || null;
+              if (standaloneMessengerOnly) {
+                const targetPath = matched ? buildProductPath(matched) : '/';
+                window.location.assign(`${MAIN_STOREFRONT_ORIGIN}${targetPath}`);
+                return;
+              }
               if (matched) {
                 setPortalView('shop');
                 openProductDetail(matched);
@@ -5398,7 +5456,26 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             incomingCalls={incomingGgCalls}
             autoAcceptCallId={pendingAcceptCallId}
             onConsumeAutoAcceptCall={() => setPendingAcceptCallId(null)}
-            onBackToShop={() => setPortalView('shop')}
+            standaloneMode={standaloneMessengerOnly}
+            storefrontUrl={MAIN_STOREFRONT_ORIGIN}
+            onOpenProfile={
+              loggedInCustomer ? () => handleOpenAccount('orders') : undefined
+            }
+            onSignOut={
+              loggedInCustomer
+                ? () => {
+                    onCustomerLogout?.();
+                    triggerStoreNotice('Signed out of customer account.');
+                  }
+                : undefined
+            }
+            onBackToShop={() => {
+              if (standaloneMessengerOnly) {
+                window.location.assign(MAIN_STOREFRONT_ORIGIN);
+              } else {
+                setPortalView('shop');
+              }
+            }}
             onRequestSignIn={() =>
               openAuthForAction(
                 { type: 'portal', view: 'gg-message' },
@@ -9335,115 +9412,117 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       )}
 
-      {/* Fixed 5-Tab Bottom Navigation Bar (Always Sticky While Scrolling) */}
-      <nav
-        aria-label="Primary Customer Navigation"
-        className="no-print fixed bottom-0 left-0 right-0 z-40 w-full max-w-full overflow-x-hidden bg-white/95 backdrop-blur-md border-t border-[#EFE2F5] shadow-[0_-4px_20px_rgba(31,18,43,0.06)] pb-[env(safe-area-inset-bottom)]"
-      >
-        <div className="w-full max-w-6xl mx-auto grid grid-cols-5 items-center h-16">
-          {/* 1. Menu */}
-          <button
-            type="button"
-            onClick={() => {
-              setCategoriesSheetOpen(false);
-              setMenuSheetOpen((prev) => !prev);
-            }}
-            className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-              menuSheetOpen ||
-              portalView === 'seller-hub' ||
-              portalView === 'help-center' ||
-              portalView === 'refer-earn' ||
-              portalView === 'gg-message'
-                ? 'text-[#7E22CE]'
-                : 'text-[#5B4B6B] hover:text-[#1F122B]'
-            }`}
-          >
-            <Menu className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">Menu</span>
-          </button>
+      {/* Fixed 5-Tab Bottom Navigation Bar (omitted in standalone GG MESSAGE host mode) */}
+      {!standaloneMessengerOnly && (
+        <nav
+          aria-label="Primary Customer Navigation"
+          className="no-print fixed bottom-0 left-0 right-0 z-40 w-full max-w-full overflow-x-hidden bg-white/95 backdrop-blur-md border-t border-[#EFE2F5] shadow-[0_-4px_20px_rgba(31,18,43,0.06)] pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="w-full max-w-6xl mx-auto grid grid-cols-5 items-center h-16">
+            {/* 1. Menu */}
+            <button
+              type="button"
+              onClick={() => {
+                setCategoriesSheetOpen(false);
+                setMenuSheetOpen((prev) => !prev);
+              }}
+              className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                menuSheetOpen ||
+                portalView === 'seller-hub' ||
+                portalView === 'help-center' ||
+                portalView === 'refer-earn' ||
+                portalView === 'gg-message'
+                  ? 'text-[#7E22CE]'
+                  : 'text-[#5B4B6B] hover:text-[#1F122B]'
+              }`}
+            >
+              <Menu className="w-5 h-5 shrink-0" />
+              <span className="whitespace-nowrap truncate max-w-full">Menu</span>
+            </button>
 
-          {/* 2. Home */}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuSheetOpen(false);
-              setCategoriesSheetOpen(false);
-              setPortalView('shop');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-              portalView === 'shop' && !menuSheetOpen && !categoriesSheetOpen
-                ? 'text-[#DB2777]'
-                : 'text-[#5B4B6B] hover:text-[#1F122B]'
-            }`}
-          >
-            <Home className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">Home</span>
-          </button>
+            {/* 2. Home */}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuSheetOpen(false);
+                setCategoriesSheetOpen(false);
+                setPortalView('shop');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                portalView === 'shop' && !menuSheetOpen && !categoriesSheetOpen
+                  ? 'text-[#DB2777]'
+                  : 'text-[#5B4B6B] hover:text-[#1F122B]'
+              }`}
+            >
+              <Home className="w-5 h-5 shrink-0" />
+              <span className="whitespace-nowrap truncate max-w-full">Home</span>
+            </button>
 
-          {/* 3. Categories */}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuSheetOpen(false);
-              setCategoriesSheetOpen((prev) => !prev);
-              scrollToCategoriesSection();
-            }}
-            className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-              categoriesSheetOpen
-                ? 'text-[#DB2777]'
-                : 'text-[#5B4B6B] hover:text-[#1F122B]'
-            }`}
-          >
-            <LayoutGrid className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">Categories</span>
-          </button>
+            {/* 3. Categories */}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuSheetOpen(false);
+                setCategoriesSheetOpen((prev) => !prev);
+                scrollToCategoriesSection();
+              }}
+              className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                categoriesSheetOpen
+                  ? 'text-[#DB2777]'
+                  : 'text-[#5B4B6B] hover:text-[#1F122B]'
+              }`}
+            >
+              <LayoutGrid className="w-5 h-5 shrink-0" />
+              <span className="whitespace-nowrap truncate max-w-full">Categories</span>
+            </button>
 
-          {/* 4. Cart */}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuSheetOpen(false);
-              setCategoriesSheetOpen(false);
-              handleOpenAccount('cart');
-            }}
-            className={`min-w-0 relative h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-              portalView === 'account' && accountTab === 'cart'
-                ? 'text-[#DB2777]'
-                : 'text-[#5B4B6B] hover:text-[#1F122B]'
-            }`}
-          >
-            <div className="relative">
-              <ShoppingCart className="w-5 h-5 shrink-0" />
-              {cartItemCount > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#DB2777] text-white text-[9px] font-mono-num font-bold flex items-center justify-center">
-                  {cartItemCount > 99 ? '99+' : cartItemCount}
-                </span>
-              )}
-            </div>
-            <span className="whitespace-nowrap truncate max-w-full">Cart</span>
-          </button>
+            {/* 4. Cart */}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuSheetOpen(false);
+                setCategoriesSheetOpen(false);
+                handleOpenAccount('cart');
+              }}
+              className={`min-w-0 relative h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                portalView === 'account' && accountTab === 'cart'
+                  ? 'text-[#DB2777]'
+                  : 'text-[#5B4B6B] hover:text-[#1F122B]'
+              }`}
+            >
+              <div className="relative">
+                <ShoppingCart className="w-5 h-5 shrink-0" />
+                {cartItemCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#DB2777] text-white text-[9px] font-mono-num font-bold flex items-center justify-center">
+                    {cartItemCount > 99 ? '99+' : cartItemCount}
+                  </span>
+                )}
+              </div>
+              <span className="whitespace-nowrap truncate max-w-full">Cart</span>
+            </button>
 
-          {/* 5. My Orders */}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuSheetOpen(false);
-              setCategoriesSheetOpen(false);
-              handleOpenAccount('orders');
-            }}
-            className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-              portalView === 'account' &&
-              (accountTab === 'orders' || accountTab === 'bills')
-                ? 'text-[#7E22CE]'
-                : 'text-[#5B4B6B] hover:text-[#1F122B]'
-            }`}
-          >
-            <Package className="w-5 h-5 shrink-0" />
-            <span className="whitespace-nowrap truncate max-w-full">My Orders</span>
-          </button>
-        </div>
-      </nav>
+            {/* 5. My Orders */}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuSheetOpen(false);
+                setCategoriesSheetOpen(false);
+                handleOpenAccount('orders');
+              }}
+              className={`min-w-0 h-full px-1 overflow-hidden flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                portalView === 'account' &&
+                (accountTab === 'orders' || accountTab === 'bills')
+                  ? 'text-[#7E22CE]'
+                  : 'text-[#5B4B6B] hover:text-[#1F122B]'
+              }`}
+            >
+              <Package className="w-5 h-5 shrink-0" />
+              <span className="whitespace-nowrap truncate max-w-full">My Orders</span>
+            </button>
+          </div>
+        </nav>
+      )}
 
       {/* Customer Google & Phone/Password Sign-In Modal */}
       <CustomerAuthModal

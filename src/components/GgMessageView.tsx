@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  LogOut,
   Maximize2,
   MessageSquare,
   Mic,
@@ -107,6 +108,10 @@ interface GgMessageViewProps {
   onConsumeAutoAcceptCall?: () => void;
   onBackToShop: () => void;
   onRequestSignIn: () => void;
+  standaloneMode?: boolean;
+  storefrontUrl?: string;
+  onOpenProfile?: () => void;
+  onSignOut?: () => void;
 }
 
 function dataUrlToFile(dataUrl: string, fileName: string): File {
@@ -200,6 +205,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   onConsumeAutoAcceptCall,
   onBackToShop,
   onRequestSignIn,
+  standaloneMode = false,
+  storefrontUrl = 'https://glamourgalleria.top',
+  onOpenProfile,
+  onSignOut,
 }) => {
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'directory'>('chats');
   const [threads, setThreads] = useState<GgChatThread[]>([]);
@@ -1877,13 +1886,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onBackToShop}
-            className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
-          >
-            Shop
-          </button>
+          {standaloneMode ? (
+            <a
+              href={storefrontUrl}
+              className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-[11px] font-semibold text-white shrink-0"
+            >
+              Shop
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={onBackToShop}
+              className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+            >
+              Shop
+            </button>
+          )}
         </div>
       )}
 
@@ -2231,31 +2249,51 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     <div className="w-full max-w-6xl mx-auto flex-1 min-h-0 h-full flex flex-col gap-2 sm:gap-3 overflow-hidden">
       {/* Top Action Bar */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5">
-        <button
-          type="button"
-          onClick={onBackToShop}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Back to Shop</span>
-        </button>
+        {standaloneMode ? (
+          <a
+            href={storefrontUrl}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Glamour Galleria Shop</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={onBackToShop}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Shop</span>
+          </button>
+        )}
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {loggedInCustomer ? (
             <div className="flex items-center gap-2 rounded-xl border border-[#E6D9EE] bg-white px-3 py-1.5">
-              <CustomerAvatar
-                photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
-                name={loggedInCustomer.name}
-                size={26}
-              />
-              <div className="min-w-0 text-left">
-                <div className="text-xs font-bold text-[#1F122B] truncate max-w-[140px]">
-                  {loggedInCustomer.name}
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                disabled={!onOpenProfile}
+                title={onOpenProfile ? 'View Customer Profile' : undefined}
+                className={`flex items-center gap-2 min-w-0 text-left ${
+                  onOpenProfile ? 'cursor-pointer hover:opacity-85' : 'cursor-default'
+                }`}
+              >
+                <CustomerAvatar
+                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                  name={loggedInCustomer.name}
+                  size={26}
+                />
+                <div className="min-w-0 text-left">
+                  <div className="text-xs font-bold text-[#1F122B] truncate max-w-[130px] sm:max-w-[160px]">
+                    {loggedInCustomer.name}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-[#6B5B7B] truncate max-w-[140px] sm:max-w-[170px]">
+                    ID: {loggedInCustomer.id}
+                  </div>
                 </div>
-                <div className="text-[10px] font-mono-num text-[#6B5B7B] truncate max-w-[160px]">
-                  ID: {loggedInCustomer.id}
-                </div>
-              </div>
+              </button>
               <button
                 type="button"
                 onClick={handleCopyOwnId}
@@ -2274,6 +2312,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   </>
                 )}
               </button>
+              {standaloneMode && onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  className="inline-flex items-center justify-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] p-1.5 text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           ) : (
             <button
