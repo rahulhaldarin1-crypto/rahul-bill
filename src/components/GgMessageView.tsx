@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Bell,
   Camera,
   Check,
   Clock,
@@ -54,12 +55,15 @@ import {
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
 import {
+  closeGgIncomingCallNotification,
+  getGgNotificationPermission,
   initGgAudioUnlock,
   isGgAudioUnlocked,
   isGgSoundsMuted,
   playGgIncomingMessageSound,
   playGgMessageTapSound,
   playGgOutgoingMessageSound,
+  requestGgNotificationPermission,
   setGgSoundsMuted,
   startGgIncomingRingtone,
   stopGgIncomingRingtone,
@@ -234,8 +238,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [soundsMuted, setSoundsMuted] = useState<boolean>(() =>
     isGgSoundsMuted()
   );
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getGgNotificationPermission());
 
-  // WebRTC Active Call State
+  // WebRTC Active Call State (audio calls default to Earpiece; video calls default to Loudspeaker)
   const [activeCall, setActiveCall] = useState<GgCallSession | null>(null);
   const [callPhase, setCallPhase] = useState<
     'idle' | 'starting' | 'ringing_outgoing' | 'connecting' | 'connected'
@@ -243,14 +250,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [isCallMinimized, setIsCallMinimized] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
-  const [speakerOn, setSpeakerOn] = useState(true);
-  const [audioRouteNote, setAudioRouteNote] = useState<'Speaker' | 'Earpiece'>(
-    'Speaker'
-  );
+  const [isLoudspeaker, setIsLoudspeaker] = useState(false);
+  const [audioRouteNote, setAudioRouteNote] = useState<
+    'Loudspeaker' | 'Earpiece'
+  >('Earpiece');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [callElapsedSec, setCallElapsedSec] = useState(0);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [dismissedCallIds, setDismissedCallIds] = useState<string[]>([]);
+  const isLoudspeakerRef = useRef(isLoudspeaker);
+  isLoudspeakerRef.current = isLoudspeaker;
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -556,6 +565,68 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => window.clearInterval(timer);
   }, [callPhase]);
 
+  const applyAudioOutputRoute = useCallback(async (wantLoudspeaker: boolean) => {
+    const audioEl = remoteAudioRef.current as
+      | (HTMLAudioElement & {
+          setSinkId?: (id: string) => Promise<void>;
+          sinkId?: string;
+        })
+      | null;
+    if (!audioEl) return;
+
+    audioEl.muted = false;
+    audioEl.volume = 1.0;
+
+    if (audioEl.srcObject && audioEl.paused) {
+      void audioEl.play().catch(() => undefined);
+    }
+
+    if (
+      typeof audioEl.setSinkId === 'function' &&
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices?.enumerateDevices
+    ) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const outputs = devices.filter(
+          (d) => d.kind === 'audiooutput' && Boolean(d.deviceId)
+        );
+        if (outputs.length > 0) {
+          let chosen: MediaDeviceInfo | undefined;
+          if (wantLoudspeaker) {
+            chosen =
+              outputs.find(
+                (o) =>
+                  /speakerphone|loudspeaker|speaker|external/i.test(o.label) &&
+                  !/earpiece/i.test(o.label)
+              ) ||
+              outputs.find(
+                (o) =>
+                  o.deviceId !== 'communications' &&
+                  !/earpiece|receiver|handset/i.test(o.label)
+              ) ||
+              outputs.find((o) => o.deviceId === 'default') ||
+              outputs[outputs.length - 1];
+          } else {
+            chosen =
+              outputs.find((o) =>
+                /earpiece|receiver|handset|phone|communications/i.test(o.label)
+              ) ||
+              outputs.find((o) => o.deviceId === 'communications') ||
+              outputs.find((o) => o.deviceId === 'default') ||
+              outputs[0];
+          }
+
+          if (chosen && audioEl.sinkId !== chosen.deviceId) {
+            await audioEl.setSinkId(chosen.deviceId);
+          }
+        }
+      } catch {
+        // Fallback: browser/device restricts setSinkId; keep audioEl playing cleanly at full volume
+      }
+    }
+  }, []);
+
   // Attach MediaStreams to DOM video/audio elements whenever stream, phase, or PiP state updates
   const attachStreamsToElements = useCallback(() => {
     if (localVideoRef.current && localStreamRef.current) {
@@ -572,10 +643,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
         remoteAudioRef.current.srcObject = remoteStreamRef.current;
       }
-      remoteAudioRef.current.volume = speakerOn ? 1.0 : 0.45;
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = 1.0;
       void remoteAudioRef.current.play().catch(() => undefined);
+      void applyAudioOutputRoute(isLoudspeakerRef.current);
     }
-  }, [speakerOn]);
+  }, [applyAudioOutputRoute]);
 
   useEffect(() => {
     attachStreamsToElements();
@@ -586,6 +659,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     isCallMinimized,
     attachStreamsToElements,
   ]);
+
+  useEffect(() => {
+    if (callPhase === 'idle') return;
+    void applyAudioOutputRoute(isLoudspeaker);
+  }, [isLoudspeaker, callPhase, applyAudioOutputRoute]);
 
   const cleanupCallResources = useCallback(() => {
     stopGgIncomingRingtone();
@@ -645,8 +723,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setIsCallMinimized(false);
     setMicMuted(false);
     setCameraOff(false);
-    setSpeakerOn(true);
-    setAudioRouteNote('Speaker');
+    isLoudspeakerRef.current = false;
+    setIsLoudspeaker(false);
+    setAudioRouteNote('Earpiece');
     setHasRemoteVideo(false);
     setCallElapsedSec(0);
   }, []);
@@ -968,6 +1047,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
 
     void unlockGgAudio();
+    if (getGgNotificationPermission() === 'default') {
+      void requestGgNotificationPermission().then(setNotifPermission);
+    }
+    const defaultLoudspeaker = mode === 'video';
+    isLoudspeakerRef.current = defaultLoudspeaker;
+    setIsLoudspeaker(defaultLoudspeaker);
+    setAudioRouteNote(defaultLoudspeaker ? 'Loudspeaker' : 'Earpiece');
     setCallError('');
     setCallPhase('starting');
     setIsCallMinimized(false);
@@ -1050,14 +1136,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     async (incoming: GgCallSession) => {
       if (!loggedInCustomer) return;
       if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
-      stopGgIncomingRingtone();
+      stopGgIncomingRingtone(incoming.id);
+      closeGgIncomingCallNotification(incoming.id);
       void unlockGgAudio();
+      if (getGgNotificationPermission() === 'default') {
+        void requestGgNotificationPermission().then(setNotifPermission);
+      }
 
       if (!incoming.offer?.sdp) {
         setCallError('Call offer is incomplete or expired.');
         return;
       }
 
+      const defaultLoudspeaker = incoming.mode === 'video';
+      isLoudspeakerRef.current = defaultLoudspeaker;
+      setIsLoudspeaker(defaultLoudspeaker);
+      setAudioRouteNote(defaultLoudspeaker ? 'Loudspeaker' : 'Earpiece');
       setCallError('');
       setCallPhase('connecting');
       setIsCallMinimized(false);
@@ -1133,6 +1227,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const declineIncomingCall = useCallback(async (incoming: GgCallSession) => {
     stopGgIncomingRingtone(incoming.id);
+    closeGgIncomingCallNotification(incoming.id);
     setDismissedCallIds((prev) =>
       prev.includes(incoming.id) ? prev : [...prev, incoming.id]
     );
@@ -1146,7 +1241,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   }, []);
 
-  // Auto-accept when launched from StartPortal's global incoming call banner
+  // Auto-accept when launched from StartPortal's global incoming call modal
   useEffect(() => {
     if (!autoAcceptCallId || !loggedInCustomer) return;
     if (autoAcceptedIdsRef.current.has(autoAcceptCallId)) return;
@@ -1185,38 +1280,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   };
 
   const toggleSpeakerRoute = async () => {
-    const nextSpeaker = !speakerOn;
-    setSpeakerOn(nextSpeaker);
-    setAudioRouteNote(nextSpeaker ? 'Speaker' : 'Earpiece');
-
-    const audioEl = remoteAudioRef.current as
-      | (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void>; sinkId?: string })
-      | null;
-    if (!audioEl) return;
-
-    audioEl.volume = nextSpeaker ? 1.0 : 0.45;
-
-    if (
-      typeof audioEl.setSinkId === 'function' &&
-      navigator.mediaDevices?.enumerateDevices
-    ) {
-      try {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const outputs = devices.filter(
-          (d) => d.kind === 'audiooutput' && d.deviceId
-        );
-        if (outputs.length > 1) {
-          const currentSink = audioEl.sinkId || outputs[0].deviceId;
-          const idx = outputs.findIndex((o) => o.deviceId === currentSink);
-          const nextDevice = outputs[(idx + 1) % outputs.length];
-          if (nextDevice) {
-            await audioEl.setSinkId(nextDevice.deviceId);
-          }
-        }
-      } catch {
-        // Fallback to audioEl.volume adjustment when setSinkId is restricted
-      }
-    }
+    const nextLoudspeaker = !isLoudspeaker;
+    isLoudspeakerRef.current = nextLoudspeaker;
+    setIsLoudspeaker(nextLoudspeaker);
+    setAudioRouteNote(nextLoudspeaker ? 'Loudspeaker' : 'Earpiece');
+    await applyAudioOutputRoute(nextLoudspeaker);
   };
 
   const switchCamera = async () => {
@@ -2267,6 +2335,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
           {loggedInCustomer && (
             <div className="flex items-center gap-2 shrink-0">
+              {notifPermission === 'default' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void requestGgNotificationPermission().then(setNotifPermission)
+                  }
+                  title="Enable browser notifications for incoming calls"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E9D5FF] bg-[#FAF5FF] px-3 py-2 text-xs font-semibold text-[#6D28D9] hover:bg-[#F3E8FF] shrink-0 cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Call Alerts</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleToggleSoundsMuted}
@@ -2893,7 +2975,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   className="inline-flex items-center justify-center gap-2 rounded-2xl bg-rose-600 px-4 py-3.5 text-sm font-bold text-white hover:bg-rose-700 shadow-md cursor-pointer"
                 >
                   <PhoneOff className="w-4 h-4" />
-                  <span>Reject</span>
+                  <span>Decline</span>
                 </button>
                 <button
                   type="button"
@@ -2918,8 +3000,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         callPhase !== 'idle' &&
         createPortal(
           <>
-            {/* Persistent Remote Audio Output */}
-            <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+            {/* Persistent Dedicated Remote Audio Output (defaults to Earpiece on audio calls, Loudspeaker on video calls) */}
+            <audio
+              ref={remoteAudioRef}
+              autoPlay
+              playsInline
+              muted={false}
+              className="sr-only"
+            />
 
             {isCallMinimized ? (
               /* Minimized Floating PiP Call Dock (above bottom nav) */
@@ -2935,6 +3023,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         ref={remoteVideoRef}
                         autoPlay
                         playsInline
+                        muted
                         className="w-full h-full object-cover"
                       />
                     </div>
@@ -2989,14 +3078,19 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void toggleSpeakerRoute()}
-                    aria-label="Toggle audio route"
+                    aria-pressed={isLoudspeaker}
+                    aria-label={
+                      isLoudspeaker
+                        ? 'Switch audio output to Earpiece'
+                        : 'Switch audio output to Loudspeaker'
+                    }
                     className={`flex-1 h-9 rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
-                      speakerOn
+                      isLoudspeaker
                         ? 'bg-teal-600 text-white'
                         : 'bg-white/15 text-white hover:bg-white/25'
                     }`}
                   >
-                    {speakerOn ? (
+                    {isLoudspeaker ? (
                       <Volume2 className="w-3.5 h-3.5" />
                     ) : (
                       <Volume1 className="w-3.5 h-3.5" />
@@ -3047,8 +3141,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] font-semibold text-teal-300 hidden sm:inline">
-                      {activeCall?.mode === 'video' ? 'Video Call' : 'Audio Call'} ·{' '}
+                    <span className="text-[11px] font-semibold text-teal-300">
+                      {activeCall?.mode === 'video' ? 'Video' : 'Audio'} ·{' '}
                       {audioRouteNote}
                     </span>
                     <button
@@ -3072,6 +3166,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         ref={remoteVideoRef}
                         autoPlay
                         playsInline
+                        muted
                         className={`w-full h-full object-cover ${
                           hasRemoteVideo && callPhase === 'connected'
                             ? 'opacity-100'
@@ -3205,21 +3300,26 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       </>
                     )}
 
-                    {/* 4. Speaker / Audio Route */}
+                    {/* 4. Loudspeaker / Earpiece Audio Route Toggle */}
                     <button
                       type="button"
                       onClick={() => void toggleSpeakerRoute()}
-                      aria-label="Switch audio speaker route"
+                      aria-pressed={isLoudspeaker}
+                      aria-label={
+                        isLoudspeaker
+                          ? 'Switch audio output to Earpiece'
+                          : 'Switch audio output to Loudspeaker'
+                      }
                       className="flex flex-col items-center gap-1 group cursor-pointer"
                     >
                       <span
                         className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors shadow-sm ${
-                          speakerOn
+                          isLoudspeaker
                             ? 'bg-teal-500 text-white'
                             : 'bg-white/20 text-white group-hover:bg-white/30'
                         }`}
                       >
-                        {speakerOn ? (
+                        {isLoudspeaker ? (
                           <Volume2 className="w-5 h-5" />
                         ) : (
                           <Volume1 className="w-5 h-5" />

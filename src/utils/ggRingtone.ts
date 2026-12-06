@@ -326,3 +326,144 @@ export function stopGgIncomingRingtone(onlyCallId?: string): void {
     // ignore
   }
 }
+
+// --- Browser System Notification Helpers for Background/Minimized Incoming Calls ---
+
+const activeCallNotifications = new Map<string, Notification>();
+
+export function isGgNotificationSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    typeof window.Notification === 'function'
+  );
+}
+
+export function getGgNotificationPermission():
+  | NotificationPermission
+  | 'unsupported' {
+  if (!isGgNotificationSupported()) return 'unsupported';
+  try {
+    return window.Notification.permission;
+  } catch {
+    return 'unsupported';
+  }
+}
+
+export async function requestGgNotificationPermission(): Promise<
+  NotificationPermission | 'unsupported'
+> {
+  if (!isGgNotificationSupported()) return 'unsupported';
+  try {
+    const current = window.Notification.permission;
+    if (current === 'granted' || current === 'denied') {
+      return current;
+    }
+    const result = await window.Notification.requestPermission();
+    return result;
+  } catch {
+    return getGgNotificationPermission();
+  }
+}
+
+export function isGgWindowInBackground(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.hidden || document.visibilityState === 'hidden') return true;
+  try {
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+      return true;
+    }
+  } catch {
+    // ignore focus check failure
+  }
+  return false;
+}
+
+export function showGgIncomingCallNotification(
+  call: {
+    id: string;
+    callerName: string;
+    callerAvatar?: string;
+    mode: 'audio' | 'video';
+  },
+  onFocus?: () => void
+): Notification | null {
+  if (!isGgNotificationSupported()) return null;
+  try {
+    if (window.Notification.permission !== 'granted') return null;
+
+    const existing = activeCallNotifications.get(call.id);
+    if (existing) return existing;
+
+    // Close any older call notifications sharing the same tag
+    for (const [prevId, prevNotif] of activeCallNotifications.entries()) {
+      if (prevId !== call.id) {
+        try {
+          prevNotif.close();
+        } catch {
+          // ignore
+        }
+        activeCallNotifications.delete(prevId);
+      }
+    }
+
+    const callLabel = call.mode === 'video' ? 'Video Call' : 'Audio Call';
+    const notif = new window.Notification(
+      `Incoming GG MESSAGE ${callLabel}`,
+      {
+        body: `${call.callerName || 'Customer'} is calling you. Click to answer.`,
+        icon: call.callerAvatar || '/gg-message-logo.png',
+        badge: '/gg-message-logo.png',
+        tag: 'gg-incoming-call',
+        requireInteraction: true,
+      }
+    );
+
+    notif.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        // ignore window focus restriction
+      }
+      try {
+        notif.close();
+      } catch {
+        // ignore close errors
+      }
+      activeCallNotifications.delete(call.id);
+      onFocus?.();
+    };
+
+    notif.onclose = () => {
+      activeCallNotifications.delete(call.id);
+    };
+
+    activeCallNotifications.set(call.id, notif);
+    return notif;
+  } catch {
+    return null;
+  }
+}
+
+export function closeGgIncomingCallNotification(callId?: string): void {
+  if (callId) {
+    const notif = activeCallNotifications.get(callId);
+    if (notif) {
+      try {
+        notif.close();
+      } catch {
+        // ignore
+      }
+      activeCallNotifications.delete(callId);
+    }
+    return;
+  }
+  for (const [, notif] of activeCallNotifications.entries()) {
+    try {
+      notif.close();
+    } catch {
+      // ignore
+    }
+  }
+  activeCallNotifications.clear();
+}

@@ -29,6 +29,7 @@ import {
   Package,
   PackageSearch,
   Phone,
+  PhoneIncoming,
   PhoneOff,
   Plus,
   QrCode,
@@ -49,6 +50,7 @@ import {
   Users,
   Video,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -168,8 +170,15 @@ import {
   GgScreenContextProduct,
 } from '../utils/ggVoiceAssistant';
 import {
+  closeGgIncomingCallNotification,
+  getGgNotificationPermission,
   initGgAudioUnlock,
   isGgAudioUnlocked,
+  isGgSoundsMuted,
+  isGgWindowInBackground,
+  requestGgNotificationPermission,
+  setGgSoundsMuted,
+  showGgIncomingCallNotification,
   startGgIncomingRingtone,
   stopGgIncomingRingtone,
   unlockGgAudio,
@@ -532,9 +541,15 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   const ggAiMinimizedRef = useRef(ggAiMinimized);
   ggAiMinimizedRef.current = ggAiMinimized;
   const [incomingGgCalls, setIncomingGgCalls] = useState<GgCallSession[]>([]);
+  const [dismissedIncomingCallIds, setDismissedIncomingCallIds] = useState<
+    string[]
+  >([]);
   const [pendingAcceptCallId, setPendingAcceptCallId] = useState<string | null>(null);
   const [ggStoreAudioUnlocked, setGgStoreAudioUnlocked] = useState<boolean>(() =>
     isGgAudioUnlocked()
+  );
+  const [ggStoreSoundsMuted, setGgStoreSoundsMuted] = useState<boolean>(() =>
+    isGgSoundsMuted()
   );
   const [autoCycleShowSubscription, setAutoCycleShowSubscription] =
     useState(false);
@@ -555,7 +570,9 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   useEffect(() => {
     if (!loggedInCustomer?.id) {
       setIncomingGgCalls([]);
+      setDismissedIncomingCallIds([]);
       setPendingAcceptCallId(null);
+      closeGgIncomingCallNotification();
       return;
     }
     const unsubscribe = api.subscribeIncomingGgCalls(
@@ -564,7 +581,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         const now = Date.now();
         const fresh = calls.filter((call) => {
           const ts = new Date(call.createdAt).getTime();
-          return !Number.isNaN(ts) && now - ts < 90_000;
+          return (
+            !Number.isNaN(ts) &&
+            now - ts < 5 * 60_000 &&
+            ts - now < 5 * 60_000
+          );
         });
         setIncomingGgCalls(fresh);
       },
@@ -575,19 +596,78 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     return () => unsubscribe();
   }, [loggedInCustomer?.id]);
 
-  // Audible incoming ringtone when browsing outside GG MESSAGE
+  const activeGlobalIncomingCall = useMemo(
+    () =>
+      incomingGgCalls.find(
+        (c) => c.status === 'ringing' && !dismissedIncomingCallIds.includes(c.id)
+      ) || null,
+    [incomingGgCalls, dismissedIncomingCallIds]
+  );
+
+  // Audible incoming ringtone when browsing anywhere outside GG MESSAGE
   useEffect(() => {
-    if (portalView === 'gg-message') return undefined;
-    const ringingCall = incomingGgCalls.find((c) => c.status === 'ringing');
-    if (!ringingCall) return undefined;
-    startGgIncomingRingtone(ringingCall.id);
+    if (portalView === 'gg-message' || !activeGlobalIncomingCall) {
+      return undefined;
+    }
+    setGgStoreSoundsMuted(isGgSoundsMuted());
+    startGgIncomingRingtone(activeGlobalIncomingCall.id);
     return () => {
-      stopGgIncomingRingtone(ringingCall.id);
+      stopGgIncomingRingtone(activeGlobalIncomingCall.id);
     };
-  }, [portalView, incomingGgCalls]);
+  }, [portalView, activeGlobalIncomingCall]);
+
+  // Global Browser Notification alert when an incoming call arrives while minimized or in background
+  const notifiedCallIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const activeIds = new Set(
+      incomingGgCalls
+        .filter(
+          (c) =>
+            c.status === 'ringing' && !dismissedIncomingCallIds.includes(c.id)
+        )
+        .map((c) => c.id)
+    );
+
+    for (const prevId of Array.from(notifiedCallIdsRef.current)) {
+      if (!activeIds.has(prevId)) {
+        closeGgIncomingCallNotification(prevId);
+        notifiedCallIdsRef.current.delete(prevId);
+      }
+    }
+
+    if (!activeGlobalIncomingCall) return;
+    if (notifiedCallIdsRef.current.has(activeGlobalIncomingCall.id)) return;
+
+    if (
+      isGgWindowInBackground() &&
+      getGgNotificationPermission() === 'granted'
+    ) {
+      notifiedCallIdsRef.current.add(activeGlobalIncomingCall.id);
+      showGgIncomingCallNotification(
+        {
+          id: activeGlobalIncomingCall.id,
+          callerName: activeGlobalIncomingCall.callerName,
+          callerAvatar: activeGlobalIncomingCall.callerAvatar,
+          mode: activeGlobalIncomingCall.mode,
+        },
+        () => {
+          setMenuSheetOpen(false);
+          setCategoriesSheetOpen(false);
+          setSortSheetOpen(false);
+          setGenderSheetOpen(false);
+          setFiltersSheetOpen(false);
+          setSelectedProduct(null);
+        }
+      );
+    }
+  }, [incomingGgCalls, dismissedIncomingCallIds, activeGlobalIncomingCall]);
 
   const handleLaunchGgMessage = () => {
     dismissSearchKeyboard();
+    void unlockGgAudio();
+    if (getGgNotificationPermission() === 'default') {
+      void requestGgNotificationPermission();
+    }
     setMenuSheetOpen(false);
     setCategoriesSheetOpen(false);
     setSortSheetOpen(false);
@@ -9586,91 +9666,153 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       )}
 
-      {/* Portal-Mounted Floating Incoming Call Alert while browsing Storefront */}
+      {/* High-Priority Full-Screen Incoming Call Modal across the entire Storefront (z-index 10020) */}
       {typeof document !== 'undefined' &&
         portalView !== 'gg-message' &&
-        incomingGgCalls.length > 0 &&
+        activeGlobalIncomingCall &&
         createPortal(
           <div
             role="dialog"
+            aria-modal="true"
             aria-label="Incoming GG MESSAGE Call"
-            className="no-print fixed top-4 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:top-20 sm:right-4 z-[10020] w-[calc(100%-1.5rem)] max-w-sm rounded-2xl border border-[#E9D5FF] bg-[#1F122B] text-white p-4 shadow-2xl"
+            className="no-print fixed inset-0 z-[10020] flex items-center justify-center bg-[#0F172A]/85 backdrop-blur-md p-4"
           >
-            <div className="flex items-center gap-3">
-              <div className="relative shrink-0">
-                <span className="absolute -inset-1 rounded-full bg-emerald-400/30 animate-ping pointer-events-none" />
-                <img
-                  src={incomingGgCalls[0].callerAvatar || '/gg-message-logo.png'}
-                  alt={incomingGgCalls[0].callerName}
-                  className="relative w-12 h-12 rounded-full object-cover border border-white/25 bg-white"
-                />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                  {incomingGgCalls[0].mode === 'video' ? (
-                    <Video className="w-3.5 h-3.5" />
-                  ) : (
-                    <Phone className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    Incoming {incomingGgCalls[0].mode === 'video' ? 'Video' : 'Audio'} Call
+            <div className="w-full max-w-sm rounded-3xl border border-[#EFE2F5] bg-white p-6 text-center shadow-2xl space-y-5">
+              <div className="flex flex-col items-center space-y-3">
+                <div className="flex items-center gap-2">
+                  <img
+                    src="/gg-message-logo.png"
+                    alt="GG MESSAGE"
+                    className="w-6 h-6 rounded-full object-cover border border-[#0F4C5C]/20 bg-white"
+                  />
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+                    GG MESSAGE
                   </span>
                 </div>
-                <div className="text-sm font-bold truncate">
-                  {incomingGgCalls[0].callerName}
+
+                <div className="relative">
+                  <div className="absolute -inset-2.5 rounded-full bg-emerald-400/25 animate-ping pointer-events-none" />
+                  <CustomerAvatar
+                    photoDataUrl={activeGlobalIncomingCall.callerAvatar}
+                    name={activeGlobalIncomingCall.callerName}
+                    size={84}
+                  />
+                  <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0F4C5C] text-white flex items-center justify-center shadow-sm">
+                    {activeGlobalIncomingCall.mode === 'video' ? (
+                      <Video className="w-4 h-4" />
+                    ) : (
+                      <PhoneIncoming className="w-4 h-4" />
+                    )}
+                  </span>
                 </div>
-                {!ggStoreAudioUnlocked && (
+
+                <div>
+                  <h3 className="text-lg font-bold text-[#1F122B]">
+                    {activeGlobalIncomingCall.callerName}
+                  </h3>
+                  <p className="text-xs font-semibold text-[#0F4C5C] mt-0.5">
+                    Incoming GG MESSAGE{' '}
+                    {activeGlobalIncomingCall.mode === 'video'
+                      ? 'Video Call'
+                      : 'Audio Call'}
+                    ...
+                  </p>
+                  <p className="text-[10px] text-[#6B5B7B] mt-1">
+                    In-app ringtone alert (active while browser tab is open)
+                  </p>
+                </div>
+
+                {ggStoreSoundsMuted ? (
                   <button
                     type="button"
                     onClick={() => {
+                      setGgSoundsMuted(false);
+                      setGgStoreSoundsMuted(false);
                       void unlockGgAudio().then((ok) => {
                         setGgStoreAudioUnlocked(ok);
-                        if (ok && incomingGgCalls[0]) {
-                          startGgIncomingRingtone(incomingGgCalls[0].id);
+                        if (ok && activeGlobalIncomingCall) {
+                          startGgIncomingRingtone(activeGlobalIncomingCall.id);
                         }
                       });
                     }}
-                    className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-teal-300 hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] px-3 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
                   >
-                    <Volume2 className="w-3 h-3" />
-                    <span>Tap for Ringtone Sound</span>
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>Sounds Muted — Tap to Unmute</span>
                   </button>
+                ) : (
+                  !ggStoreAudioUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void unlockGgAudio().then((ok) => {
+                          setGgStoreAudioUnlocked(ok);
+                          if (ok && activeGlobalIncomingCall) {
+                            startGgIncomingRingtone(activeGlobalIncomingCall.id);
+                          }
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#E9D5FF] px-3 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:bg-[#F3E8FF] cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Tap for Ringtone Sound</span>
+                    </button>
+                  )
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+
+              <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => {
-                    const activeIncoming = incomingGgCalls[0];
+                    const activeIncoming = activeGlobalIncomingCall;
                     stopGgIncomingRingtone(activeIncoming.id);
+                    closeGgIncomingCallNotification(activeIncoming.id);
+                    setDismissedIncomingCallIds((prev) =>
+                      prev.includes(activeIncoming.id)
+                        ? prev
+                        : [...prev, activeIncoming.id]
+                    );
                     void api.updateGgCallSession(activeIncoming.id, {
                       status: 'rejected',
                       endedAt: new Date().toISOString(),
                     });
                   }}
-                  aria-label="Reject call"
-                  className="w-10 h-10 rounded-full bg-rose-600 text-white hover:bg-rose-700 flex items-center justify-center shadow-md cursor-pointer"
+                  aria-label="Decline call"
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-rose-600 px-4 py-3.5 text-sm font-bold text-white hover:bg-rose-700 shadow-md cursor-pointer"
                 >
                   <PhoneOff className="w-4 h-4" />
+                  <span>Decline</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    const activeIncoming = incomingGgCalls[0];
+                    const activeIncoming = activeGlobalIncomingCall;
                     stopGgIncomingRingtone(activeIncoming.id);
+                    closeGgIncomingCallNotification(activeIncoming.id);
                     void unlockGgAudio();
+                    if (getGgNotificationPermission() === 'default') {
+                      void requestGgNotificationPermission();
+                    }
+                    setMenuSheetOpen(false);
+                    setCategoriesSheetOpen(false);
+                    setSortSheetOpen(false);
+                    setGenderSheetOpen(false);
+                    setFiltersSheetOpen(false);
+                    setSelectedProduct(null);
                     setPendingAcceptCallId(activeIncoming.id);
                     setPortalView('gg-message');
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
                   aria-label="Accept call"
-                  className="w-10 h-10 rounded-full bg-emerald-500 text-white hover:bg-emerald-600 flex items-center justify-center shadow-md cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-bold text-white hover:bg-emerald-700 shadow-md cursor-pointer"
                 >
-                  {incomingGgCalls[0].mode === 'video' ? (
+                  {activeGlobalIncomingCall.mode === 'video' ? (
                     <Video className="w-4 h-4" />
                   ) : (
                     <Phone className="w-4 h-4" />
                   )}
+                  <span>Accept</span>
                 </button>
               </div>
             </div>
