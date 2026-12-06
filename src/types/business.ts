@@ -953,10 +953,28 @@ export interface CustomerChatPeer {
   phoneTail?: string;
 }
 
+export type GgConnectionStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface GgConnectionRecord {
+  id: string;
+  participantIds: string[];
+  requesterId: string;
+  requesterName: string;
+  requesterAvatar?: string;
+  receiverId: string;
+  receiverName: string;
+  receiverAvatar?: string;
+  status: GgConnectionStatus;
+  respondedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type GgChatMessageType = 'text' | 'image' | 'video' | 'call';
 
 export interface GgChatThread {
   id: string;
+  connectionId?: string;
   participantIds: string[];
   participantAId: string;
   participantAName: string;
@@ -1016,6 +1034,7 @@ export interface GgCallIceCandidate {
 export interface GgCallSession {
   id: string;
   threadId: string;
+  connectionId?: string;
   callerId: string;
   callerName: string;
   callerAvatar?: string;

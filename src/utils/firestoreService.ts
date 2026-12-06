@@ -44,6 +44,8 @@ import {
   GgChatMessage,
   GgChatMessageType,
   GgChatThread,
+  GgConnectionRecord,
+  GgConnectionStatus,
   HighlightRequest,
   HighlightRequestStatus,
   Invoice,
@@ -174,6 +176,7 @@ const SUBSCRIPTIONS_COL = 'subscriptions';
 const ORDER_EXCHANGES_COL = 'order_exchanges';
 const SITE_ANALYTICS_DAILY_COL = 'site_analytics_daily';
 const PRODUCT_VIEW_STATS_COL = 'product_view_stats';
+const GG_CONNECTIONS_COL = 'gg_connections';
 const GG_CHAT_THREADS_COL = 'gg_chat_threads';
 const GG_CHAT_MESSAGES_SUBCOL = 'messages';
 const GG_CALLS_COL = 'gg_calls';
@@ -197,11 +200,11 @@ function safeHttpsAvatarUrl(raw?: string): string | undefined {
   return undefined;
 }
 
-export function buildGgChatThreadId(idA: string, idB: string): string {
+function buildDeterministicPairId(prefix: 'thr' | 'conn', idA: string, idB: string): string {
   const [p1, p2] = [sanitizeGgDocIdSegment(idA), sanitizeGgDocIdSegment(idB)].sort(
     (a, b) => a.localeCompare(b)
   );
-  const combined = `thr-${p1}__${p2}`;
+  const combined = `${prefix}-${p1}__${p2}`;
   if (combined.length <= 120) return combined;
   let hash = 2166136261;
   for (let i = 0; i < combined.length; i += 1) {
@@ -209,7 +212,15 @@ export function buildGgChatThreadId(idA: string, idB: string): string {
     hash = Math.imul(hash, 16777619);
   }
   const hex = (hash >>> 0).toString(16).padStart(8, '0');
-  return `thr-${p1.slice(0, 48)}__${p2.slice(0, 48)}_${hex}`;
+  return `${prefix}-${p1.slice(0, 46)}__${p2.slice(0, 46)}_${hex}`;
+}
+
+export function buildGgChatThreadId(idA: string, idB: string): string {
+  return buildDeterministicPairId('thr', idA, idB);
+}
+
+export function buildGgConnectionId(idA: string, idB: string): string {
+  return buildDeterministicPairId('conn', idA, idB);
 }
 
 async function triggerOrderConfirmationEmail(
@@ -8523,6 +8534,211 @@ export const firestoreService = {
     }
   },
 
+  subscribeGgConnections(
+    clientId: string,
+    onConnections: (connections: GgConnectionRecord[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanId = String(clientId || '').trim();
+    if (!cleanId) {
+      onConnections([]);
+      return () => undefined;
+    }
+    return onSnapshot(
+      query(
+        collection(db, GG_CONNECTIONS_COL),
+        where('participantIds', 'array-contains', cleanId),
+        limit(120)
+      ),
+      (snap) => {
+        const list = sortDescByUpdated(
+          snap.docs.map((d) => d.data() as GgConnectionRecord)
+        );
+        onConnections(list);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onConnections([]);
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.LIST, GG_CONNECTIONS_COL);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  async sendGgConnectionRequest(payload: {
+    requester: { id: string; name: string; profilePhotoDataUrl?: string };
+    receiver: { id: string; name: string; profilePhotoDataUrl?: string };
+  }): Promise<GgConnectionRecord> {
+    const reqId = String(payload.requester.id || '').trim();
+    const recId = String(payload.receiver.id || '').trim();
+    if (!reqId || !recId) {
+      throw new Error('Both customers must have valid customer IDs.');
+    }
+    if (reqId === recId) {
+      throw new Error('You cannot send a connection request to yourself.');
+    }
+
+    const connId = buildGgConnectionId(reqId, recId);
+    const ref = doc(db, GG_CONNECTIONS_COL, connId);
+    const sortedPair = [reqId, recId].sort((a, b) => a.localeCompare(b));
+
+    try {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        const existing = existingSnap.data() as GgConnectionRecord;
+        if (existing.status === 'accepted' || existing.status === 'pending') {
+          return existing;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const createdAt = existingSnap.exists()
+        ? (existingSnap.data() as GgConnectionRecord).createdAt || nowIso
+        : nowIso;
+      const record: GgConnectionRecord = stripUndefinedDeep({
+        id: connId,
+        participantIds: sortedPair,
+        requesterId: reqId,
+        requesterName:
+          String(payload.requester.name || 'Customer').trim().slice(0, 160) ||
+          'Customer',
+        requesterAvatar: safeHttpsAvatarUrl(payload.requester.profilePhotoDataUrl),
+        receiverId: recId,
+        receiverName:
+          String(payload.receiver.name || 'Customer').trim().slice(0, 160) ||
+          'Customer',
+        receiverAvatar: safeHttpsAvatarUrl(payload.receiver.profilePhotoDataUrl),
+        status: 'pending' as GgConnectionStatus,
+        createdAt,
+        updatedAt: nowIso,
+      });
+      await setDoc(ref, record);
+      return record;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${GG_CONNECTIONS_COL}/${connId}`
+      );
+    }
+  },
+
+  async respondGgConnectionRequest(payload: {
+    connectionId: string;
+    responderId: string;
+    decision: 'accepted' | 'rejected';
+  }): Promise<GgConnectionRecord> {
+    const connId = String(payload.connectionId || '').trim();
+    const responderId = String(payload.responderId || '').trim();
+    if (!connId || !responderId) {
+      throw new Error('Connection request details are missing.');
+    }
+    const ref = doc(db, GG_CONNECTIONS_COL, connId);
+
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        throw new Error('Connection request no longer exists.');
+      }
+      const existing = snap.data() as GgConnectionRecord;
+      if (!existing.participantIds?.includes(responderId)) {
+        throw new Error('You do not have permission to update this connection.');
+      }
+      if (payload.decision === 'accepted' && existing.receiverId !== responderId) {
+        throw new Error('Only the recipient can accept a connection request.');
+      }
+      if (existing.status === 'accepted') {
+        return existing;
+      }
+
+      const nowIso = new Date().toISOString();
+      const updated: GgConnectionRecord = stripUndefinedDeep({
+        ...existing,
+        status: payload.decision,
+        respondedAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      if (payload.decision === 'accepted') {
+        const sortedUsers = [
+          {
+            id: existing.requesterId,
+            name: existing.requesterName,
+            avatar: existing.requesterAvatar,
+          },
+          {
+            id: existing.receiverId,
+            name: existing.receiverName,
+            avatar: existing.receiverAvatar,
+          },
+        ].sort((a, b) => a.id.localeCompare(b.id));
+        const threadId = buildGgChatThreadId(sortedUsers[0].id, sortedUsers[1].id);
+        const threadRef = doc(db, GG_CHAT_THREADS_COL, threadId);
+        const threadSnap = await getDoc(threadRef);
+
+        const batch = writeBatch(db);
+        batch.set(ref, updated);
+        if (!threadSnap.exists()) {
+          const newThread: GgChatThread = stripUndefinedDeep({
+            id: threadId,
+            connectionId: connId,
+            participantIds: [sortedUsers[0].id, sortedUsers[1].id],
+            participantAId: sortedUsers[0].id,
+            participantAName: sortedUsers[0].name,
+            participantAAvatar: sortedUsers[0].avatar,
+            participantBId: sortedUsers[1].id,
+            participantBName: sortedUsers[1].name,
+            participantBAvatar: sortedUsers[1].avatar,
+            lastMessageText: '',
+            lastMessageType: 'text',
+            lastSenderId: existing.requesterId,
+            unreadCountByUser: {
+              [sortedUsers[0].id]: 0,
+              [sortedUsers[1].id]: 0,
+            },
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          batch.set(threadRef, newThread);
+        } else {
+          const prevThread = threadSnap.data() as GgChatThread;
+          batch.set(
+            threadRef,
+            stripUndefinedDeep({
+              ...prevThread,
+              connectionId: connId,
+              updatedAt: nowIso,
+            })
+          );
+        }
+        await batch.commit();
+      } else {
+        await setDoc(ref, updated);
+      }
+
+      return updated;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('permission') ||
+          error.message.includes('recipient') ||
+          error.message.includes('no longer exists'))
+      ) {
+        throw error;
+      }
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `${GG_CONNECTIONS_COL}/${connId}`
+      );
+    }
+  },
+
   async getOrCreateGgChatThread(
     currentCustomer: { id: string; name: string; profilePhotoDataUrl?: string },
     peer: { id: string; name: string; profilePhotoDataUrl?: string }
@@ -8534,6 +8750,17 @@ export const firestoreService = {
     }
     if (myId === peerId) {
       throw new Error('Cannot start a chat with your own account.');
+    }
+
+    const connId = buildGgConnectionId(myId, peerId);
+    const connSnap = await getDoc(doc(db, GG_CONNECTIONS_COL, connId));
+    const conn = connSnap.exists()
+      ? (connSnap.data() as GgConnectionRecord)
+      : null;
+    if (!conn || conn.status !== 'accepted') {
+      throw new Error(
+        'Connection request must be accepted before chatting or calling this customer.'
+      );
     }
 
     const sortedPair = [
@@ -8555,12 +8782,22 @@ export const firestoreService = {
     try {
       const existingSnap = await getDoc(ref);
       if (existingSnap.exists()) {
-        return existingSnap.data() as GgChatThread;
+        const existing = existingSnap.data() as GgChatThread;
+        if (existing.connectionId === connId) {
+          return existing;
+        }
+        const migrated: GgChatThread = stripUndefinedDeep({
+          ...existing,
+          connectionId: connId,
+        });
+        await setDoc(ref, migrated);
+        return migrated;
       }
 
       const nowIso = new Date().toISOString();
       const thread: GgChatThread = stripUndefinedDeep({
         id: threadId,
+        connectionId: connId,
         participantIds: [sortedPair[0].id, sortedPair[1].id],
         participantAId: sortedPair[0].id,
         participantAName: sortedPair[0].name,
@@ -8822,11 +9059,23 @@ export const firestoreService = {
     mode: GgCallMode;
     offer: GgCallSdpPayload;
   }): Promise<GgCallSession> {
+    const connId = buildGgConnectionId(payload.caller.id, payload.callee.id);
+    const connSnap = await getDoc(doc(db, GG_CONNECTIONS_COL, connId));
+    const conn = connSnap.exists()
+      ? (connSnap.data() as GgConnectionRecord)
+      : null;
+    if (!conn || conn.status !== 'accepted') {
+      throw new Error(
+        'Connection request must be accepted before calling this customer.'
+      );
+    }
+
     const callId = `call-${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
     const session: GgCallSession = stripUndefinedDeep({
       id: callId,
       threadId: payload.threadId,
+      connectionId: connId,
       callerId: payload.caller.id,
       callerName:
         String(payload.caller.name || 'Customer').trim().slice(0, 160) || 'Customer',

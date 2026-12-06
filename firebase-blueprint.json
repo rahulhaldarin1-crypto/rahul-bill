@@ -442,12 +442,33 @@
       },
       "required": ["id", "type", "orderId", "orderNumber", "clientId", "customerName", "customerWhatsapp", "productName", "routeTarget", "reason", "status", "createdAt", "updatedAt"]
     },
+    "GgConnection": {
+      "title": "GgConnection",
+      "description": "Customer-to-customer connection and call permission state inside GG MESSAGE.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "participantIds": { "type": "array" },
+        "requesterId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "requesterAvatar": { "type": "string", "maxLength": 1000 },
+        "receiverId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "receiverName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "receiverAvatar": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+        "respondedAt": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "participantIds", "requesterId", "requesterName", "receiverId", "receiverName", "status", "createdAt", "updatedAt"]
+    },
     "GgChatThread": {
       "title": "GgChatThread",
       "description": "Customer-to-customer 1:1 messaging thread inside GG MESSAGE.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "connectionId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "participantIds": { "type": "array" },
         "participantAId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "participantAName": { "type": "string", "minLength": 1, "maxLength": 160 },
@@ -493,6 +514,7 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "threadId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "connectionId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "callerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "callerName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "callerAvatar": { "type": "string", "maxLength": 1000 },
@@ -593,6 +615,10 @@
     "/order_exchanges/{requestId}": {
       "schema": { "$ref": "#/entities/OrderExchangeRequest" },
       "description": "Customer 8-day exchange requests (up to 5 Cloudinary images) and WhatsApp help requests routed to seller or admin."
+    },
+    "/gg_connections/{connectionId}": {
+      "schema": { "$ref": "#/entities/GgConnection" },
+      "description": "GG MESSAGE customer-to-customer connection approval requests."
     },
     "/gg_chat_threads/{threadId}": {
       "schema": { "$ref": "#/entities/GgChatThread" },

@@ -385,10 +385,69 @@ service cloud.firestore {
       allow create, update: if isValidId(productId) && isValidProductViewStat(request.resource.data);
     }
 
+    function isValidGgConnection(data) {
+      return data.keys().hasAll(['id', 'participantIds', 'requesterId', 'requesterName', 'receiverId', 'receiverName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'participantIds', 'requesterId', 'requesterName', 'requesterAvatar', 'receiverId', 'receiverName', 'receiverAvatar', 'status', 'respondedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.participantIds is list && data.participantIds.size() == 2
+        && isValidId(data.participantIds[0]) && isValidId(data.participantIds[1])
+        && isValidId(data.requesterId)
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 160
+        && (!('requesterAvatar' in data) || (data.requesterAvatar is string && data.requesterAvatar.size() <= 1000))
+        && isValidId(data.receiverId)
+        && data.requesterId != data.receiverId
+        && data.requesterId in data.participantIds
+        && data.receiverId in data.participantIds
+        && data.receiverName is string && data.receiverName.size() >= 1 && data.receiverName.size() <= 160
+        && (!('receiverAvatar' in data) || (data.receiverAvatar is string && data.receiverAvatar.size() <= 1000))
+        && data.status in ['pending', 'accepted', 'rejected']
+        && (!('respondedAt' in data) || (data.respondedAt is string && data.respondedAt.size() <= 60))
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.updatedAt is string && data.updatedAt.size() <= 60;
+    }
+
+    function isAcceptedGgConnectionForPair(connectionId, userA, userB) {
+      return isValidId(connectionId)
+        && exists(/databases/$(database)/documents/gg_connections/$(connectionId))
+        && get(/databases/$(database)/documents/gg_connections/$(connectionId)).data.status == 'accepted'
+        && userA in get(/databases/$(database)/documents/gg_connections/$(connectionId)).data.participantIds
+        && userB in get(/databases/$(database)/documents/gg_connections/$(connectionId)).data.participantIds;
+    }
+
+    match /gg_connections/{connectionId} {
+      allow list: if true;
+      allow get: if isValidId(connectionId);
+      allow create: if isValidId(connectionId)
+        && isValidGgConnection(request.resource.data)
+        && request.resource.data.id == connectionId
+        && request.resource.data.status == 'pending'
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.requesterId))
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.receiverId));
+      allow update: if isValidId(connectionId)
+        && isValidGgConnection(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.participantIds == resource.data.participantIds
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          (resource.data.status == 'pending'
+            && request.resource.data.requesterId == resource.data.requesterId
+            && request.resource.data.receiverId == resource.data.receiverId
+            && request.resource.data.status in ['pending', 'accepted', 'rejected'])
+          || (resource.data.status == 'rejected'
+            && request.resource.data.status in ['pending', 'accepted'])
+          || (resource.data.status == 'accepted'
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.requesterId == resource.data.requesterId
+            && request.resource.data.receiverId == resource.data.receiverId)
+        );
+      allow delete: if isValidId(connectionId);
+    }
+
     function isValidGgChatThread(data) {
       return data.keys().hasAll(['id', 'participantIds', 'participantAId', 'participantAName', 'participantBId', 'participantBName', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'participantIds', 'participantAId', 'participantAName', 'participantAAvatar', 'participantBId', 'participantBName', 'participantBAvatar', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadCountByUser', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'connectionId', 'participantIds', 'participantAId', 'participantAName', 'participantAAvatar', 'participantBId', 'participantBName', 'participantBAvatar', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadCountByUser', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
+        && (!('connectionId' in data) || isValidId(data.connectionId))
         && data.participantIds is list && data.participantIds.size() == 2
         && data.participantIds[0] is string && data.participantIds[1] is string
         && isValidId(data.participantAId)
@@ -431,6 +490,8 @@ service cloud.firestore {
       allow create: if isValidId(threadId)
         && isValidGgChatThread(request.resource.data)
         && request.resource.data.id == threadId
+        && 'connectionId' in request.resource.data
+        && isAcceptedGgConnectionForPair(request.resource.data.connectionId, request.resource.data.participantAId, request.resource.data.participantBId)
         && exists(/databases/$(database)/documents/clients/$(request.resource.data.participantAId))
         && exists(/databases/$(database)/documents/clients/$(request.resource.data.participantBId));
       allow update: if isValidId(threadId)
@@ -439,7 +500,11 @@ service cloud.firestore {
         && request.resource.data.participantIds == resource.data.participantIds
         && request.resource.data.participantAId == resource.data.participantAId
         && request.resource.data.participantBId == resource.data.participantBId
-        && request.resource.data.createdAt == resource.data.createdAt;
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          request.resource.data.lastMessageText == resource.data.lastMessageText
+          || ('connectionId' in request.resource.data && isAcceptedGgConnectionForPair(request.resource.data.connectionId, request.resource.data.participantAId, request.resource.data.participantBId))
+        );
       allow delete: if isValidId(threadId);
 
       match /messages/{messageId} {
@@ -449,16 +514,23 @@ service cloud.firestore {
           && isValidId(messageId)
           && isValidGgChatMessage(request.resource.data, threadId)
           && request.resource.data.id == messageId
-          && exists(/databases/$(database)/documents/gg_chat_threads/$(threadId));
+          && existsAfter(/databases/$(database)/documents/gg_chat_threads/$(threadId))
+          && 'connectionId' in getAfter(/databases/$(database)/documents/gg_chat_threads/$(threadId)).data
+          && isAcceptedGgConnectionForPair(
+            getAfter(/databases/$(database)/documents/gg_chat_threads/$(threadId)).data.connectionId,
+            request.resource.data.senderId,
+            request.resource.data.receiverId
+          );
         allow delete: if isValidId(threadId) && isValidId(messageId);
       }
     }
 
     function isValidGgCallSession(data) {
       return data.keys().hasAll(['id', 'threadId', 'callerId', 'callerName', 'calleeId', 'calleeName', 'mode', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'threadId', 'callerId', 'callerName', 'callerAvatar', 'calleeId', 'calleeName', 'calleeAvatar', 'mode', 'status', 'offer', 'answer', 'answeredAt', 'endedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'threadId', 'connectionId', 'callerId', 'callerName', 'callerAvatar', 'calleeId', 'calleeName', 'calleeAvatar', 'mode', 'status', 'offer', 'answer', 'answeredAt', 'endedAt', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.threadId)
+        && (!('connectionId' in data) || isValidId(data.connectionId))
         && isValidId(data.callerId)
         && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 160
         && (!('callerAvatar' in data) || (data.callerAvatar is string && data.callerAvatar.size() <= 1000))
@@ -493,6 +565,8 @@ service cloud.firestore {
         && isValidGgCallSession(request.resource.data)
         && request.resource.data.id == callId
         && request.resource.data.status == 'ringing'
+        && 'connectionId' in request.resource.data
+        && isAcceptedGgConnectionForPair(request.resource.data.connectionId, request.resource.data.callerId, request.resource.data.calleeId)
         && exists(/databases/$(database)/documents/clients/$(request.resource.data.callerId))
         && exists(/databases/$(database)/documents/clients/$(request.resource.data.calleeId));
       allow update: if isValidId(callId)

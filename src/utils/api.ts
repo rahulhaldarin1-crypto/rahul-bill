@@ -23,6 +23,7 @@ import {
   GgChatMessage,
   GgChatMessageType,
   GgChatThread,
+  GgConnectionRecord,
   HighlightRequest,
   HighlightRequestStatus,
   Invoice,
@@ -1072,6 +1073,29 @@ export const api = {
 
   searchGgMessagePeers(excludeClientId: string, searchQuery = '') {
     return firestoreService.searchGgMessagePeers(excludeClientId, searchQuery);
+  },
+
+  subscribeGgConnections(
+    clientId: string,
+    onConnections: (connections: GgConnectionRecord[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgConnections(clientId, onConnections, onError);
+  },
+
+  sendGgConnectionRequest(payload: {
+    requester: { id: string; name: string; profilePhotoDataUrl?: string };
+    receiver: { id: string; name: string; profilePhotoDataUrl?: string };
+  }) {
+    return firestoreService.sendGgConnectionRequest(payload);
+  },
+
+  respondGgConnectionRequest(payload: {
+    connectionId: string;
+    responderId: string;
+    decision: 'accepted' | 'rejected';
+  }) {
+    return firestoreService.respondGgConnectionRequest(payload);
   },
 
   getOrCreateGgChatThread(

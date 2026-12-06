@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Camera,
   Check,
+  Clock,
   Copy,
   Image as ImageIcon,
   Loader2,
+  Lock,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   Phone,
   PhoneCall,
   PhoneIncoming,
@@ -19,9 +24,12 @@ import {
   Send,
   SwitchCamera,
   UserCheck,
+  UserPlus,
   Users,
   Video,
   VideoOff,
+  Volume1,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -31,6 +39,7 @@ import {
   GgCallSession,
   GgChatMessage,
   GgChatThread,
+  GgConnectionRecord,
   MediaResourceType,
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
@@ -43,6 +52,13 @@ import {
   isVideoUrl,
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
+import {
+  initGgAudioUnlock,
+  isGgAudioUnlocked,
+  startGgIncomingRingtone,
+  stopGgIncomingRingtone,
+  unlockGgAudio,
+} from '../utils/ggRingtone';
 import { CustomerAvatar } from './CustomerAvatar';
 
 const RTC_ICE_CONFIG: RTCConfiguration = {
@@ -57,6 +73,22 @@ const RTC_ICE_CONFIG: RTCConfiguration = {
   ],
   iceCandidatePoolSize: 4,
 };
+
+type GgMsgSubLayer =
+  | 'base'
+  | 'directory'
+  | 'chat'
+  | 'lightbox'
+  | 'incoming-ring'
+  | 'call';
+
+interface GgMsgHistoryState {
+  ggType: 'gg-message-sub';
+  layer: GgMsgSubLayer;
+  sidebarTab: 'chats' | 'directory';
+  threadId: string | null;
+  peer: CustomerChatPeer | null;
+}
 
 interface GgMessageViewProps {
   loggedInCustomer: Client | null;
@@ -164,6 +196,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [directoryPeers, setDirectoryPeers] = useState<CustomerChatPeer[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [connections, setConnections] = useState<GgConnectionRecord[]>([]);
+  const [connectionBusyPeerId, setConnectionBusyPeerId] = useState<string | null>(
+    null
+  );
   const [searchText, setSearchText] = useState('');
   const [copiedOwnId, setCopiedOwnId] = useState(false);
 
@@ -186,14 +222,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const [chatError, setChatError] = useState('');
   const [callError, setCallError] = useState('');
+  const [audioUnlocked, setAudioUnlocked] = useState<boolean>(() =>
+    isGgAudioUnlocked()
+  );
 
   // WebRTC Active Call State
   const [activeCall, setActiveCall] = useState<GgCallSession | null>(null);
   const [callPhase, setCallPhase] = useState<
     'idle' | 'starting' | 'ringing_outgoing' | 'connecting' | 'connected'
   >('idle');
+  const [isCallMinimized, setIsCallMinimized] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
+  const [audioRouteNote, setAudioRouteNote] = useState<'Speaker' | 'Earpiece'>(
+    'Speaker'
+  );
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [callElapsedSec, setCallElapsedSec] = useState(0);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
@@ -226,6 +270,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const myId = loggedInCustomer?.id || '';
 
+  useEffect(() => {
+    initGgAudioUnlock();
+    const checkUnlock = () => setAudioUnlocked(isGgAudioUnlocked());
+    window.addEventListener('pointerdown', checkUnlock, { passive: true });
+    return () => window.removeEventListener('pointerdown', checkUnlock);
+  }, []);
+
   const directoryById = useMemo(() => {
     const map = new Map<string, CustomerChatPeer>();
     for (const p of directoryPeers) {
@@ -233,6 +284,26 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
     return map;
   }, [directoryPeers]);
+
+  const connectionsByPeerId = useMemo(() => {
+    const map = new Map<string, GgConnectionRecord>();
+    if (!myId) return map;
+    for (const conn of connections) {
+      const peerId =
+        conn.requesterId === myId ? conn.receiverId : conn.requesterId;
+      if (peerId && !map.has(peerId)) {
+        map.set(peerId, conn);
+      }
+    }
+    return map;
+  }, [connections, myId]);
+
+  const incomingConnectionRequests = useMemo(() => {
+    if (!myId) return [];
+    return connections.filter(
+      (c) => c.receiverId === myId && c.status === 'pending'
+    );
+  }, [connections, myId]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) || null,
@@ -245,6 +316,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
     return activePeerOverride;
   }, [activeThread, activePeerOverride, myId, directoryById]);
+
+  const activePeerConnection = useMemo(() => {
+    if (!activePeer) return undefined;
+    return connectionsByPeerId.get(activePeer.id);
+  }, [activePeer, connectionsByPeerId]);
+
+  const isActivePeerConnected = activePeerConnection?.status === 'accepted';
+
+  const activeIncomingRing = useMemo(() => {
+    if (activeCall || callPhase !== 'idle') return null;
+    return incomingCalls.find((c) => c.status === 'ringing') || null;
+  }, [incomingCalls, activeCall, callPhase]);
+
+  // Audible incoming call ringtone coordination
+  useEffect(() => {
+    if (activeIncomingRing) {
+      startGgIncomingRingtone(activeIncomingRing.id);
+      return () => {
+        stopGgIncomingRingtone(activeIncomingRing.id);
+      };
+    }
+    return undefined;
+  }, [activeIncomingRing]);
 
   const loadDirectory = useCallback(
     async (queryText = '') => {
@@ -269,6 +363,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     if (!myId) {
       setDirectoryPeers([]);
       setThreads([]);
+      setConnections([]);
       setActiveThreadId(null);
       setActivePeerOverride(null);
       return;
@@ -276,7 +371,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     void loadDirectory('');
   }, [myId, loadDirectory]);
 
-  // Debounced server-filtered directory search
+  // Debounced directory search
   useEffect(() => {
     if (!myId) return;
     const timer = window.setTimeout(() => {
@@ -284,6 +379,19 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }, 280);
     return () => window.clearTimeout(timer);
   }, [myId, searchText, loadDirectory]);
+
+  // Real-time customer connections subscription
+  useEffect(() => {
+    if (!myId) return;
+    const unsub = api.subscribeGgConnections(
+      myId,
+      (nextConns) => setConnections(nextConns),
+      (err) => {
+        setChatError(formatApiError(err, 'Could not sync connection requests.'));
+      }
+    );
+    return () => unsub();
+  }, [myId]);
 
   // Real-time conversations subscription
   useEffect(() => {
@@ -351,7 +459,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => window.clearInterval(timer);
   }, [callPhase]);
 
-  // Attach MediaStreams to DOM video/audio elements whenever stream or phase updates
+  // Attach MediaStreams to DOM video/audio elements whenever stream, phase, or PiP state updates
   const attachStreamsToElements = useCallback(() => {
     if (localVideoRef.current && localStreamRef.current) {
       if (localVideoRef.current.srcObject !== localStreamRef.current) {
@@ -367,15 +475,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
         remoteAudioRef.current.srcObject = remoteStreamRef.current;
       }
+      remoteAudioRef.current.volume = speakerOn ? 1.0 : 0.45;
       void remoteAudioRef.current.play().catch(() => undefined);
     }
-  }, []);
+  }, [speakerOn]);
 
   useEffect(() => {
     attachStreamsToElements();
-  }, [callPhase, activeCall?.mode, hasRemoteVideo, attachStreamsToElements]);
+  }, [
+    callPhase,
+    activeCall?.mode,
+    hasRemoteVideo,
+    isCallMinimized,
+    attachStreamsToElements,
+  ]);
 
   const cleanupCallResources = useCallback(() => {
+    stopGgIncomingRingtone();
     if (ringTimeoutRef.current !== null) {
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
@@ -429,8 +545,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     callRoleRef.current = null;
     setActiveCall(null);
     setCallPhase('idle');
+    setIsCallMinimized(false);
     setMicMuted(false);
     setCameraOff(false);
+    setSpeakerOn(true);
+    setAudioRouteNote('Speaker');
     setHasRemoteVideo(false);
     setCallElapsedSec(0);
   }, []);
@@ -744,9 +863,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const startOutgoingCall = async (mode: GgCallMode) => {
     if (!loggedInCustomer || !activePeer) return;
     if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
+    if (!isActivePeerConnected) {
+      setCallError(
+        `Please wait for ${activePeer.name} to accept your connection request before calling.`
+      );
+      return;
+    }
 
+    void unlockGgAudio();
     setCallError('');
     setCallPhase('starting');
+    setIsCallMinimized(false);
     callRoleRef.current = 'caller';
 
     try {
@@ -826,6 +953,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     async (incoming: GgCallSession) => {
       if (!loggedInCustomer) return;
       if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
+      stopGgIncomingRingtone();
+      void unlockGgAudio();
+
       if (!incoming.offer?.sdp) {
         setCallError('Call offer is incomplete or expired.');
         return;
@@ -833,6 +963,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
       setCallError('');
       setCallPhase('connecting');
+      setIsCallMinimized(false);
       callRoleRef.current = 'callee';
 
       // Open the caller's conversation thread seamlessly
@@ -903,19 +1034,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     ]
   );
 
-  const declineIncomingCall = useCallback(
-    async (incoming: GgCallSession) => {
-      try {
-        await api.updateGgCallSession(incoming.id, {
-          status: 'rejected',
-          endedAt: new Date().toISOString(),
-        });
-      } catch {
-        // ignore
-      }
-    },
-    []
-  );
+  const declineIncomingCall = useCallback(async (incoming: GgCallSession) => {
+    stopGgIncomingRingtone(incoming.id);
+    try {
+      await api.updateGgCallSession(incoming.id, {
+        status: 'rejected',
+        endedAt: new Date().toISOString(),
+      });
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Auto-accept when launched from StartPortal's global incoming call banner
   useEffect(() => {
@@ -955,6 +1084,41 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setCameraOff(nextOff);
   };
 
+  const toggleSpeakerRoute = async () => {
+    const nextSpeaker = !speakerOn;
+    setSpeakerOn(nextSpeaker);
+    setAudioRouteNote(nextSpeaker ? 'Speaker' : 'Earpiece');
+
+    const audioEl = remoteAudioRef.current as
+      | (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void>; sinkId?: string })
+      | null;
+    if (!audioEl) return;
+
+    audioEl.volume = nextSpeaker ? 1.0 : 0.45;
+
+    if (
+      typeof audioEl.setSinkId === 'function' &&
+      navigator.mediaDevices?.enumerateDevices
+    ) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const outputs = devices.filter(
+          (d) => d.kind === 'audiooutput' && d.deviceId
+        );
+        if (outputs.length > 1) {
+          const currentSink = audioEl.sinkId || outputs[0].deviceId;
+          const idx = outputs.findIndex((o) => o.deviceId === currentSink);
+          const nextDevice = outputs[(idx + 1) % outputs.length];
+          if (nextDevice) {
+            await audioEl.setSinkId(nextDevice.deviceId);
+          }
+        }
+      } catch {
+        // Fallback to audioEl.volume adjustment when setSinkId is restricted
+      }
+    }
+  };
+
   const switchCamera = async () => {
     const stream = localStreamRef.current;
     const pc = pcRef.current;
@@ -984,8 +1148,73 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   };
 
-  const handleSelectPeer = async (peer: CustomerChatPeer) => {
+  // --- Connection Request Handlers ---
+  const handleSendConnectionRequest = async (peer: CustomerChatPeer) => {
     if (!loggedInCustomer) return;
+    setChatError('');
+    setConnectionBusyPeerId(peer.id);
+    try {
+      await api.sendGgConnectionRequest({
+        requester: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        receiver: peer,
+      });
+    } catch (err) {
+      setChatError(formatApiError(err, 'Could not send connection request.'));
+    } finally {
+      setConnectionBusyPeerId(null);
+    }
+  };
+
+  const handleRespondConnection = async (
+    conn: GgConnectionRecord,
+    decision: 'accepted' | 'rejected',
+    peerForChat?: CustomerChatPeer
+  ) => {
+    if (!loggedInCustomer) return;
+    setChatError('');
+    const otherId =
+      conn.requesterId === loggedInCustomer.id
+        ? conn.receiverId
+        : conn.requesterId;
+    setConnectionBusyPeerId(otherId);
+    try {
+      await api.respondGgConnectionRequest({
+        connectionId: conn.id,
+        responderId: loggedInCustomer.id,
+        decision,
+      });
+      if (decision === 'accepted' && peerForChat) {
+        const thread = await api.getOrCreateGgChatThread(
+          {
+            id: loggedInCustomer.id,
+            name: loggedInCustomer.name,
+            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          },
+          peerForChat
+        );
+        setActivePeerOverride(peerForChat);
+        setActiveThreadId(thread.id);
+        setSidebarTab('chats');
+      }
+    } catch (err) {
+      setChatError(formatApiError(err, 'Could not update connection request.'));
+    } finally {
+      setConnectionBusyPeerId(null);
+    }
+  };
+
+  const handleSelectConnectedPeer = async (peer: CustomerChatPeer) => {
+    if (!loggedInCustomer) return;
+    const conn = connectionsByPeerId.get(peer.id);
+    if (!conn || conn.status !== 'accepted') {
+      setActivePeerOverride(peer);
+      setActiveThreadId(null);
+      return;
+    }
     setChatError('');
     setActivePeerOverride(peer);
     try {
@@ -998,7 +1227,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         peer
       );
       setActiveThreadId(thread.id);
-      setSidebarTab('chats');
     } catch (err) {
       setChatError(formatApiError(err, 'Could not open conversation.'));
     }
@@ -1007,6 +1235,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const handleSendTextMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loggedInCustomer || !activePeer) return;
+    if (!isActivePeerConnected) {
+      setChatError(
+        `Please wait until ${activePeer.name} accepts your connection request.`
+      );
+      return;
+    }
     const cleanText = messageInput.trim();
     if (!cleanText || sendingMessage) return;
 
@@ -1040,6 +1274,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !loggedInCustomer || !activePeer) return;
+    if (!isActivePeerConnected) {
+      setChatError(
+        `Connection approval is required before sending media to ${activePeer.name}.`
+      );
+      return;
+    }
 
     setChatError('');
     setUploadingMediaType(expectedType);
@@ -1135,11 +1375,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     });
   }, [threads, searchText, myId, directoryById]);
 
-  const activeIncomingRing = useMemo(() => {
-    if (activeCall || callPhase !== 'idle') return null;
-    return incomingCalls.find((c) => c.status === 'ringing') || null;
-  }, [incomingCalls, activeCall, callPhase]);
-
   const totalUnreadCount = useMemo(() => {
     if (!myId) return 0;
     return threads.reduce(
@@ -1147,6 +1382,188 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       0
     );
   }, [threads, myId]);
+
+  // --- Device Back Button / History Sub-View Navigation ---
+  const currentGgMsgLayer: GgMsgSubLayer = useMemo(() => {
+    if (callPhase !== 'idle' && !isCallMinimized) return 'call';
+    if (activeIncomingRing) return 'incoming-ring';
+    if (lightboxMedia) return 'lightbox';
+    if (activePeer) return 'chat';
+    if (sidebarTab === 'directory') return 'directory';
+    return 'base';
+  }, [
+    callPhase,
+    isCallMinimized,
+    activeIncomingRing,
+    lightboxMedia,
+    activePeer,
+    sidebarTab,
+  ]);
+
+  const ggLayerRef = useRef<GgMsgSubLayer>('base');
+  const ggSubDepthRef = useRef(0);
+  const skipNextPushRef = useRef(false);
+  const activeIncomingRingRef = useRef(activeIncomingRing);
+  activeIncomingRingRef.current = activeIncomingRing;
+
+  useEffect(() => {
+    const prevLayer = ggLayerRef.current;
+    if (skipNextPushRef.current) {
+      skipNextPushRef.current = false;
+      ggLayerRef.current = currentGgMsgLayer;
+      return;
+    }
+
+    if (prevLayer === currentGgMsgLayer) return;
+
+    const layerOrder: Record<GgMsgSubLayer, number> = {
+      base: 0,
+      directory: 1,
+      chat: 2,
+      lightbox: 3,
+      'incoming-ring': 4,
+      call: 5,
+    };
+
+    const steppingDeeper =
+      layerOrder[currentGgMsgLayer] > layerOrder[prevLayer];
+
+    if (steppingDeeper && currentGgMsgLayer !== 'base') {
+      const snap: GgMsgHistoryState = {
+        ggType: 'gg-message-sub',
+        layer: currentGgMsgLayer,
+        sidebarTab,
+        threadId: activeThreadId,
+        peer: activePeer,
+      };
+      const topState = window.history.state as GgMsgHistoryState | null;
+      const replacingRingWithCall =
+        prevLayer === 'incoming-ring' &&
+        currentGgMsgLayer === 'call' &&
+        topState?.ggType === 'gg-message-sub' &&
+        topState.layer === 'incoming-ring';
+      try {
+        if (replacingRingWithCall) {
+          window.history.replaceState(snap, '');
+        } else {
+          window.history.pushState(snap, '');
+          ggSubDepthRef.current += 1;
+        }
+      } catch {
+        // ignore history errors
+      }
+    } else if (!steppingDeeper && ggSubDepthRef.current > 0) {
+      const topState = window.history.state as GgMsgHistoryState | null;
+      if (
+        topState?.ggType === 'gg-message-sub' &&
+        topState.layer === prevLayer
+      ) {
+        ggSubDepthRef.current = Math.max(0, ggSubDepthRef.current - 1);
+        ggLayerRef.current = currentGgMsgLayer;
+        try {
+          window.history.back();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+    }
+
+    ggLayerRef.current = currentGgMsgLayer;
+  }, [currentGgMsgLayer, sidebarTab, activeThreadId, activePeer]);
+
+  useEffect(() => {
+    const handlePopState = (e: PopStateEvent) => {
+      const state = e.state as
+        | GgMsgHistoryState
+        | { ggType?: string; portalView?: string }
+        | null;
+
+      const prevLayer = ggLayerRef.current;
+      if (prevLayer === 'base' && ggSubDepthRef.current === 0) {
+        return;
+      }
+
+      if (
+        state &&
+        state.ggType === 'gg-message-sub' &&
+        (state as GgMsgHistoryState).layer === prevLayer
+      ) {
+        return;
+      }
+
+      ggSubDepthRef.current = Math.max(0, ggSubDepthRef.current - 1);
+      skipNextPushRef.current = true;
+
+      if (prevLayer === 'incoming-ring' && activeIncomingRingRef.current) {
+        void declineIncomingCall(activeIncomingRingRef.current);
+      }
+
+      if (state && state.ggType === 'gg-message-sub') {
+        const sub = state as GgMsgHistoryState;
+        ggLayerRef.current = sub.layer;
+
+        if (prevLayer === 'call' && callPhaseRef.current !== 'idle') {
+          setIsCallMinimized(true);
+        }
+        if (prevLayer === 'lightbox') {
+          setLightboxMedia(null);
+        }
+
+        if (sub.layer === 'directory') {
+          setSidebarTab('directory');
+          setActiveThreadId(null);
+          setActivePeerOverride(null);
+          setLightboxMedia(null);
+        } else if (sub.layer === 'chat') {
+          setSidebarTab(sub.sidebarTab || 'chats');
+          setActiveThreadId(sub.threadId || null);
+          setActivePeerOverride(sub.peer || null);
+          setLightboxMedia(null);
+        } else if (sub.layer === 'base') {
+          setSidebarTab('chats');
+          setActiveThreadId(null);
+          setActivePeerOverride(null);
+          setLightboxMedia(null);
+        }
+      } else {
+        // Popped back to StartPortal's { ggType: 'customer-state', portalView: 'gg-message' }
+        ggLayerRef.current = 'base';
+        ggSubDepthRef.current = 0;
+        if (prevLayer === 'call' && callPhaseRef.current !== 'idle') {
+          setIsCallMinimized(true);
+        }
+        setLightboxMedia(null);
+        setActiveThreadId(null);
+        setActivePeerOverride(null);
+        setSidebarTab('chats');
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [declineIncomingCall]);
+
+  const stepBackInsideGgMessage = (fallback: () => void) => {
+    if (ggSubDepthRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    fallback();
+  };
+
+  const peerDisplayName = activeCall
+    ? activeCall.callerId === myId
+      ? activeCall.calleeName
+      : activeCall.callerName
+    : activePeer?.name || 'Customer';
+  const peerDisplayAvatar = activeCall
+    ? activeCall.callerId === myId
+      ? activeCall.calleeAvatar
+      : activeCall.callerAvatar
+    : activePeer?.profilePhotoDataUrl;
+
+  const canPortal = typeof document !== 'undefined';
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">
@@ -1220,7 +1637,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               className="w-11 h-11 rounded-full object-cover border border-[#0F4C5C]/20 shadow-xs shrink-0 bg-white"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="font-display-serif text-lg sm:text-xl font-bold text-[#1F122B] truncate">
                   GG MESSAGE
                 </h1>
@@ -1229,9 +1646,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     · {totalUnreadCount} unread
                   </span>
                 )}
+                {incomingConnectionRequests.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveThreadId(null);
+                      setActivePeerOverride(null);
+                      setSidebarTab('directory');
+                    }}
+                    className="text-[11px] font-bold text-[#6D28D9] underline underline-offset-2 cursor-pointer"
+                  >
+                    · {incomingConnectionRequests.length} pending{' '}
+                    {incomingConnectionRequests.length === 1 ? 'request' : 'requests'}
+                  </button>
+                )}
               </div>
               <p className="text-xs text-[#6B5B7B] truncate">
-                Customer-to-customer real-time chat, Cloudinary photos/videos, and voice &amp; video calls
+                Connect with verified shoppers to chat, share photos/videos, and place voice or video calls
               </p>
             </div>
           </div>
@@ -1282,7 +1713,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 Sign in to use GG MESSAGE
               </h2>
               <p className="text-xs sm:text-sm text-[#6B5B7B] leading-relaxed">
-                Message other registered Glamour Galleria shoppers, share compressed photos and videos, and make voice or video calls right inside the store.
+                Send connection requests to other registered Glamour Galleria customers, chat with compressed photos &amp; videos, and make voice or video calls right inside the store.
               </p>
             </div>
             <button
@@ -1295,7 +1726,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-[320px_1fr] min-h-[540px] max-h-[75vh]">
+          <div className="grid grid-cols-1 md:grid-cols-[330px_1fr] min-h-[540px] max-h-[75vh]">
             {/* Left Pane: Chats & Customer Directory */}
             <aside
               className={`border-r border-[#F4ECF8] bg-[#FDFBFE] flex flex-col min-h-0 ${
@@ -1307,7 +1738,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F5EFF9]">
                   <button
                     type="button"
-                    onClick={() => setSidebarTab('chats')}
+                    onClick={() => {
+                      setActiveThreadId(null);
+                      setActivePeerOverride(null);
+                      setSidebarTab('chats');
+                    }}
                     className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
                       sidebarTab === 'chats'
                         ? 'bg-white text-[#1F122B] shadow-xs'
@@ -1319,7 +1754,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSidebarTab('directory')}
+                    onClick={() => {
+                      setActiveThreadId(null);
+                      setActivePeerOverride(null);
+                      setSidebarTab('directory');
+                    }}
                     className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
                       sidebarTab === 'directory'
                         ? 'bg-white text-[#1F122B] shadow-xs'
@@ -1327,7 +1766,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     }`}
                   >
                     <Users className="w-3.5 h-3.5" />
-                    <span>Customers ({directoryPeers.length})</span>
+                    <span>
+                      Customers ({directoryPeers.length})
+                      {incomingConnectionRequests.length > 0
+                        ? ` · ${incomingConnectionRequests.length}`
+                        : ''}
+                    </span>
                   </button>
                 </div>
 
@@ -1369,10 +1813,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     <div className="p-6 text-center space-y-3">
                       <MessageSquare className="w-9 h-9 text-[#D8B4FE] mx-auto" />
                       <div className="text-xs font-bold text-[#1F122B]">
-                        No conversations yet
+                        No connected chats yet
                       </div>
                       <p className="text-[11px] text-[#6B5B7B]">
-                        Find any registered Glamour Galleria customer to start messaging or calling.
+                        Browse Customers to send a connection request. Once accepted, you can chat and call freely.
                       </p>
                       <button
                         type="button"
@@ -1388,6 +1832,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       const peer = getPeerFromThread(thread, myId, directoryById);
                       const isSelected = activeThreadId === thread.id;
                       const unread = Number(thread.unreadCountByUser?.[myId]) || 0;
+                      const conn = connectionsByPeerId.get(peer.id);
+                      const isConnected = conn?.status === 'accepted';
                       return (
                         <button
                           key={thread.id}
@@ -1412,11 +1858,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               <span className="text-xs sm:text-sm font-bold text-[#1F122B] truncate">
                                 {peer.name}
                               </span>
-                              {unread > 0 && (
+                              {unread > 0 ? (
                                 <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
                                   {unread}
                                 </span>
-                              )}
+                              ) : !isConnected ? (
+                                <span className="text-[10px] font-semibold text-[#6D28D9] shrink-0">
+                                  Approval needed
+                                </span>
+                              ) : null}
                             </div>
                             <div className="text-[11px] text-[#6B5B7B] truncate mt-0.5">
                               {thread.lastMessageText || 'Say hello...'}
@@ -1429,56 +1879,196 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       );
                     })
                   )
-                ) : directoryLoading && directoryPeers.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-[#6B5B7B]">
-                    Finding registered customers...
-                  </div>
-                ) : directoryPeers.length === 0 ? (
-                  <div className="p-6 text-center space-y-2">
-                    <Users className="w-9 h-9 text-[#D8B4FE] mx-auto" />
-                    <div className="text-xs font-bold text-[#1F122B]">
-                      No matching customers found
-                    </div>
-                    <p className="text-[11px] text-[#6B5B7B]">
-                      Try searching with a customer's full name, customer ID, city, or phone number.
-                    </p>
-                  </div>
                 ) : (
-                  directoryPeers.map((peer) => (
-                    <button
-                      key={peer.id}
-                      type="button"
-                      onClick={() => void handleSelectPeer(peer)}
-                      className="w-full px-3.5 py-3 flex items-center gap-3 text-left hover:bg-white transition-colors cursor-pointer"
-                    >
-                      <CustomerAvatar
-                        photoDataUrl={peer.profilePhotoDataUrl}
-                        name={peer.name}
-                        size={40}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs sm:text-sm font-bold text-[#1F122B] truncate">
-                          {peer.name}
+                  <>
+                    {/* Pending Incoming Requests Highlight Section */}
+                    {incomingConnectionRequests.length > 0 && (
+                      <div className="p-3 bg-[#FAF5FF] space-y-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#6D28D9]">
+                          Incoming Requests ({incomingConnectionRequests.length})
                         </div>
-                        <div className="text-[11px] text-[#6B5B7B] truncate">
-                          {[
-                            peer.city && peer.state
-                              ? `${peer.city}, ${peer.state}`
-                              : peer.city || peer.state,
-                            peer.phoneTail ? `••••${peer.phoneTail}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ') || 'Registered Customer'}
-                        </div>
-                        <div className="text-[10px] font-mono-num text-[#8E7C9E] truncate">
-                          ID: {peer.id}
+                        <div className="space-y-2">
+                          {incomingConnectionRequests.map((req) => {
+                            const requesterPeer: CustomerChatPeer =
+                              directoryById.get(req.requesterId) || {
+                                id: req.requesterId,
+                                name: req.requesterName,
+                                profilePhotoDataUrl: req.requesterAvatar,
+                              };
+                            const isBusy = connectionBusyPeerId === req.requesterId;
+                            return (
+                              <div
+                                key={req.id}
+                                className="rounded-xl border border-[#E9D5FF] bg-white p-2.5 flex items-center justify-between gap-2"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <CustomerAvatar
+                                    photoDataUrl={requesterPeer.profilePhotoDataUrl}
+                                    name={requesterPeer.name}
+                                    size={34}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-[#1F122B] truncate">
+                                      {requesterPeer.name}
+                                    </div>
+                                    <div className="text-[10px] font-mono-num text-[#6B5B7B] truncate">
+                                      ID: {requesterPeer.id}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleRespondConnection(
+                                        req,
+                                        'accepted',
+                                        requesterPeer
+                                      )
+                                    }
+                                    className="rounded-lg bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isBusy ? '...' : 'Accept'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleRespondConnection(req, 'rejected')
+                                    }
+                                    className="rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
+                                  >
+                                    Decline
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
-                      <span className="text-[11px] font-bold text-[#0F4C5C] shrink-0">
-                        Chat
-                      </span>
-                    </button>
-                  ))
+                    )}
+
+                    {directoryLoading && directoryPeers.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#6B5B7B]">
+                        Finding registered customers...
+                      </div>
+                    ) : directoryPeers.length === 0 ? (
+                      <div className="p-6 text-center space-y-2">
+                        <Users className="w-9 h-9 text-[#D8B4FE] mx-auto" />
+                        <div className="text-xs font-bold text-[#1F122B]">
+                          No matching customers found
+                        </div>
+                        <p className="text-[11px] text-[#6B5B7B]">
+                          Try searching with a customer's full name, customer ID, city, or phone number.
+                        </p>
+                      </div>
+                    ) : (
+                      directoryPeers.map((peer) => {
+                        const conn = connectionsByPeerId.get(peer.id);
+                        const isBusy = connectionBusyPeerId === peer.id;
+                        const isConnected = conn?.status === 'accepted';
+                        const isIncomingPending =
+                          conn?.status === 'pending' && conn.receiverId === myId;
+                        const isOutgoingPending =
+                          conn?.status === 'pending' && conn.requesterId === myId;
+
+                        return (
+                          <div
+                            key={peer.id}
+                            className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-white transition-colors"
+                          >
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <CustomerAvatar
+                                photoDataUrl={peer.profilePhotoDataUrl}
+                                name={peer.name}
+                                size={40}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs sm:text-sm font-bold text-[#1F122B] truncate">
+                                  {peer.name}
+                                </div>
+                                <div className="text-[11px] text-[#6B5B7B] truncate">
+                                  {[
+                                    peer.city && peer.state
+                                      ? `${peer.city}, ${peer.state}`
+                                      : peer.city || peer.state,
+                                    peer.phoneTail ? `••••${peer.phoneTail}` : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || 'Registered Customer'}
+                                </div>
+                                <div className="text-[10px] font-mono-num text-[#8E7C9E] truncate">
+                                  ID: {peer.id}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isConnected ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSelectConnectedPeer(peer)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-1.5 text-[11px] font-bold text-[#047857] hover:bg-[#D1FAE5] cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>Connected</span>
+                                </button>
+                              ) : isIncomingPending && conn ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleRespondConnection(
+                                        conn,
+                                        'accepted',
+                                        peer
+                                      )
+                                    }
+                                    className="rounded-xl bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isBusy ? '...' : 'Accept'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleRespondConnection(conn, 'rejected')
+                                    }
+                                    className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
+                                  >
+                                    Decline
+                                  </button>
+                                </>
+                              ) : isOutgoingPending ? (
+                                <span className="inline-flex items-center gap-1 rounded-xl border border-[#E9D5FF] bg-[#FAF5FF] px-2.5 py-1.5 text-[11px] font-semibold text-[#6D28D9]">
+                                  <Clock className="w-3 h-3" />
+                                  <span>Request Sent</span>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleSendConnectionRequest(peer)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-3 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <UserPlus className="w-3 h-3" />
+                                  )}
+                                  <span>Connect</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
                 )}
               </div>
             </aside>
@@ -1498,10 +2088,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   />
                   <div className="space-y-1 max-w-sm">
                     <h2 className="text-base font-bold text-[#1F122B]">
-                      Select a customer to start chatting
+                      Select a connected customer
                     </h2>
                     <p className="text-xs text-[#6B5B7B]">
-                      Pick an existing conversation on the left or open Customers to find a shopper by Name or Customer ID.
+                      Pick an approved conversation on the left or open Customers to send a connection request first.
                     </p>
                   </div>
                 </div>
@@ -1512,10 +2102,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveThreadId(null);
-                          setActivePeerOverride(null);
-                        }}
+                        onClick={() =>
+                          stepBackInsideGgMessage(() => {
+                            setActiveThreadId(null);
+                            setActivePeerOverride(null);
+                          })
+                        }
                         aria-label="Back to customer list"
                         className="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#E6D9EE] text-[#4A3B59] hover:bg-[#FAF5FF] cursor-pointer shrink-0"
                       >
@@ -1542,9 +2134,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void startOutgoingCall('audio')}
-                        disabled={callPhase !== 'idle'}
-                        title="Start Audio Call"
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-[#FAF5FF] px-3 py-2 text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#F3E8FF] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        disabled={callPhase !== 'idle' || !isActivePeerConnected}
+                        title={
+                          isActivePeerConnected
+                            ? 'Start Audio Call'
+                            : 'Accept connection request first to call'
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-[#FAF5FF] px-3 py-2 text-xs font-bold text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#F3E8FF] disabled:opacity-45 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
                       >
                         <Phone className="w-3.5 h-3.5" />
                         <span className="hidden sm:inline">Audio Call</span>
@@ -1552,9 +2148,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void startOutgoingCall('video')}
-                        disabled={callPhase !== 'idle'}
-                        title="Start Video Call"
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        disabled={callPhase !== 'idle' || !isActivePeerConnected}
+                        title={
+                          isActivePeerConnected
+                            ? 'Start Video Call'
+                            : 'Accept connection request first to call'
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-45 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
                       >
                         <Video className="w-3.5 h-3.5" />
                         <span className="hidden sm:inline">Video Call</span>
@@ -1572,10 +2172,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2">
                         <MessageSquare className="w-9 h-9 text-[#D8B4FE]" />
                         <div className="text-sm font-bold text-[#1F122B]">
-                          Start chatting with {activePeer.name}
+                          {isActivePeerConnected
+                            ? `Connected with ${activePeer.name}`
+                            : `Connect with ${activePeer.name}`}
                         </div>
                         <p className="text-xs text-[#6B5B7B] max-w-xs">
-                          Send a text, share photos or videos, or start an audio/video call.
+                          {isActivePeerConnected
+                            ? 'Send a message, share compressed photos or videos, or start a voice/video call.'
+                            : 'Once your connection request is accepted, you can message and call each other anytime.'}
                         </p>
                       </div>
                     ) : (
@@ -1687,67 +2291,145 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     </div>
                   )}
 
-                  {/* Message & Media Composer */}
-                  <form
-                    onSubmit={handleSendTextMessage}
-                    className="p-3 sm:p-3.5 border-t border-[#F4ECF8] bg-white flex items-center gap-2"
-                  >
-                    <input
-                      ref={photoInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => void handleMediaFileSelected(e, 'image')}
-                      className="sr-only"
-                    />
-                    <input
-                      ref={videoInputRef}
-                      type="file"
-                      accept="video/*"
-                      onChange={(e) => void handleMediaFileSelected(e, 'video')}
-                      className="sr-only"
-                    />
+                  {/* Connection Gate OR Composer */}
+                  {!isActivePeerConnected ? (
+                    <div className="p-3.5 sm:p-4 border-t border-[#F4ECF8] bg-[#FAF5FF] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-full bg-white border border-[#E9D5FF] text-[#6D28D9] flex items-center justify-center shrink-0">
+                          <Lock className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#1F122B]">
+                            {activePeerConnection?.status === 'pending'
+                              ? activePeerConnection.receiverId === myId
+                                ? `${activePeer.name} wants to connect with you`
+                                : `Connection request sent to ${activePeer.name}`
+                              : `Connection required to chat or call ${activePeer.name}`}
+                          </div>
+                          <div className="text-[11px] text-[#6B5B7B]">
+                            {activePeerConnection?.status === 'pending'
+                              ? activePeerConnection.receiverId === myId
+                                ? 'Accept to unlock real-time chat, media sharing, and voice/video calls.'
+                                : 'Messaging and calling unlock automatically once they accept.'
+                              : 'Send a connection request first before sending messages or starting a call.'}
+                          </div>
+                        </div>
+                      </div>
 
-                    <button
-                      type="button"
-                      onClick={() => photoInputRef.current?.click()}
-                      disabled={Boolean(uploadingMediaType)}
-                      title="Send Photo"
-                      aria-label="Send Photo"
-                      className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF] disabled:opacity-50 shrink-0 cursor-pointer"
+                      <div className="flex items-center gap-2 shrink-0">
+                        {activePeerConnection?.status === 'pending' &&
+                        activePeerConnection.receiverId === myId ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={connectionBusyPeerId === activePeer.id}
+                              onClick={() =>
+                                void handleRespondConnection(
+                                  activePeerConnection,
+                                  'accepted',
+                                  activePeer
+                                )
+                              }
+                              className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                            >
+                              Accept Request
+                            </button>
+                            <button
+                              type="button"
+                              disabled={connectionBusyPeerId === activePeer.id}
+                              onClick={() =>
+                                void handleRespondConnection(
+                                  activePeerConnection,
+                                  'rejected'
+                                )
+                              }
+                              className="rounded-xl border border-[#FECDD3] bg-white px-3 py-2 text-xs font-bold text-[#BE123C] hover:bg-[#FFF1F2] disabled:opacity-50 cursor-pointer"
+                            >
+                              Decline
+                            </button>
+                          </>
+                        ) : activePeerConnection?.status === 'pending' ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#E9D5FF] bg-white px-3.5 py-2 text-xs font-bold text-[#6D28D9]">
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Request Sent</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={connectionBusyPeerId === activePeer.id}
+                            onClick={() =>
+                              void handleSendConnectionRequest(activePeer)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>Connect</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleSendTextMessage}
+                      className="p-3 sm:p-3.5 border-t border-[#F4ECF8] bg-white flex items-center gap-2"
                     >
-                      <ImageIcon className="w-4 h-4" />
-                    </button>
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleMediaFileSelected(e, 'image')}
+                        className="sr-only"
+                      />
+                      <input
+                        ref={videoInputRef}
+                        type="file"
+                        accept="video/*"
+                        onChange={(e) => void handleMediaFileSelected(e, 'video')}
+                        className="sr-only"
+                      />
 
-                    <button
-                      type="button"
-                      onClick={() => videoInputRef.current?.click()}
-                      disabled={Boolean(uploadingMediaType)}
-                      title="Send Video"
-                      aria-label="Send Video"
-                      className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] text-[#0F4C5C] hover:border-[#0F4C5C] hover:bg-[#F0FDFA] disabled:opacity-50 shrink-0 cursor-pointer"
-                    >
-                      <Camera className="w-4 h-4" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => photoInputRef.current?.click()}
+                        disabled={Boolean(uploadingMediaType)}
+                        title="Send Photo"
+                        aria-label="Send Photo"
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] text-[#6D28D9] hover:border-[#9333EA] hover:bg-[#FAF5FF] disabled:opacity-50 shrink-0 cursor-pointer"
+                      >
+                        <ImageIcon className="w-4 h-4" />
+                      </button>
 
-                    <input
-                      type="text"
-                      value={messageInput}
-                      onChange={(e) => setMessageInput(e.target.value)}
-                      placeholder={`Message ${activePeer.name}...`}
-                      className="flex-1 min-w-0 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3.5 py-2.5 text-xs sm:text-sm text-[#1F122B] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
-                    />
+                      <button
+                        type="button"
+                        onClick={() => videoInputRef.current?.click()}
+                        disabled={Boolean(uploadingMediaType)}
+                        title="Send Video"
+                        aria-label="Send Video"
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] text-[#0F4C5C] hover:border-[#0F4C5C] hover:bg-[#F0FDFA] disabled:opacity-50 shrink-0 cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4" />
+                      </button>
 
-                    <button
-                      type="submit"
-                      disabled={sendingMessage || !messageInput.trim()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:opacity-95 disabled:opacity-50 shrink-0 cursor-pointer"
-                    >
-                      <Send className="w-4 h-4" />
-                      <span className="hidden sm:inline">
-                        {sendingMessage ? 'Sending...' : 'Send'}
-                      </span>
-                    </button>
-                  </form>
+                      <input
+                        type="text"
+                        value={messageInput}
+                        onChange={(e) => setMessageInput(e.target.value)}
+                        placeholder={`Message ${activePeer.name}...`}
+                        className="flex-1 min-w-0 rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] px-3.5 py-2.5 text-xs sm:text-sm text-[#1F122B] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
+                      />
+
+                      <button
+                        type="submit"
+                        disabled={sendingMessage || !messageInput.trim()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:opacity-95 disabled:opacity-50 shrink-0 cursor-pointer"
+                      >
+                        <Send className="w-4 h-4" />
+                        <span className="hidden sm:inline">
+                          {sendingMessage ? 'Sending...' : 'Send'}
+                        </span>
+                      </button>
+                    </form>
+                  )}
                 </>
               )}
             </section>
@@ -1755,280 +2437,478 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         )}
       </div>
 
-      {/* Incoming Call Modal (while inside GG MESSAGE) */}
-      {activeIncomingRing && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Incoming call"
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#1F122B]/65 backdrop-blur-sm p-4"
-        >
-          <div className="w-full max-w-sm rounded-3xl border border-[#EFE2F5] bg-white p-6 text-center shadow-2xl space-y-5">
-            <div className="flex flex-col items-center space-y-3">
-              <div className="relative">
-                <CustomerAvatar
-                  photoDataUrl={activeIncomingRing.callerAvatar}
-                  name={activeIncomingRing.callerName}
-                  size={76}
-                />
-                <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#0F4C5C] text-white flex items-center justify-center shadow-sm">
-                  {activeIncomingRing.mode === 'video' ? (
-                    <Video className="w-3.5 h-3.5" />
-                  ) : (
-                    <PhoneIncoming className="w-3.5 h-3.5" />
-                  )}
-                </span>
-              </div>
-              <div>
-                <h3 className="text-lg font-bold text-[#1F122B]">
-                  {activeIncomingRing.callerName}
-                </h3>
-                <p className="text-xs font-semibold text-[#0F4C5C] mt-0.5">
-                  Incoming {activeIncomingRing.mode === 'video' ? 'Video Call' : 'Audio Call'}...
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => void declineIncomingCall(activeIncomingRing)}
-                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] px-4 py-3 text-xs font-bold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
-              >
-                <PhoneOff className="w-4 h-4" />
-                <span>Decline</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void acceptIncomingCall(activeIncomingRing)}
-                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#0F4C5C] px-4 py-3 text-xs font-bold text-white hover:opacity-95 cursor-pointer"
-              >
-                <Phone className="w-4 h-4" />
-                <span>Accept</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Active Outgoing / Connected WebRTC Call Overlay */}
-      {callPhase !== 'idle' && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Active call"
-          className="fixed inset-0 z-[90] flex flex-col bg-[#0F172A] text-white"
-        >
-          {/* Hidden/Attached Audio Output Element for Remote Audio */}
-          <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
-
-          {/* Top Bar */}
-          <div className="px-5 py-4 flex items-center justify-between bg-black/30 backdrop-blur-sm z-10">
-            <div className="flex items-center gap-3">
-              <img
-                src="/gg-message-logo.png"
-                alt="GG MESSAGE"
-                className="w-8 h-8 rounded-full object-cover bg-white"
-              />
-              <div>
-                <div className="text-sm font-bold">
-                  {activeCall
-                    ? activeCall.callerId === myId
-                      ? activeCall.calleeName
-                      : activeCall.callerName
-                    : activePeer?.name || 'Customer'}
-                </div>
-                <div className="text-xs text-slate-300 font-mono-num">
-                  {callPhase === 'starting'
-                    ? 'Preparing microphone & camera...'
-                    : callPhase === 'ringing_outgoing'
-                      ? 'Ringing...'
-                      : callPhase === 'connecting'
-                        ? 'Connecting call...'
-                        : `Connected · ${formatDurationClock(callElapsedSec)}`}
-                </div>
-              </div>
-            </div>
-            <div className="text-xs font-semibold text-teal-300">
-              {activeCall?.mode === 'video' ? 'Video Call' : 'Audio Call'}
-            </div>
-          </div>
-
-          {/* Center Video / Audio Stage */}
-          <div className="relative flex-1 flex items-center justify-center overflow-hidden">
-            {activeCall?.mode === 'video' ? (
-              <>
-                <video
-                  ref={remoteVideoRef}
-                  autoPlay
-                  playsInline
-                  className={`w-full h-full object-cover ${
-                    hasRemoteVideo && callPhase === 'connected'
-                      ? 'opacity-100'
-                      : 'opacity-0'
-                  }`}
-                />
-                {(!hasRemoteVideo || callPhase !== 'connected') && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0F172A]">
-                    <CustomerAvatar
-                      photoDataUrl={
-                        activeCall?.callerId === myId
-                          ? activeCall?.calleeAvatar
-                          : activeCall?.callerAvatar
-                      }
-                      name={
-                        activeCall?.callerId === myId
-                          ? activeCall?.calleeName
-                          : activeCall?.callerName
-                      }
-                      size={96}
-                    />
-                    <div className="text-sm text-slate-300">
-                      {callPhase === 'ringing_outgoing'
-                        ? 'Waiting for answer...'
-                        : 'Connecting video stream...'}
-                    </div>
-                  </div>
-                )}
-
-                {/* Picture-in-Picture Local Camera */}
-                <div className="absolute bottom-4 right-4 w-28 sm:w-36 aspect-[3/4] rounded-2xl overflow-hidden border border-white/25 bg-black shadow-2xl">
-                  <video
-                    ref={localVideoRef}
-                    autoPlay
-                    muted
-                    playsInline
-                    className={`w-full h-full object-cover ${
-                      facingMode === 'user' ? '-scale-x-100' : ''
-                    } ${cameraOff ? 'opacity-0' : 'opacity-100'}`}
+      {/* Portal-Mounted Incoming Call Modal (Topmost Viewport Layer) */}
+      {canPortal &&
+        activeIncomingRing &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Incoming call"
+            className="fixed inset-0 z-[10020] flex items-center justify-center bg-[#0F172A]/80 backdrop-blur-md p-4"
+          >
+            <div className="w-full max-w-sm rounded-3xl border border-[#EFE2F5] bg-white p-6 text-center shadow-2xl space-y-5">
+              <div className="flex flex-col items-center space-y-3">
+                <div className="relative">
+                  <div className="absolute -inset-2 rounded-full bg-emerald-400/25 animate-ping pointer-events-none" />
+                  <CustomerAvatar
+                    photoDataUrl={activeIncomingRing.callerAvatar}
+                    name={activeIncomingRing.callerName}
+                    size={80}
                   />
-                  {cameraOff && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-slate-900 text-xs text-slate-300">
-                      Camera Off
+                  <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0F4C5C] text-white flex items-center justify-center shadow-sm">
+                    {activeIncomingRing.mode === 'video' ? (
+                      <Video className="w-4 h-4" />
+                    ) : (
+                      <PhoneIncoming className="w-4 h-4" />
+                    )}
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-[#1F122B]">
+                    {activeIncomingRing.callerName}
+                  </h3>
+                  <p className="text-xs font-semibold text-[#0F4C5C] mt-0.5">
+                    Incoming GG MESSAGE{' '}
+                    {activeIncomingRing.mode === 'video'
+                      ? 'Video Call'
+                      : 'Audio Call'}
+                    ...
+                  </p>
+                </div>
+
+                {!audioUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void unlockGgAudio().then((ok) => {
+                        setAudioUnlocked(ok);
+                        if (ok && activeIncomingRing) {
+                          startGgIncomingRingtone(activeIncomingRing.id);
+                        }
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#E9D5FF] px-3 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:bg-[#F3E8FF] cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>Tap for Ringtone Sound</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => void declineIncomingCall(activeIncomingRing)}
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-rose-600 px-4 py-3.5 text-sm font-bold text-white hover:bg-rose-700 shadow-md cursor-pointer"
+                >
+                  <PhoneOff className="w-4 h-4" />
+                  <span>Reject</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void acceptIncomingCall(activeIncomingRing)}
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-bold text-white hover:bg-emerald-700 shadow-md cursor-pointer"
+                >
+                  {activeIncomingRing.mode === 'video' ? (
+                    <Video className="w-4 h-4" />
+                  ) : (
+                    <Phone className="w-4 h-4" />
+                  )}
+                  <span>Accept</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Portal-Mounted Active Call UI (Full-Screen Overlay + Minimized Floating PiP) */}
+      {canPortal &&
+        callPhase !== 'idle' &&
+        createPortal(
+          <>
+            {/* Persistent Remote Audio Output */}
+            <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+
+            {isCallMinimized ? (
+              /* Minimized Floating PiP Call Dock (above bottom nav) */
+              <div
+                role="dialog"
+                aria-label="Minimized active call"
+                className="no-print fixed bottom-20 right-3 sm:bottom-6 sm:right-6 z-[9999] w-[280px] sm:w-[310px] rounded-2xl border border-white/20 bg-slate-900/95 text-white p-3 shadow-2xl backdrop-blur-xl space-y-2.5"
+              >
+                <div className="flex items-center gap-2.5">
+                  {activeCall?.mode === 'video' && hasRemoteVideo ? (
+                    <div className="w-12 h-16 rounded-xl overflow-hidden bg-black border border-white/15 shrink-0">
+                      <video
+                        ref={remoteVideoRef}
+                        autoPlay
+                        playsInline
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <CustomerAvatar
+                      photoDataUrl={peerDisplayAvatar}
+                      name={peerDisplayName}
+                      size={42}
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold truncate">
+                      {peerDisplayName}
+                    </div>
+                    <div className="text-[11px] text-emerald-300 font-mono-num">
+                      {callPhase === 'connected'
+                        ? `Connected · ${formatDurationClock(callElapsedSec)}`
+                        : callPhase === 'ringing_outgoing'
+                          ? 'Ringing...'
+                          : 'Connecting...'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsCallMinimized(false)}
+                    aria-label="Expand call screen"
+                    title="Expand call screen"
+                    className="w-8 h-8 rounded-full bg-white/15 text-white hover:bg-white/25 flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <Maximize2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={toggleMuteMic}
+                    aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                    className={`flex-1 h-9 rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                      micMuted
+                        ? 'bg-white text-slate-900'
+                        : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                  >
+                    {micMuted ? (
+                      <MicOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Mic className="w-3.5 h-3.5" />
+                    )}
+                    <span>{micMuted ? 'Unmute' : 'Mute'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleSpeakerRoute()}
+                    aria-label="Toggle audio route"
+                    className={`flex-1 h-9 rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                      speakerOn
+                        ? 'bg-teal-600 text-white'
+                        : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                  >
+                    {speakerOn ? (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume1 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{audioRouteNote}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void endActiveCall('ended')}
+                    aria-label="End call"
+                    className="flex-1 h-9 rounded-xl bg-rose-600 text-white hover:bg-rose-700 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer"
+                  >
+                    <PhoneOff className="w-3.5 h-3.5" />
+                    <span>End</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* Full-Screen Call Overlay with High-Z-Index Floating Control Bar */
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Active call"
+                className="fixed inset-0 z-[9999] flex flex-col bg-[#0B1120] text-white"
+              >
+                {/* Top Status Bar */}
+                <div className="relative z-[10008] px-4 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-3.5 flex items-center justify-between bg-slate-950/70 backdrop-blur-md border-b border-white/10">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src="/gg-message-logo.png"
+                      alt="GG MESSAGE"
+                      className="w-9 h-9 rounded-full object-cover bg-white shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold truncate">
+                        {peerDisplayName}
+                      </div>
+                      <div className="text-xs text-slate-300 font-mono-num">
+                        {callPhase === 'starting'
+                          ? 'Preparing microphone & camera...'
+                          : callPhase === 'ringing_outgoing'
+                            ? 'Ringing...'
+                            : callPhase === 'connecting'
+                              ? 'Connecting call...'
+                              : `Connected · ${formatDurationClock(callElapsedSec)}`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-semibold text-teal-300 hidden sm:inline">
+                      {activeCall?.mode === 'video' ? 'Video Call' : 'Audio Call'} ·{' '}
+                      {audioRouteNote}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsCallMinimized(true)}
+                      aria-label="Minimize call to floating PiP"
+                      title="Minimize to PiP"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/20 cursor-pointer"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      <span>PiP</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Center Video / Audio Stage */}
+                <div className="relative flex-1 flex items-center justify-center overflow-hidden pb-28 sm:pb-32">
+                  {activeCall?.mode === 'video' ? (
+                    <>
+                      <video
+                        ref={remoteVideoRef}
+                        autoPlay
+                        playsInline
+                        className={`w-full h-full object-cover ${
+                          hasRemoteVideo && callPhase === 'connected'
+                            ? 'opacity-100'
+                            : 'opacity-0'
+                        }`}
+                      />
+                      {(!hasRemoteVideo || callPhase !== 'connected') && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0B1120] px-6 text-center">
+                          <CustomerAvatar
+                            photoDataUrl={peerDisplayAvatar}
+                            name={peerDisplayName}
+                            size={104}
+                          />
+                          <div className="text-sm text-slate-300">
+                            {callPhase === 'ringing_outgoing'
+                              ? 'Waiting for answer...'
+                              : 'Connecting video stream...'}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Top-Right PiP Local Self-View (clear of bottom control dock) */}
+                      <div className="absolute top-4 right-4 z-[10005] w-24 sm:w-36 aspect-[3/4] rounded-2xl overflow-hidden border-2 border-white/30 bg-black shadow-2xl pointer-events-none">
+                        <video
+                          ref={localVideoRef}
+                          autoPlay
+                          muted
+                          playsInline
+                          className={`w-full h-full object-cover ${
+                            facingMode === 'user' ? '-scale-x-100' : ''
+                          } ${cameraOff ? 'opacity-0' : 'opacity-100'}`}
+                        />
+                        {cameraOff && (
+                          <div className="absolute inset-0 flex items-center justify-center bg-slate-900 text-[11px] font-semibold text-slate-300">
+                            Camera Off
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex flex-col items-center text-center px-6 space-y-4">
+                      <CustomerAvatar
+                        photoDataUrl={peerDisplayAvatar}
+                        name={peerDisplayName}
+                        size={118}
+                      />
+                      <div className="space-y-1">
+                        <div className="text-xl sm:text-2xl font-bold">
+                          {peerDisplayName}
+                        </div>
+                        <div className="text-sm text-teal-300 font-mono-num">
+                          {callPhase === 'connected'
+                            ? formatDurationClock(callElapsedSec)
+                            : callPhase === 'ringing_outgoing'
+                              ? 'Ringing...'
+                              : 'Connecting...'}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
-              </>
-            ) : (
-              <div className="flex flex-col items-center text-center px-6 space-y-4">
-                <CustomerAvatar
-                  photoDataUrl={
-                    activeCall
-                      ? activeCall.callerId === myId
-                        ? activeCall.calleeAvatar
-                        : activeCall.callerAvatar
-                      : activePeer?.profilePhotoDataUrl
-                  }
-                  name={
-                    activeCall
-                      ? activeCall.callerId === myId
-                        ? activeCall.calleeName
-                        : activeCall.callerName
-                      : activePeer?.name
-                  }
-                  size={112}
-                />
-                <div className="space-y-1">
-                  <div className="text-xl font-bold">
-                    {activeCall
-                      ? activeCall.callerId === myId
-                        ? activeCall.calleeName
-                        : activeCall.callerName
-                      : activePeer?.name}
-                  </div>
-                  <div className="text-sm text-teal-300 font-mono-num">
-                    {callPhase === 'connected'
-                      ? formatDurationClock(callElapsedSec)
-                      : callPhase === 'ringing_outgoing'
-                        ? 'Ringing...'
-                        : 'Connecting...'}
+
+                {/* High-Z-Index Floating Call Control Bar (never clipped behind video/PiP/nav) */}
+                <div className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[10010] w-[calc(100%-1.5rem)] max-w-lg pointer-events-auto">
+                  <div className="rounded-3xl bg-slate-900/95 border border-white/25 px-3 sm:px-5 py-3 shadow-[0_16px_45px_rgba(0,0,0,0.65)] backdrop-blur-xl flex items-center justify-around gap-1.5 sm:gap-3">
+                    {/* 1. Mute / Unmute Mic */}
+                    <button
+                      type="button"
+                      onClick={toggleMuteMic}
+                      aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                      className="flex flex-col items-center gap-1 group cursor-pointer"
+                    >
+                      <span
+                        className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors shadow-sm ${
+                          micMuted
+                            ? 'bg-white text-slate-900'
+                            : 'bg-white/20 text-white group-hover:bg-white/30'
+                        }`}
+                      >
+                        {micMuted ? (
+                          <MicOff className="w-5 h-5" />
+                        ) : (
+                          <Mic className="w-5 h-5" />
+                        )}
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-200">
+                        {micMuted ? 'Unmute' : 'Mute'}
+                      </span>
+                    </button>
+
+                    {/* 2 & 3. Video Camera Toggle & Flip Camera */}
+                    {activeCall?.mode === 'video' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={toggleCamera}
+                          aria-label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
+                          className="flex flex-col items-center gap-1 group cursor-pointer"
+                        >
+                          <span
+                            className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors shadow-sm ${
+                              cameraOff
+                                ? 'bg-white text-slate-900'
+                                : 'bg-white/20 text-white group-hover:bg-white/30'
+                            }`}
+                          >
+                            {cameraOff ? (
+                              <VideoOff className="w-5 h-5" />
+                            ) : (
+                              <Video className="w-5 h-5" />
+                            )}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-200">
+                            {cameraOff ? 'Cam On' : 'Cam Off'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void switchCamera()}
+                          aria-label="Flip camera"
+                          className="flex flex-col items-center gap-1 group cursor-pointer"
+                        >
+                          <span className="w-12 h-12 rounded-full bg-white/20 text-white group-hover:bg-white/30 flex items-center justify-center transition-colors shadow-sm">
+                            <SwitchCamera className="w-5 h-5" />
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-200">
+                            Flip
+                          </span>
+                        </button>
+                      </>
+                    )}
+
+                    {/* 4. Speaker / Audio Route */}
+                    <button
+                      type="button"
+                      onClick={() => void toggleSpeakerRoute()}
+                      aria-label="Switch audio speaker route"
+                      className="flex flex-col items-center gap-1 group cursor-pointer"
+                    >
+                      <span
+                        className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors shadow-sm ${
+                          speakerOn
+                            ? 'bg-teal-500 text-white'
+                            : 'bg-white/20 text-white group-hover:bg-white/30'
+                        }`}
+                      >
+                        {speakerOn ? (
+                          <Volume2 className="w-5 h-5" />
+                        ) : (
+                          <Volume1 className="w-5 h-5" />
+                        )}
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-200">
+                        {audioRouteNote}
+                      </span>
+                    </button>
+
+                    {/* 5. Minimize / PiP */}
+                    <button
+                      type="button"
+                      onClick={() => setIsCallMinimized(true)}
+                      aria-label="Minimize call"
+                      className="flex flex-col items-center gap-1 group cursor-pointer"
+                    >
+                      <span className="w-12 h-12 rounded-full bg-white/20 text-white group-hover:bg-white/30 flex items-center justify-center transition-colors shadow-sm">
+                        <Minimize2 className="w-5 h-5" />
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-200">
+                        PiP
+                      </span>
+                    </button>
+
+                    {/* 6. End Call */}
+                    <button
+                      type="button"
+                      onClick={() => void endActiveCall('ended')}
+                      aria-label="End call"
+                      className="flex flex-col items-center gap-1 group cursor-pointer"
+                    >
+                      <span className="w-12 h-12 rounded-full bg-rose-600 text-white group-hover:bg-rose-700 flex items-center justify-center shadow-lg transition-colors">
+                        <PhoneOff className="w-5 h-5" />
+                      </span>
+                      <span className="text-[10px] font-bold text-rose-300">
+                        End
+                      </span>
+                    </button>
                   </div>
                 </div>
               </div>
             )}
-          </div>
-
-          {/* Bottom Controls */}
-          <div className="px-6 py-6 bg-black/40 backdrop-blur-md flex items-center justify-center gap-4">
-            <button
-              type="button"
-              onClick={toggleMuteMic}
-              aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                micMuted
-                  ? 'bg-white text-slate-900'
-                  : 'bg-white/15 text-white hover:bg-white/25'
-              }`}
-            >
-              {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-            </button>
-
-            {activeCall?.mode === 'video' && (
-              <>
-                <button
-                  type="button"
-                  onClick={toggleCamera}
-                  aria-label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
-                  className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                    cameraOff
-                      ? 'bg-white text-slate-900'
-                      : 'bg-white/15 text-white hover:bg-white/25'
-                  }`}
-                >
-                  {cameraOff ? (
-                    <VideoOff className="w-5 h-5" />
-                  ) : (
-                    <Video className="w-5 h-5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void switchCamera()}
-                  aria-label="Switch camera"
-                  className="w-12 h-12 rounded-full bg-white/15 text-white hover:bg-white/25 flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <SwitchCamera className="w-5 h-5" />
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void endActiveCall('ended')}
-              aria-label="End call"
-              className="w-14 h-14 rounded-full bg-rose-600 text-white hover:bg-rose-700 flex items-center justify-center shadow-lg transition-colors cursor-pointer"
-            >
-              <PhoneOff className="w-6 h-6" />
-            </button>
-          </div>
-        </div>
-      )}
+          </>,
+          document.body
+        )}
 
       {/* Photo Lightbox Preview */}
-      {lightboxMedia && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setLightboxMedia(null)}
-          className="fixed inset-0 z-[95] bg-black/85 flex items-center justify-center p-4"
-        >
-          <button
-            type="button"
-            onClick={() => setLightboxMedia(null)}
-            aria-label="Close image preview"
-            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 text-white hover:bg-white/25 flex items-center justify-center cursor-pointer"
+      {canPortal &&
+        lightboxMedia &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={() =>
+              stepBackInsideGgMessage(() => setLightboxMedia(null))
+            }
+            className="fixed inset-0 z-[10015] bg-black/90 flex items-center justify-center p-4"
           >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={getOptimizedMediaUrl(lightboxMedia.url, 'image')}
-            alt="Chat attachment preview"
-            referrerPolicy="no-referrer"
-            onClick={(e) => e.stopPropagation()}
-            className="max-w-full max-h-[88vh] rounded-2xl object-contain"
-          />
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() =>
+                stepBackInsideGgMessage(() => setLightboxMedia(null))
+              }
+              aria-label="Close image preview"
+              className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/20 text-white hover:bg-white/30 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={getOptimizedMediaUrl(lightboxMedia.url, 'image')}
+              alt="Chat attachment preview"
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-full max-h-[88vh] rounded-2xl object-contain"
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
