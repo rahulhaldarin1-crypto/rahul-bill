@@ -1,11 +1,48 @@
-// Shared Web Audio API incoming ringtone & gesture unlock controller for GG MESSAGE.
-// Ensures in-app incoming calls play a clear audible chime without double-ringing across overlays.
+// Shared Web Audio API sound effects, incoming ringtone & gesture unlock controller for GG MESSAGE.
+//
+// Browser Limitation Note:
+// Standard web browsers cannot access private Android/iOS system default ringtone files
+// or guarantee background audio/ringing when the site/app is closed or backgrounded.
+// Therefore, GG MESSAGE safely unlocks a single AudioContext on first user interaction
+// and synthesizes distinct in-app sound effects and incoming call ringtones while the
+// storefront/tab is open or active.
+
+const GG_SOUND_MUTED_KEY = 'gg_message_sound_muted';
 
 let sharedAudioCtx: AudioContext | null = null;
 let unlockListenersAttached = false;
 let activeRingCallId: string | null = null;
 let ringIntervalId: number | null = null;
 let activeNodes: Array<{ stop?: () => void; disconnect?: () => void }> = [];
+
+let soundsMuted: boolean = (() => {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem(GG_SOUND_MUTED_KEY) === '1'
+    );
+  } catch {
+    return false;
+  }
+})();
+
+export function isGgSoundsMuted(): boolean {
+  return soundsMuted;
+}
+
+export function setGgSoundsMuted(muted: boolean): void {
+  soundsMuted = Boolean(muted);
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(GG_SOUND_MUTED_KEY, soundsMuted ? '1' : '0');
+    }
+  } catch {
+    // ignore storage restriction errors
+  }
+  if (soundsMuted) {
+    stopGgIncomingRingtone();
+  }
+}
 
 function getAudioContextClass(): typeof AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -65,6 +102,119 @@ export function initGgAudioUnlock(): void {
   window.addEventListener('click', handleFirstGesture, { passive: true });
 }
 
+function getRunningContextForSfx(): AudioContext | null {
+  if (soundsMuted || typeof window === 'undefined') return null;
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return null;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => undefined);
+  }
+  if (ctx.state !== 'running') return null;
+  return ctx;
+}
+
+// 1. Incoming message notification chime (pleasant two-note upward double chime)
+export function playGgIncomingMessageSound(): void {
+  const ctx = getRunningContextForSfx();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const notes = [
+    { offset: 0, freq: 1318.51, dur: 0.085, peak: 0.085 }, // E6
+    { offset: 0.095, freq: 1760.0, dur: 0.145, peak: 0.095 }, // A6
+  ];
+
+  for (const n of notes) {
+    const t0 = now + n.offset;
+    const tEnd = t0 + n.dur;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(n.freq, t0);
+
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(n.peak, t0 + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(tEnd + 0.015);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore cleanup errors
+      }
+    };
+  }
+}
+
+// 2. Outgoing message sent cue (crisp rising soft pop)
+export function playGgOutgoingMessageSound(): void {
+  const ctx = getRunningContextForSfx();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const tEnd = now + 0.095;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(783.99, now); // G5
+  osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.075); // D6
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.065, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(tEnd + 0.015);
+  osc.onended = () => {
+    try {
+      osc.disconnect();
+      gain.disconnect();
+    } catch {
+      // ignore cleanup errors
+    }
+  };
+}
+
+// 3. Message tap / live open sound (subtle crisp click-chime)
+export function playGgMessageTapSound(): void {
+  const ctx = getRunningContextForSfx();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const tEnd = now + 0.055;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(1046.5, now); // C6
+  osc.frequency.exponentialRampToValueAtTime(1396.91, now + 0.045); // F6
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.045, now + 0.008);
+  gain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(tEnd + 0.015);
+  osc.onended = () => {
+    try {
+      osc.disconnect();
+      gain.disconnect();
+    } catch {
+      // ignore cleanup errors
+    }
+  };
+}
+
 function stopCurrentToneBurst(): void {
   for (const node of activeNodes) {
     try {
@@ -82,6 +232,7 @@ function stopCurrentToneBurst(): void {
 }
 
 function playRingtoneBurst(): void {
+  if (soundsMuted) return;
   const ctx = getOrCreateAudioContext();
   if (!ctx) return;
   if (ctx.state === 'suspended') {
@@ -138,6 +289,7 @@ function playRingtoneBurst(): void {
 export function startGgIncomingRingtone(callId: string): void {
   if (!callId || typeof window === 'undefined') return;
   initGgAudioUnlock();
+  if (soundsMuted) return;
 
   if (activeRingCallId === callId && ringIntervalId !== null) {
     return;
@@ -146,14 +298,14 @@ export function startGgIncomingRingtone(callId: string): void {
   stopGgIncomingRingtone();
   activeRingCallId = callId;
   void unlockGgAudio().then(() => {
-    if (activeRingCallId === callId) {
+    if (activeRingCallId === callId && !soundsMuted) {
       playRingtoneBurst();
     }
   });
   playRingtoneBurst();
 
   ringIntervalId = window.setInterval(() => {
-    if (activeRingCallId !== callId) return;
+    if (activeRingCallId !== callId || soundsMuted) return;
     playRingtoneBurst();
   }, 2100);
 }

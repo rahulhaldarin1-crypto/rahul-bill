@@ -30,6 +30,7 @@ import {
   VideoOff,
   Volume1,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -55,6 +56,11 @@ import {
 import {
   initGgAudioUnlock,
   isGgAudioUnlocked,
+  isGgSoundsMuted,
+  playGgIncomingMessageSound,
+  playGgMessageTapSound,
+  playGgOutgoingMessageSound,
+  setGgSoundsMuted,
   startGgIncomingRingtone,
   stopGgIncomingRingtone,
   unlockGgAudio,
@@ -225,6 +231,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [audioUnlocked, setAudioUnlocked] = useState<boolean>(() =>
     isGgAudioUnlocked()
   );
+  const [soundsMuted, setSoundsMuted] = useState<boolean>(() =>
+    isGgSoundsMuted()
+  );
 
   // WebRTC Active Call State
   const [activeCall, setActiveCall] = useState<GgCallSession | null>(null);
@@ -246,6 +255,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const messagesScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const threadsInitializedRef = useRef(false);
+  const prevThreadsUnreadRef = useRef<Map<string, number>>(new Map());
+  const activeMessagesInitializedRef = useRef(false);
+  const seenActiveMessageIdsRef = useRef<Set<string>>(new Set());
 
   // WebRTC Refs
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -277,6 +290,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     window.addEventListener('pointerdown', checkUnlock, { passive: true });
     return () => window.removeEventListener('pointerdown', checkUnlock);
   }, []);
+
+  const handleToggleSoundsMuted = useCallback(() => {
+    const nextMuted = !soundsMuted;
+    setGgSoundsMuted(nextMuted);
+    setSoundsMuted(nextMuted);
+    if (!nextMuted) {
+      void unlockGgAudio().then((ok) => {
+        setAudioUnlocked(ok);
+        if (ok) {
+          playGgMessageTapSound();
+        }
+      });
+    }
+  }, [soundsMuted]);
 
   const directoryById = useMemo(() => {
     const map = new Map<string, CustomerChatPeer>();
@@ -398,13 +425,47 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => unsub();
   }, [myId]);
 
-  // Real-time conversations subscription
+  // Real-time conversations subscription (plays incoming chime when unread grows on background threads)
   useEffect(() => {
-    if (!myId) return;
+    if (!myId) {
+      threadsInitializedRef.current = false;
+      prevThreadsUnreadRef.current.clear();
+      return undefined;
+    }
+    threadsInitializedRef.current = false;
+    prevThreadsUnreadRef.current.clear();
     setThreadsLoading(true);
     const unsub = api.subscribeGgChatThreads(
       myId,
       (nextThreads) => {
+        if (!threadsInitializedRef.current) {
+          for (const t of nextThreads) {
+            prevThreadsUnreadRef.current.set(
+              t.id,
+              Math.max(0, Number(t.unreadCountByUser?.[myId]) || 0)
+            );
+          }
+          threadsInitializedRef.current = true;
+        } else {
+          let hasNewBackgroundIncoming = false;
+          for (const t of nextThreads) {
+            const nextUnread = Math.max(
+              0,
+              Number(t.unreadCountByUser?.[myId]) || 0
+            );
+            const prevUnread = prevThreadsUnreadRef.current.get(t.id) ?? 0;
+            if (
+              nextUnread > prevUnread &&
+              t.id !== activeThreadIdRef.current
+            ) {
+              hasNewBackgroundIncoming = true;
+            }
+            prevThreadsUnreadRef.current.set(t.id, nextUnread);
+          }
+          if (hasNewBackgroundIncoming) {
+            playGgIncomingMessageSound();
+          }
+        }
         setThreads(nextThreads);
         setThreadsLoading(false);
       },
@@ -416,8 +477,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => unsub();
   }, [myId]);
 
-  // Real-time messages subscription for selected thread
+  // Real-time messages subscription for selected thread (plays chime on new incoming message)
   useEffect(() => {
+    activeMessagesInitializedRef.current = false;
+    seenActiveMessageIdsRef.current = new Set();
+
     if (!activeThreadId || !myId) {
       setMessages([]);
       return;
@@ -426,6 +490,25 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const unsub = api.subscribeGgChatMessages(
       activeThreadId,
       (nextMessages) => {
+        if (!activeMessagesInitializedRef.current) {
+          for (const m of nextMessages) {
+            seenActiveMessageIdsRef.current.add(m.id);
+          }
+          activeMessagesInitializedRef.current = true;
+        } else {
+          let incomingArrived = false;
+          for (const m of nextMessages) {
+            if (!seenActiveMessageIdsRef.current.has(m.id)) {
+              seenActiveMessageIdsRef.current.add(m.id);
+              if (m.senderId !== myId && m.type !== 'call') {
+                incomingArrived = true;
+              }
+            }
+          }
+          if (incomingArrived) {
+            playGgIncomingMessageSound();
+          }
+        }
         setMessages(nextMessages);
         setMessagesLoading(false);
       },
@@ -1226,6 +1309,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const handleSelectConnectedPeer = async (peer: CustomerChatPeer) => {
     if (!loggedInCustomer) return;
+    void unlockGgAudio();
+    playGgMessageTapSound();
     const conn = connectionsByPeerId.get(peer.id);
     if (!conn || conn.status !== 'accepted') {
       setActivePeerOverride(peer);
@@ -1252,6 +1337,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const handleSendTextMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loggedInCustomer || !activePeer) return;
+    void unlockGgAudio();
     if (!isActivePeerConnected) {
       setChatError(
         `Please wait until ${activePeer.name} accepts your connection request.`
@@ -1277,6 +1363,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       });
       setActiveThreadId(thread.id);
       setMessageInput('');
+      playGgOutgoingMessageSound();
     } catch (err) {
       setChatError(formatApiError(err, 'Could not send message. Please try again.'));
     } finally {
@@ -1355,6 +1442,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       if (caption) {
         setMessageInput('');
       }
+      playGgOutgoingMessageSound();
     } catch (err) {
       setChatError(
         formatApiError(
@@ -1837,6 +1925,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   key={`${variant}-${thread.id}`}
                   type="button"
                   onClick={() => {
+                    void unlockGgAudio();
+                    playGgMessageTapSound();
                     setActiveThreadId(thread.id);
                     setActivePeerOverride(peer);
                   }}
@@ -2176,18 +2266,45 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           </div>
 
           {loggedInCustomer && (
-            <button
-              type="button"
-              onClick={() => void loadDirectory(searchText)}
-              disabled={directoryLoading}
-              title="Refresh customer directory"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#0F4C5C] hover:text-[#0F4C5C] shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${directoryLoading ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleToggleSoundsMuted}
+                title={
+                  soundsMuted
+                    ? 'GG MESSAGE sounds muted — click to unmute'
+                    : 'GG MESSAGE sounds enabled — click to mute'
+                }
+                aria-label={soundsMuted ? 'Unmute sounds' : 'Mute sounds'}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
+                  soundsMuted
+                    ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+                    : 'border-[#E6D9EE] bg-white text-[#0F4C5C] hover:border-[#0F4C5C]'
+                }`}
+              >
+                {soundsMuted ? (
+                  <VolumeX className="w-3.5 h-3.5" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {soundsMuted ? 'Muted' : 'Sound On'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void loadDirectory(searchText)}
+                disabled={directoryLoading}
+                title="Refresh customer directory"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#0F4C5C] hover:text-[#0F4C5C] shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${directoryLoading ? 'animate-spin' : ''}`}
+                />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -2318,8 +2435,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   </div>
                 </div>
 
-                {/* Audio & Video Call Icon Buttons */}
+                {/* Sound Mute/Unmute + Audio & Video Call Icon Buttons */}
                 <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleSoundsMuted}
+                    aria-label={soundsMuted ? 'Unmute sounds' : 'Mute sounds'}
+                    title={
+                      soundsMuted
+                        ? 'Sounds Muted (Tap to Unmute)'
+                        : 'Sounds On (Tap to Mute)'
+                    }
+                    className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors cursor-pointer ${
+                      soundsMuted
+                        ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500/35'
+                        : 'text-white/90 hover:bg-white/15 active:bg-white/25'
+                    }`}
+                  >
+                    {soundsMuted ? (
+                      <VolumeX className="w-4 h-4" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void startOutgoingCall('audio')}
@@ -2438,7 +2576,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         }`}
                       >
                         <div
-                          className={`max-w-[84%] sm:max-w-[70%] rounded-2xl overflow-hidden shadow-2xs ${
+                          onClick={() => {
+                            void unlockGgAudio();
+                            playGgMessageTapSound();
+                          }}
+                          className={`max-w-[84%] sm:max-w-[70%] rounded-2xl overflow-hidden shadow-2xs cursor-pointer ${
                             isMine
                               ? 'bg-[#d9fdd3] text-[#111b21] border border-[#bfe6b8]/80 rounded-tr-xs'
                               : 'bg-white text-[#111b21] border border-black/5 rounded-tl-xs'
@@ -2457,12 +2599,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void unlockGgAudio();
+                                    playGgMessageTapSound();
                                     setLightboxMedia({
                                       url: msg.mediaUrl || '',
                                       type: 'image',
-                                    })
-                                  }
+                                    });
+                                  }}
                                   className="block w-full cursor-pointer"
                                 >
                                   <img
@@ -2697,24 +2842,47 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       : 'Audio Call'}
                     ...
                   </p>
+                  <p className="text-[10px] text-[#6B5B7B] mt-1">
+                    In-app ringtone alert (active while browser tab is open)
+                  </p>
                 </div>
 
-                {!audioUnlocked && (
+                {soundsMuted ? (
                   <button
                     type="button"
                     onClick={() => {
+                      setGgSoundsMuted(false);
+                      setSoundsMuted(false);
                       void unlockGgAudio().then((ok) => {
                         setAudioUnlocked(ok);
-                        if (ok && activeIncomingRing) {
+                        if (activeIncomingRing) {
                           startGgIncomingRingtone(activeIncomingRing.id);
                         }
                       });
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#E9D5FF] px-3 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:bg-[#F3E8FF] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] px-3 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
                   >
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>Tap for Ringtone Sound</span>
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>Sounds Muted — Tap to Unmute</span>
                   </button>
+                ) : (
+                  !audioUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void unlockGgAudio().then((ok) => {
+                          setAudioUnlocked(ok);
+                          if (ok && activeIncomingRing) {
+                            startGgIncomingRingtone(activeIncomingRing.id);
+                          }
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAF5FF] border border-[#E9D5FF] px-3 py-1.5 text-[11px] font-bold text-[#6D28D9] hover:bg-[#F3E8FF] cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Tap for Ringtone Sound</span>
+                    </button>
+                  )
                 )}
               </div>
 
