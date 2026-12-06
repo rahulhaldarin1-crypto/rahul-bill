@@ -5489,6 +5489,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 'login'
               )
             }
+            onContinueAsGuest={async () => {
+              const guestClient = await api.createGuestGgCustomer();
+              onCustomerLogin?.(guestClient);
+              triggerStoreNotice(`Entered GG MESSAGE as ${guestClient.name}`);
+            }}
           />
         ) : (
           <div className="space-y-3 sm:space-y-4">
@@ -9537,6 +9542,12 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         noticeBanner={authNotice}
         initialMode={authModalMode}
         initialOnboardingUser={pendingOnboardingUser}
+        allowGuestMode={
+          standaloneMessengerOnly ||
+          portalView === 'gg-message' ||
+          (pendingAction?.type === 'portal' &&
+            pendingAction.view === 'gg-message')
+        }
         onClose={() =>
           popCustomerOverlayOrReset(
             prevCustomerSnapRef.current.authModalOpen,

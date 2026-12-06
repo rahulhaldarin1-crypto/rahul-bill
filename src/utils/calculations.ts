@@ -984,6 +984,62 @@ export function validateEnglishName(
   return { valid: true, cleaned };
 }
 
+export function validateGuestDisplayName(
+  rawName?: string,
+  fieldLabel = 'Display Name'
+): { valid: boolean; cleaned: string; error?: string } {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (cleaned.length < 2) {
+    return {
+      valid: false,
+      cleaned,
+      error: `${fieldLabel} must be at least 2 characters.`,
+    };
+  }
+  if (cleaned.length > 80) {
+    return {
+      valid: false,
+      cleaned: cleaned.slice(0, 80),
+      error: `${fieldLabel} must be 80 characters or fewer.`,
+    };
+  }
+  if (!/^[A-Za-z0-9 _.'-]+$/.test(cleaned) || !/[A-Za-z0-9]{2,}/.test(cleaned)) {
+    return {
+      valid: false,
+      cleaned,
+      error: `${fieldLabel} can contain English letters, numbers, spaces, underscores, or hyphens.`,
+    };
+  }
+  return { valid: true, cleaned };
+}
+
+const GG_GUEST_NAME_POOL = [
+  'Guest',
+  'Guest',
+  'Guest',
+  'Aria',
+  'Zoya',
+  'Maya',
+  'Riya',
+  'Neha',
+  'Aarav',
+  'Kabir',
+  'Tara',
+  'Sana',
+  'Dev',
+  'Rohan',
+];
+
+export function generateRandomGuestName(): string {
+  const prefix =
+    GG_GUEST_NAME_POOL[Math.floor(Math.random() * GG_GUEST_NAME_POOL.length)] ||
+    'Guest';
+  const digits = String(Math.floor(1000 + Math.random() * 9000));
+  return `${prefix}_${digits}`;
+}
+
 export function getMaxAdultDobIso(): string {
   const now = new Date();
   const y = now.getFullYear() - 18;
@@ -2311,5 +2367,18 @@ export function resolveOrderTrackingStatus(
   if (order.status === 'Cancelled') return 'Cancelled';
   if (order.status === 'Confirmed') return 'Confirmed';
   return 'Placed';
+}
+
+export function dataUrlToFile(dataUrl: string, fileName: string): File {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0]?.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(parts[1] || '');
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new File([bytes], fileName, { type: mime });
 }
 

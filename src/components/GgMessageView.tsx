@@ -143,6 +143,7 @@ interface GgMessageViewProps {
   onConsumeAutoAcceptCall?: () => void;
   onBackToShop: () => void;
   onRequestSignIn: () => void;
+  onContinueAsGuest?: () => Promise<void> | void;
   standaloneMode?: boolean;
   storefrontUrl?: string;
   onOpenProfile?: () => void;
@@ -436,12 +437,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   onConsumeAutoAcceptCall,
   onBackToShop,
   onRequestSignIn,
+  onContinueAsGuest,
   standaloneMode = false,
   storefrontUrl = 'https://glamourgalleria.top',
   onOpenProfile,
   onClientUpdated,
   onSignOut,
 }) => {
+  const [guestSigningIn, setGuestSigningIn] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'directory'>('chats');
   const [bottomTab, setBottomTab] = useState<GgBottomTab>('chats');
   const [inboxSubView, setInboxSubView] = useState<GgInboxSubView>('main');
@@ -3181,14 +3184,46 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 Send connection requests to other registered Glamour Galleria customers, chat with compressed photos &amp; videos, and make voice or video calls right inside the store.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onRequestSignIn}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#0F4C5C] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#0c3e4b] cursor-pointer"
-            >
-              <UserCheck className="w-4 h-4" />
-              <span>Sign In or Create Customer Account</span>
-            </button>
+            <div className="flex flex-col items-center gap-2.5 w-full max-w-xs">
+              <button
+                type="button"
+                disabled={guestSigningIn}
+                onClick={onRequestSignIn}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F4C5C] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>Sign In or Create Customer Account</span>
+              </button>
+              {onContinueAsGuest && (
+                <button
+                  type="button"
+                  disabled={guestSigningIn}
+                  onClick={() => {
+                    if (guestSigningIn) return;
+                    setGuestSigningIn(true);
+                    setChatError('');
+                    void Promise.resolve(onContinueAsGuest())
+                      .catch((err) => {
+                        setChatError(
+                          formatApiError(
+                            err,
+                            'Could not create a Guest session right now.'
+                          )
+                        );
+                      })
+                      .finally(() => setGuestSigningIn(false));
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D1D5DB] bg-white px-6 py-2.5 text-sm font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] hover:border-[#0F4C5C] cursor-pointer disabled:opacity-60"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>
+                    {guestSigningIn
+                      ? 'Creating Guest Account...'
+                      : 'Guest'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         ) : inboxSubView === 'settings' ? (
           /* SCREEN 3: FULL SETTINGS SCREEN */

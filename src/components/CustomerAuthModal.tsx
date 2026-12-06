@@ -69,6 +69,7 @@ interface CustomerAuthModalProps {
   noticeBanner?: string;
   initialMode?: 'login' | 'signup';
   initialOnboardingUser?: GoogleOnboardingSeed | null;
+  allowGuestMode?: boolean;
   onClose: () => void;
   onSuccess: (client: Client) => void;
 }
@@ -86,6 +87,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   noticeBanner = '',
   initialMode = 'login',
   initialOnboardingUser = null,
+  allowGuestMode = false,
   onClose,
   onSuccess,
 }) => {
@@ -98,6 +100,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const [recoveryInfoMessage, setRecoveryInfoMessage] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [guestBusy, setGuestBusy] = useState(false);
   const [submittingProfile, setSubmittingProfile] = useState(false);
 
   // Phone + Password Login state
@@ -244,6 +247,26 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       }
     }
     setAuthView(nextView);
+  };
+
+  const handleGuestContinue = async () => {
+    setError('');
+    setSuccessMessage('');
+    setRecoveryInfoMessage('');
+    setGuestBusy(true);
+    try {
+      const guestClient = await api.createGuestGgCustomer();
+      onSuccess(guestClient);
+    } catch (err: unknown) {
+      setError(
+        formatApiError(
+          err,
+          'Could not start Guest session right now. Please try again.'
+        )
+      );
+    } finally {
+      setGuestBusy(false);
+    }
   };
 
   const handleGoogleSignIn = async () => {
@@ -972,7 +995,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const googleButton = (
     <button
       type="button"
-      disabled={signingIn || authBusy}
+      disabled={signingIn || authBusy || guestBusy}
       onClick={handleGoogleSignIn}
       className="w-full inline-flex items-center justify-center gap-3 rounded-xl border border-[#E6D9EE] bg-white hover:bg-[#FDF9FC] hover:border-[#9333EA] py-2.5 px-5 text-sm font-bold text-[#1F122B] shadow-xs transition-all cursor-pointer disabled:opacity-60"
     >
@@ -1847,6 +1870,27 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   ? 'Google Sign-In works seamlessly too — returning customers go straight into their account.'
                   : 'Use your +91 mobile number & password or Continue with Google for instant checkout & order tracking.'}
               </p>
+
+              {allowGuestMode && authView !== 'forgot' && (
+                <div className="pt-2 border-t border-[#EFE2F5]">
+                  <button
+                    type="button"
+                    disabled={signingIn || authBusy || guestBusy}
+                    onClick={handleGuestContinue}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] hover:bg-[#F3E8FF] hover:border-[#9333EA] py-2.5 px-5 text-sm font-bold text-[#6D28D9] transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    <User className="w-4 h-4 shrink-0" />
+                    <span>
+                      {guestBusy
+                        ? 'Creating Guest Account...'
+                        : 'Continue as Guest'}
+                    </span>
+                  </button>
+                  <p className="text-[11px] text-center text-[#6B5B7B] mt-1.5 leading-relaxed">
+                    Instant GG MESSAGE access with an auto-generated guest name &amp; ID — no phone or email needed. Edit your name &amp; photo anytime in Profile.
+                  </p>
+                </div>
+              )}
             </div>
           ) : (
             <form onSubmit={handleCompleteOnboarding} noValidate className="space-y-4">

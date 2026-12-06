@@ -325,8 +325,9 @@ export interface Client {
   normalizedPhone?: string;
   recoveryEmail?: string;
   authEmail?: string;
-  authProvider?: 'google' | 'phone_password' | string;
+  authProvider?: 'google' | 'phone_password' | 'guest' | string;
   authUid?: string;
+  isGuest?: boolean;
   profileCompleted?: boolean;
   mobile: string;
   whatsapp: string;

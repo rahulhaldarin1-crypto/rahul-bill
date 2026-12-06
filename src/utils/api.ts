@@ -164,6 +164,10 @@ export const api = {
     return firestoreService.updateCustomerDisplayProfile(clientId, payload);
   },
 
+  createGuestGgCustomer(preferredName?: string) {
+    return firestoreService.createGuestGgCustomer(preferredName);
+  },
+
   updateCustomerCart(clientId: string, cart: CustomerCartItem[]) {
     return firestoreService.updateCustomerCart(clientId, cart);
   },

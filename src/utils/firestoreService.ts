@@ -102,6 +102,7 @@ import {
   formatPhoneWithPlus91,
   generateNextInvoiceNumber,
   generateProductNumber,
+  generateRandomGuestName,
   getCustomerReferralCode,
   getTodayAnalyticsDateParts,
   hasActiveDeliverySubscription,
@@ -130,6 +131,7 @@ import {
   validateAdultDateOfBirth,
   validateEnglishName,
   validateGmailAddress,
+  validateGuestDisplayName,
 } from './calculations';
 import {
   isInternalCustomerAuthEmail,
@@ -2633,6 +2635,48 @@ export const firestoreService = {
     }
   },
 
+  async createGuestGgCustomer(preferredName?: string): Promise<Client> {
+    const cleanedName = String(preferredName || '').trim();
+    let finalName = generateRandomGuestName();
+    if (cleanedName) {
+      const check = validateGuestDisplayName(cleanedName, 'Guest Name');
+      if (!check.valid) {
+        throw new Error(check.error);
+      }
+      finalName = check.cleaned;
+    }
+
+    const randomSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const id = `guest-${randomSuffix}`;
+    const now = new Date().toISOString();
+
+    const guestClient: Client = stripUndefinedDeep({
+      id,
+      name: finalName,
+      mobile: '',
+      whatsapp: '',
+      address: '',
+      state: '',
+      city: '',
+      pinCode: '',
+      authProvider: 'guest',
+      isGuest: true,
+      profileCompleted: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(doc(db, CLIENTS_COL, id), guestClient);
+      return sanitizePublicClient(guestClient);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${CLIENTS_COL}/${id}`);
+    }
+  },
+
   async updateCustomerDisplayProfile(
     clientId: string,
     payload: {
@@ -2644,18 +2688,27 @@ export const firestoreService = {
       pinCode?: string;
     }
   ): Promise<Client> {
-    const nameCheck = validateEnglishName(payload.name, 'Customer Name');
-    if (!nameCheck.valid) {
-      throw new Error(nameCheck.error);
-    }
     const ref = doc(db, CLIENTS_COL, clientId);
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) throw new Error('Customer account not found.');
       const existing = snap.data() as Client;
+      const isGuestAccount = Boolean(
+        existing.isGuest ||
+          existing.authProvider === 'guest' ||
+          clientId.startsWith('guest-')
+      );
+      const nameCheck = isGuestAccount
+        ? validateGuestDisplayName(payload.name, 'Display Name')
+        : validateEnglishName(payload.name, 'Customer Name');
+      if (!nameCheck.valid) {
+        throw new Error(nameCheck.error);
+      }
       const formattedWhatsapp = payload.whatsapp?.trim()
         ? formatPhoneWithPlus91(payload.whatsapp)
-        : existing.whatsapp || existing.mobile;
+        : isGuestAccount && payload.whatsapp !== undefined
+          ? ''
+          : existing.whatsapp || existing.mobile;
       const now = new Date().toISOString();
       const updated: Client = stripUndefinedDeep({
         ...existing,
@@ -2680,9 +2733,13 @@ export const firestoreService = {
         updatedAt: now,
       });
       await setDoc(ref, updated);
-      return updated;
+      return sanitizePublicClient(updated);
     } catch (error) {
-      if (error instanceof Error && error.message === 'Customer account not found.') {
+      if (
+        error instanceof Error &&
+        (error.message === 'Customer account not found.' ||
+          error.message.includes('Name'))
+      ) {
         throw error;
       }
       handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${clientId}`);

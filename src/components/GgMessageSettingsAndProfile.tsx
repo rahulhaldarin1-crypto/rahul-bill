@@ -53,7 +53,12 @@ import {
   GgConnectionRecord,
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
-import { formatDateDDMMYYYY, stripPlus91Prefix } from '../utils/calculations';
+import {
+  dataUrlToFile,
+  formatDateDDMMYYYY,
+  resizeImageFileToDataUrl,
+  stripPlus91Prefix,
+} from '../utils/calculations';
 import { uploadMediaToCloudinary } from '../utils/cloudinary';
 import {
   playGgMessageTapSound,
@@ -626,7 +631,9 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
               </div>
               <div className="text-xs text-[#667781] truncate mt-0.5">
                 {[customer.city, customer.mobile].filter(Boolean).join(' · ') ||
-                  'Tap to view & manage profile'}
+                  (customer.isGuest || customer.authProvider === 'guest'
+                    ? 'Guest profile · Tap to edit name & photo'
+                    : 'Tap to view & manage profile')}
               </div>
             </div>
           </button>
@@ -775,7 +782,14 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
     setProfileNotice('');
     setPhotoUploading(true);
     try {
-      const record = await uploadMediaToCloudinary(file, {
+      const compressedDataUrl = await resizeImageFileToDataUrl(file, 800, {
+        quality: 0.86,
+      });
+      const compressedFile = dataUrlToFile(
+        compressedDataUrl,
+        `gg-avatar-${Date.now()}.jpg`
+      );
+      const record = await uploadMediaToCloudinary(compressedFile, {
         role: 'customer',
         appSource: 'glamour-galleria',
         folder: 'glamour-galleria/customer/avatars',
@@ -914,7 +928,10 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
                 Customer ID: {customer.id}
               </div>
               <div className="text-xs text-[#667781] truncate">
-                {[customer.mobile, customer.email].filter(Boolean).join(' · ')}
+                {[customer.mobile, customer.email].filter(Boolean).join(' · ') ||
+                  (customer.isGuest || customer.authProvider === 'guest'
+                    ? 'Guest account · Edit your display name or photo anytime'
+                    : '')}
               </div>
               {customer.profilePhotoDataUrl && (
                 <button
