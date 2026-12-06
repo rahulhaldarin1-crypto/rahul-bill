@@ -8,22 +8,30 @@ import {
   Clock,
   Copy,
   Image as ImageIcon,
+  Laptop,
   Loader2,
   Lock,
   LogOut,
   Maximize2,
+  Megaphone,
   MessageSquare,
+  MessageSquarePlus,
   Mic,
   MicOff,
   Minimize2,
+  MoreVertical,
   Phone,
   PhoneCall,
   PhoneIncoming,
   PhoneMissed,
   PhoneOff,
+  QrCode,
   RefreshCw,
   Search,
   Send,
+  Settings,
+  Sparkles,
+  Star,
   SwitchCamera,
   UserCheck,
   UserPlus,
@@ -33,6 +41,7 @@ import {
   Volume1,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -72,6 +81,20 @@ import {
   unlockGgAudio,
 } from '../utils/ggRingtone';
 import { CustomerAvatar } from './CustomerAvatar';
+import {
+  GgCustomerProfileScreen,
+  GgFeaturePanelKey,
+  GgFeaturePanelModal,
+  GgMessageUserPrefs,
+  GgOverflowMenu,
+  GgOverflowMenuAction,
+  GgQrCardModal,
+  GgSettingsScreen,
+  GgSettingsSectionId,
+  GgStarredMessageItem,
+  readGgUserPrefs,
+  writeGgUserPrefs,
+} from './GgMessageSettingsAndProfile';
 
 const RTC_ICE_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -86,9 +109,14 @@ const RTC_ICE_CONFIG: RTCConfiguration = {
   iceCandidatePoolSize: 4,
 };
 
+type GgBottomTab = 'chats' | 'calls' | 'updates' | 'tools';
+type GgInboxSubView = 'main' | 'new-chat' | 'settings' | 'profile';
+
 type GgMsgSubLayer =
   | 'base'
-  | 'directory'
+  | 'new-chat'
+  | 'settings'
+  | 'profile'
   | 'chat'
   | 'lightbox'
   | 'incoming-ring'
@@ -98,6 +126,8 @@ interface GgMsgHistoryState {
   ggType: 'gg-message-sub';
   layer: GgMsgSubLayer;
   sidebarTab: 'chats' | 'directory';
+  inboxSubView?: GgInboxSubView;
+  bottomTab?: GgBottomTab;
   threadId: string | null;
   peer: CustomerChatPeer | null;
 }
@@ -112,6 +142,7 @@ interface GgMessageViewProps {
   standaloneMode?: boolean;
   storefrontUrl?: string;
   onOpenProfile?: () => void;
+  onClientUpdated?: (updated: Client) => void;
   onSignOut?: () => void;
 }
 
@@ -209,9 +240,28 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   standaloneMode = false,
   storefrontUrl = 'https://glamourgalleria.top',
   onOpenProfile,
+  onClientUpdated,
   onSignOut,
 }) => {
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'directory'>('chats');
+  const [bottomTab, setBottomTab] = useState<GgBottomTab>('chats');
+  const [inboxSubView, setInboxSubView] = useState<GgInboxSubView>('main');
+  const [chatFilter, setChatFilter] = useState<'all' | 'unread'>('all');
+  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [featurePanelKey, setFeaturePanelKey] =
+    useState<GgFeaturePanelKey>(null);
+  const [userPrefs, setUserPrefs] = useState<GgMessageUserPrefs>(() =>
+    readGgUserPrefs()
+  );
+  const [starredMessages, setStarredMessages] = useState<
+    GgStarredMessageItem[]
+  >([]);
+  const [callHistory, setCallHistory] = useState<GgCallSession[]>([]);
+  const [knownPeersMap, setKnownPeersMap] = useState<
+    Record<string, CustomerChatPeer>
+  >({});
+
   const [threads, setThreads] = useState<GgChatThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [directoryPeers, setDirectoryPeers] = useState<CustomerChatPeer[]>([]);
@@ -235,6 +285,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [uploadingMediaType, setUploadingMediaType] =
     useState<MediaResourceType | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [cameraDraftMedia, setCameraDraftMedia] = useState<{
+    file: File;
+    type: MediaResourceType;
+    name: string;
+  } | null>(null);
+  const [cameraSendingPeerId, setCameraSendingPeerId] = useState<string | null>(
+    null
+  );
   const [lightboxMedia, setLightboxMedia] = useState<{
     url: string;
     type: MediaResourceType;
@@ -273,6 +331,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraQuickInputRef = useRef<HTMLInputElement | null>(null);
   const messagesScrollContainerRef = useRef<HTMLDivElement | null>(null);
   const threadsInitializedRef = useRef(false);
   const prevThreadsUnreadRef = useRef<Map<string, number>>(new Map());
@@ -326,11 +385,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const directoryById = useMemo(() => {
     const map = new Map<string, CustomerChatPeer>();
+    for (const p of Object.values(knownPeersMap)) {
+      map.set(p.id, p);
+    }
     for (const p of directoryPeers) {
       map.set(p.id, p);
     }
     return map;
-  }, [directoryPeers]);
+  }, [knownPeersMap, directoryPeers]);
 
   const connectionsByPeerId = useMemo(() => {
     const map = new Map<string, GgConnectionRecord>();
@@ -351,6 +413,34 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       (c) => c.receiverId === myId && c.status === 'pending'
     );
   }, [connections, myId]);
+
+  const connectedPeers = useMemo<CustomerChatPeer[]>(() => {
+    if (!myId) return [];
+    const seen = new Set<string>();
+    const list: CustomerChatPeer[] = [];
+    for (const conn of connections) {
+      if (conn.status !== 'accepted') continue;
+      const isReq = conn.requesterId === myId;
+      const peerId = isReq ? conn.receiverId : conn.requesterId;
+      if (!peerId || seen.has(peerId)) continue;
+      seen.add(peerId);
+      const cached = directoryById.get(peerId);
+      list.push({
+        id: peerId,
+        name:
+          cached?.name ||
+          (isReq ? conn.receiverName : conn.requesterName) ||
+          'Customer',
+        profilePhotoDataUrl:
+          cached?.profilePhotoDataUrl ||
+          (isReq ? conn.receiverAvatar : conn.requesterAvatar),
+        city: cached?.city,
+        state: cached?.state,
+        phoneTail: cached?.phoneTail,
+      });
+    }
+    return list;
+  }, [connections, myId, directoryById]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) || null,
@@ -398,6 +488,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       try {
         const list = await api.searchGgMessagePeers(myId, queryText);
         setDirectoryPeers(list);
+        if (list.length > 0) {
+          setKnownPeersMap((prev) => {
+            const next = { ...prev };
+            for (const p of list) {
+              next[p.id] = p;
+            }
+            return next;
+          });
+        }
       } catch (err) {
         setChatError(
           formatApiError(err, 'Could not load registered customers right now.')
@@ -413,11 +512,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   useEffect(() => {
     if (!myId) {
       setDirectoryPeers([]);
+      setKnownPeersMap({});
       setThreads([]);
       setConnections([]);
+      setCallHistory([]);
+      setStarredMessages([]);
       setActiveThreadId(null);
       setActivePeerOverride(null);
+      setInboxSubView('main');
+      setBottomTab('chats');
       return;
+    }
+    try {
+      const rawStars = window.localStorage.getItem(`gg_starred_messages_${myId}`);
+      setStarredMessages(
+        rawStars ? (JSON.parse(rawStars) as GgStarredMessageItem[]) : []
+      );
+    } catch {
+      setStarredMessages([]);
     }
     void loadDirectory('');
   }, [myId, loadDirectory]);
@@ -440,6 +552,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       (err) => {
         setChatError(formatApiError(err, 'Could not sync connection requests.'));
       }
+    );
+    return () => unsub();
+  }, [myId]);
+
+  // Real-time call history subscription for Calls tab & Events panel
+  useEffect(() => {
+    if (!myId) return;
+    const unsub = api.subscribeGgCallHistory(
+      myId,
+      (nextCalls) => setCallHistory(nextCalls),
+      () => undefined
     );
     return () => unsub();
   }, [myId]);
@@ -1046,14 +1169,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     [cleanupCallResources, drainPendingRemoteIce, logCallInThread]
   );
 
-  const startOutgoingCall = async (mode: GgCallMode) => {
-    if (!loggedInCustomer || !activePeer) return;
+  const startOutgoingCall = async (
+    mode: GgCallMode,
+    explicitPeer?: CustomerChatPeer
+  ) => {
+    const targetPeer = explicitPeer || activePeer;
+    if (!loggedInCustomer || !targetPeer) return;
     if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
-    if (!isActivePeerConnected) {
+    const peerConn = connectionsByPeerId.get(targetPeer.id);
+    if (peerConn?.status !== 'accepted') {
       setCallError(
-        `Please wait for ${activePeer.name} to accept your connection request before calling.`
+        `Please wait for ${targetPeer.name} to accept your connection request before calling.`
       );
       return;
+    }
+
+    if (explicitPeer) {
+      setActivePeerOverride(explicitPeer);
+      setInboxSubView('main');
     }
 
     void unlockGgAudio();
@@ -1070,17 +1203,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     callRoleRef.current = 'caller';
 
     try {
-      const thread =
-        activeThread ||
+      const matchingThread =
+        (activeThread &&
+          (activeThread.participantAId === targetPeer.id ||
+            activeThread.participantBId === targetPeer.id) &&
+          activeThread) ||
         (await api.getOrCreateGgChatThread(
           {
             id: loggedInCustomer.id,
             name: loggedInCustomer.name,
             profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
           },
-          activePeer
+          targetPeer
         ));
-      setActiveThreadId(thread.id);
+      setActiveThreadId(matchingThread.id);
+      const thread = matchingThread;
 
       const localStream = await acquireLocalMedia(mode);
       const callIdRef = { id: '' };
@@ -1099,7 +1236,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           name: loggedInCustomer.name,
           profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
         },
-        callee: activePeer,
+        callee: targetPeer,
         mode,
         offer: {
           type: offer.type,
@@ -1133,7 +1270,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           callPhaseRef.current === 'ringing_outgoing'
         ) {
           void endActiveCall('missed');
-          setCallError(`${activePeer.name} did not answer.`);
+          setCallError(`${targetPeer.name} did not answer.`);
         }
       }, 45_000);
     } catch (err) {
@@ -1545,10 +1682,152 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   };
 
+  const handleUpdateUserPrefs = useCallback(
+    (patch: Partial<GgMessageUserPrefs>) => {
+      setUserPrefs((prev) => {
+        const next = { ...prev, ...patch };
+        writeGgUserPrefs(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const persistStarred = useCallback(
+    (items: GgStarredMessageItem[]) => {
+      setStarredMessages(items);
+      if (!myId) return;
+      try {
+        window.localStorage.setItem(
+          `gg_starred_messages_${myId}`,
+          JSON.stringify(items)
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [myId]
+  );
+
+  const toggleStarMessage = useCallback(
+    (msg: GgChatMessage, peer: CustomerChatPeer) => {
+      const exists = starredMessages.some((item) => item.id === msg.id);
+      if (exists) {
+        persistStarred(starredMessages.filter((item) => item.id !== msg.id));
+        return;
+      }
+      const nextItem: GgStarredMessageItem = {
+        id: msg.id,
+        threadId: msg.threadId,
+        peerId: peer.id,
+        peerName: peer.name,
+        text: msg.text,
+        mediaUrl: msg.mediaUrl,
+        createdAt: msg.createdAt,
+      };
+      persistStarred([nextItem, ...starredMessages].slice(0, 60));
+    },
+    [starredMessages, persistStarred]
+  );
+
+  const handleUnstarMessage = useCallback(
+    (msgId: string) => {
+      persistStarred(starredMessages.filter((item) => item.id !== msgId));
+    },
+    [starredMessages, persistStarred]
+  );
+
+  const handleCameraQuickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const type: MediaResourceType = file.type.startsWith('video/')
+      ? 'video'
+      : 'image';
+    setCameraDraftMedia({ file, type, name: file.name });
+  };
+
+  const handleSendCameraDraftToPeer = async (peer: CustomerChatPeer) => {
+    if (!loggedInCustomer || !cameraDraftMedia) return;
+    setCameraSendingPeerId(peer.id);
+    setChatError('');
+    try {
+      const thread = await api.getOrCreateGgChatThread(
+        {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        peer
+      );
+      let fileToUpload = cameraDraftMedia.file;
+      if (cameraDraftMedia.type === 'image') {
+        const compressedDataUrl = await resizeImageFileToDataUrl(
+          cameraDraftMedia.file,
+          1200,
+          { quality: 0.86 }
+        );
+        fileToUpload = dataUrlToFile(
+          compressedDataUrl,
+          `gg-camera-${Date.now()}.jpg`
+        );
+      }
+      const record = await uploadMediaToCloudinary(fileToUpload, {
+        role: 'customer',
+        folder: 'glamour-galleria/gg-message',
+        relatedEntityType: 'gg_chat',
+        relatedEntityId: thread.id,
+        uploadedByUid: loggedInCustomer.id,
+        allowedTypes: [cameraDraftMedia.type],
+      });
+      await api.sendGgChatMessage({
+        threadId: thread.id,
+        sender: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        receiver: peer,
+        type: record.resourceType,
+        text: '',
+        mediaUrl: record.secureUrl,
+        mediaType: record.resourceType,
+        cloudinaryPublicId: record.publicId,
+      });
+      playGgOutgoingMessageSound();
+      setCameraDraftMedia(null);
+      setActivePeerOverride(peer);
+      setActiveThreadId(thread.id);
+      setInboxSubView('main');
+    } catch (err) {
+      setChatError(
+        formatApiError(err, 'Could not send captured media. Please try again.')
+      );
+    } finally {
+      setCameraSendingPeerId(null);
+    }
+  };
+
+  const handleOverflowAction = (action: GgOverflowMenuAction) => {
+    if (action === 'settings') {
+      setInboxSubView('settings');
+      return;
+    }
+    setFeaturePanelKey(action);
+  };
+
+  const handleSelectSettingsSection = (section: GgSettingsSectionId) => {
+    setFeaturePanelKey(section);
+  };
+
   const filteredThreads = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return threads;
     return threads.filter((t) => {
+      if (chatFilter === 'unread') {
+        const unread = Number(t.unreadCountByUser?.[myId]) || 0;
+        if (unread <= 0) return false;
+      }
+      if (!q) return true;
       const peer = getPeerFromThread(t, myId, directoryById);
       return (
         peer.name.toLowerCase().includes(q) ||
@@ -1556,7 +1835,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         t.lastMessageText.toLowerCase().includes(q)
       );
     });
-  }, [threads, searchText, myId, directoryById]);
+  }, [threads, chatFilter, searchText, myId, directoryById]);
+
+  const filteredCalls = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return callHistory;
+    return callHistory.filter((c) => {
+      const isCaller = c.callerId === myId;
+      const peerName = (isCaller ? c.calleeName : c.callerName) || '';
+      const peerId = (isCaller ? c.calleeId : c.callerId) || '';
+      return (
+        peerName.toLowerCase().includes(q) || peerId.toLowerCase().includes(q)
+      );
+    });
+  }, [callHistory, searchText, myId]);
 
   const totalUnreadCount = useMemo(() => {
     if (!myId) return 0;
@@ -1572,7 +1864,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     if (activeIncomingRing) return 'incoming-ring';
     if (lightboxMedia) return 'lightbox';
     if (activePeer) return 'chat';
-    if (sidebarTab === 'directory') return 'directory';
+    if (inboxSubView === 'profile') return 'profile';
+    if (inboxSubView === 'settings') return 'settings';
+    if (inboxSubView === 'new-chat') return 'new-chat';
     return 'base';
   }, [
     callPhase,
@@ -1580,7 +1874,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     activeIncomingRing,
     lightboxMedia,
     activePeer,
-    sidebarTab,
+    inboxSubView,
   ]);
 
   const pushedStackRef = useRef<GgMsgHistoryState[]>([]);
@@ -1595,16 +1889,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   activeThreadIdRef.current = activeThreadId;
   const sidebarTabRef = useRef(sidebarTab);
   sidebarTabRef.current = sidebarTab;
+  const inboxSubViewRef = useRef(inboxSubView);
+  inboxSubViewRef.current = inboxSubView;
+  const bottomTabRef = useRef(bottomTab);
+  bottomTabRef.current = bottomTab;
 
   const buildLayerSnapshot = useCallback(
     (layer: GgMsgSubLayer): GgMsgHistoryState => ({
       ggType: 'gg-message-sub',
       layer,
       sidebarTab,
+      inboxSubView,
+      bottomTab,
       threadId: activeThreadId,
       peer: activePeer,
     }),
-    [sidebarTab, activeThreadId, activePeer]
+    [sidebarTab, inboxSubView, bottomTab, activeThreadId, activePeer]
   );
 
   useEffect(() => {
@@ -1619,11 +1919,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
     const layerOrder: Record<GgMsgSubLayer, number> = {
       base: 0,
-      directory: 1,
-      chat: 2,
-      lightbox: 3,
-      'incoming-ring': 4,
-      call: 5,
+      'new-chat': 1,
+      settings: 1,
+      profile: 2,
+      chat: 3,
+      lightbox: 4,
+      'incoming-ring': 5,
+      call: 6,
     };
 
     const steppingDeeper =
@@ -1643,7 +1945,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           stack[stack.length - 1] = snap;
           window.history.replaceState(snap, '');
         } else {
-          // Ensure a 'chat' history entry sits beneath call/lightbox/ring when an activePeer thread is open
           const needsUnderlyingChat =
             (currentGgMsgLayer === 'call' ||
               currentGgMsgLayer === 'lightbox' ||
@@ -1714,7 +2015,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           return;
         }
       } else {
-        // Replace top entry directly without popstate so user stays inside the same chat thread
         const targetSnap = buildLayerSnapshot(currentGgMsgLayer);
         stack[stack.length - 1] = targetSnap;
         try {
@@ -1789,8 +2089,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           setLightboxMedia(null);
         }
 
-        if (sub.layer === 'directory') {
-          setSidebarTab('directory');
+        if (sub.layer === 'new-chat') {
+          setInboxSubView('new-chat');
+          setActiveThreadId(null);
+          setActivePeerOverride(null);
+          setLightboxMedia(null);
+        } else if (sub.layer === 'settings') {
+          setInboxSubView('settings');
+          setActiveThreadId(null);
+          setActivePeerOverride(null);
+          setLightboxMedia(null);
+        } else if (sub.layer === 'profile') {
+          setInboxSubView('profile');
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
@@ -1806,13 +2116,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           }
           setLightboxMedia(null);
         } else if (sub.layer === 'base') {
+          setInboxSubView('main');
+          if (sub.bottomTab) setBottomTab(sub.bottomTab);
           setSidebarTab('chats');
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
         }
       } else {
-        // Popped back to StartPortal's { ggType: 'customer-state', portalView: 'gg-message' }
         if (prevLayer === 'call' && callPhaseRef.current !== 'idle') {
           setIsCallMinimized(true);
           ggLayerRef.current = activePeerRef.current ? 'chat' : 'base';
@@ -1821,6 +2132,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               ggType: 'gg-message-sub',
               layer: 'chat',
               sidebarTab: sidebarTabRef.current,
+              inboxSubView: inboxSubViewRef.current,
+              bottomTab: bottomTabRef.current,
               threadId: activeThreadIdRef.current,
               peer: activePeerRef.current,
             };
@@ -1841,6 +2154,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         setLightboxMedia(null);
         setActiveThreadId(null);
         setActivePeerOverride(null);
+        setInboxSubView('main');
         setSidebarTab('chats');
       }
     };
@@ -1870,390 +2184,224 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const canPortal = typeof document !== 'undefined';
 
-  const renderSidebarPane = (variant: 'card' | 'whatsapp') => (
-    <>
-      {variant === 'whatsapp' && (
-        <div className="shrink-0 px-4 py-3 bg-[#0F4C5C] text-white flex items-center justify-between gap-2 border-b border-white/10">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="/gg-message-logo.png"
-              alt="GG MESSAGE"
-              className="w-8 h-8 rounded-full object-cover bg-white shrink-0"
-            />
-            <div className="min-w-0">
-              <div className="text-sm font-bold truncate">GG MESSAGE</div>
-              <div className="text-[10px] text-teal-100/90 truncate">
-                WhatsApp-Style Customer Inbox
-              </div>
-            </div>
+  const chatWallpaperClass =
+    userPrefs.wallpaper === 'pearl'
+      ? 'bg-[#FDF9FC]'
+      : userPrefs.wallpaper === 'slate'
+        ? 'bg-[#e2e8f0]'
+        : 'bg-[#efeae2]';
+
+  const chatTextSizeClass =
+    userPrefs.textSize === 'compact'
+      ? 'text-xs sm:text-[13px]'
+      : userPrefs.textSize === 'large'
+        ? 'text-base sm:text-[17px]'
+        : 'text-[13.5px] sm:text-sm';
+
+  const renderDirectoryList = (variant: string) => (
+    <div className="divide-y divide-[#F1F5F9]">
+      {incomingConnectionRequests.length > 0 && (
+        <div className="p-3 bg-[#F0FDFA] space-y-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+            Incoming Requests ({incomingConnectionRequests.length})
           </div>
-          {standaloneMode ? (
-            <a
-              href={storefrontUrl}
-              className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-[11px] font-semibold text-white shrink-0"
-            >
-              Shop
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={onBackToShop}
-              className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
-            >
-              Shop
-            </button>
-          )}
+          <div className="space-y-2">
+            {incomingConnectionRequests.map((req) => {
+              const requesterPeer: CustomerChatPeer =
+                directoryById.get(req.requesterId) || {
+                  id: req.requesterId,
+                  name: req.requesterName,
+                  profilePhotoDataUrl: req.requesterAvatar,
+                };
+              const isBusy = connectionBusyPeerId === req.requesterId;
+              return (
+                <div
+                  key={`${variant}-req-${req.id}`}
+                  className="rounded-xl border border-[#D1D5DB] bg-white p-2.5 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CustomerAvatar
+                      photoDataUrl={requesterPeer.profilePhotoDataUrl}
+                      name={requesterPeer.name}
+                      size={36}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#111b21] truncate">
+                        {requesterPeer.name}
+                      </div>
+                      <div className="text-[10px] font-mono-num text-[#667781] truncate">
+                        ID: {requesterPeer.id}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handleRespondConnection(
+                          req,
+                          'accepted',
+                          requesterPeer
+                        )
+                      }
+                      className="rounded-lg bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isBusy ? '...' : 'Accept'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handleRespondConnection(req, 'rejected')
+                      }
+                      className="rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
+                    >
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      <div className="shrink-0 p-3.5 border-b border-[#F4ECF8] space-y-2.5 bg-white">
-        {/* Segmented Tabs */}
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F5EFF9]">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveThreadId(null);
-              setActivePeerOverride(null);
-              setSidebarTab('chats');
-            }}
-            className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
-              sidebarTab === 'chats'
-                ? 'bg-white text-[#1F122B] shadow-xs'
-                : 'text-[#6B5B7B] hover:text-[#1F122B]'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>Chats ({threads.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveThreadId(null);
-              setActivePeerOverride(null);
-              setSidebarTab('directory');
-            }}
-            className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
-              sidebarTab === 'directory'
-                ? 'bg-white text-[#1F122B] shadow-xs'
-                : 'text-[#6B5B7B] hover:text-[#1F122B]'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>
-              Customers ({directoryPeers.length})
-              {incomingConnectionRequests.length > 0
-                ? ` · ${incomingConnectionRequests.length}`
-                : ''}
-            </span>
-          </button>
+      {directoryLoading && directoryPeers.length === 0 ? (
+        <div className="p-6 text-center text-xs text-[#667781]">
+          Finding registered customers...
         </div>
+      ) : directoryPeers.length === 0 ? (
+        <div className="p-6 text-center space-y-2">
+          <Users className="w-9 h-9 text-[#94A3B8] mx-auto" />
+          <div className="text-xs font-bold text-[#111b21]">
+            No matching customers found
+          </div>
+          <p className="text-[11px] text-[#667781]">
+            Try searching with a customer's full name, customer ID, city, or phone number.
+          </p>
+        </div>
+      ) : (
+        directoryPeers.map((peer) => {
+          const conn = connectionsByPeerId.get(peer.id);
+          const isBusy = connectionBusyPeerId === peer.id;
+          const isConnected = conn?.status === 'accepted';
+          const isIncomingPending =
+            conn?.status === 'pending' && conn.receiverId === myId;
+          const isOutgoingPending =
+            conn?.status === 'pending' && conn.requesterId === myId;
 
-        {/* Search Input */}
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-[#8E7C9E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder={
-              sidebarTab === 'chats'
-                ? 'Search chats or customer ID...'
-                : 'Find by Name, Customer ID, or City...'
-            }
-            className="w-full rounded-xl border border-[#E6D9EE] bg-[#FDFBFE] pl-8 pr-8 py-2 text-xs text-[#1F122B] placeholder:text-[#8E7C9E] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
-          />
-          {searchText && (
-            <button
-              type="button"
-              onClick={() => setSearchText('')}
-              aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8E7C9E] hover:text-[#1F122B] cursor-pointer"
+          return (
+            <div
+              key={`${variant}-peer-${peer.id}`}
+              className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-[#F8FAFC] transition-colors"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Scrollable List */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#F4ECF8]">
-        {sidebarTab === 'chats' ? (
-          threadsLoading && filteredThreads.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[#6B5B7B]">
-              Loading conversations...
-            </div>
-          ) : filteredThreads.length === 0 ? (
-            <div className="p-6 text-center space-y-3">
-              <MessageSquare className="w-9 h-9 text-[#D8B4FE] mx-auto" />
-              <div className="text-xs font-bold text-[#1F122B]">
-                No connected chats yet
-              </div>
-              <p className="text-[11px] text-[#6B5B7B]">
-                Browse Customers to send a connection request. Once accepted, you can chat and call freely.
-              </p>
-              <button
-                type="button"
-                onClick={() => setSidebarTab('directory')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:opacity-95 cursor-pointer"
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>Browse Customers</span>
-              </button>
-            </div>
-          ) : (
-            filteredThreads.map((thread) => {
-              const peer = getPeerFromThread(thread, myId, directoryById);
-              const isSelected = activeThreadId === thread.id;
-              const unread = Number(thread.unreadCountByUser?.[myId]) || 0;
-              const conn = connectionsByPeerId.get(peer.id);
-              const isConnected = conn?.status === 'accepted';
-              return (
-                <button
-                  key={`${variant}-${thread.id}`}
-                  type="button"
-                  onClick={() => {
-                    void unlockGgAudio();
-                    playGgMessageTapSound();
-                    setActiveThreadId(thread.id);
-                    setActivePeerOverride(peer);
-                  }}
-                  className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#F0FDFA]'
-                      : 'hover:bg-white bg-transparent'
-                  }`}
-                >
-                  <CustomerAvatar
-                    photoDataUrl={peer.profilePhotoDataUrl}
-                    name={peer.name}
-                    size={40}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs sm:text-sm font-bold text-[#1F122B] truncate">
-                        {peer.name}
-                      </span>
-                      {unread > 0 ? (
-                        <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
-                          {unread}
-                        </span>
-                      ) : !isConnected ? (
-                        <span className="text-[10px] font-semibold text-[#6D28D9] shrink-0">
-                          Approval needed
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="text-[11px] text-[#6B5B7B] truncate mt-0.5">
-                      {thread.lastMessageText || 'Say hello...'}
-                    </div>
-                    <div className="text-[10px] text-[#8E7C9E] font-mono-num truncate mt-0.5">
-                      ID: {peer.id}
-                    </div>
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <CustomerAvatar
+                  photoDataUrl={peer.profilePhotoDataUrl}
+                  name={peer.name}
+                  size={42}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs sm:text-sm font-bold text-[#111b21] truncate">
+                    {peer.name}
                   </div>
-                </button>
-              );
-            })
-          )
-        ) : (
-          <>
-            {incomingConnectionRequests.length > 0 && (
-              <div className="p-3 bg-[#FAF5FF] space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#6D28D9]">
-                  Incoming Requests ({incomingConnectionRequests.length})
-                </div>
-                <div className="space-y-2">
-                  {incomingConnectionRequests.map((req) => {
-                    const requesterPeer: CustomerChatPeer =
-                      directoryById.get(req.requesterId) || {
-                        id: req.requesterId,
-                        name: req.requesterName,
-                        profilePhotoDataUrl: req.requesterAvatar,
-                      };
-                    const isBusy = connectionBusyPeerId === req.requesterId;
-                    return (
-                      <div
-                        key={`${variant}-req-${req.id}`}
-                        className="rounded-xl border border-[#E9D5FF] bg-white p-2.5 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <CustomerAvatar
-                            photoDataUrl={requesterPeer.profilePhotoDataUrl}
-                            name={requesterPeer.name}
-                            size={34}
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#1F122B] truncate">
-                              {requesterPeer.name}
-                            </div>
-                            <div className="text-[10px] font-mono-num text-[#6B5B7B] truncate">
-                              ID: {requesterPeer.id}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void handleRespondConnection(
-                                req,
-                                'accepted',
-                                requesterPeer
-                              )
-                            }
-                            className="rounded-lg bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                          >
-                            {isBusy ? '...' : 'Accept'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void handleRespondConnection(req, 'rejected')
-                            }
-                            className="rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
-                          >
-                            Decline
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  <div className="text-[11px] text-[#667781] truncate">
+                    {[
+                      peer.city && peer.state
+                        ? `${peer.city}, ${peer.state}`
+                        : peer.city || peer.state,
+                      !userPrefs.hidePhoneTail && peer.phoneTail
+                        ? `••••${peer.phoneTail}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Registered Customer'}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-[#0F4C5C] truncate">
+                    ID: {peer.id}
+                  </div>
                 </div>
               </div>
-            )}
 
-            {directoryLoading && directoryPeers.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[#6B5B7B]">
-                Finding registered customers...
-              </div>
-            ) : directoryPeers.length === 0 ? (
-              <div className="p-6 text-center space-y-2">
-                <Users className="w-9 h-9 text-[#D8B4FE] mx-auto" />
-                <div className="text-xs font-bold text-[#1F122B]">
-                  No matching customers found
-                </div>
-                <p className="text-[11px] text-[#6B5B7B]">
-                  Try searching with a customer's full name, customer ID, city, or phone number.
-                </p>
-              </div>
-            ) : (
-              directoryPeers.map((peer) => {
-                const conn = connectionsByPeerId.get(peer.id);
-                const isBusy = connectionBusyPeerId === peer.id;
-                const isConnected = conn?.status === 'accepted';
-                const isIncomingPending =
-                  conn?.status === 'pending' && conn.receiverId === myId;
-                const isOutgoingPending =
-                  conn?.status === 'pending' && conn.requesterId === myId;
-
-                return (
-                  <div
-                    key={`${variant}-peer-${peer.id}`}
-                    className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-white transition-colors"
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isConnected ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectConnectedPeer(peer)}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 text-[11px] font-bold text-[#047857] hover:bg-[#D1FAE5] cursor-pointer"
                   >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <CustomerAvatar
-                        photoDataUrl={peer.profilePhotoDataUrl}
-                        name={peer.name}
-                        size={40}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs sm:text-sm font-bold text-[#1F122B] truncate">
-                          {peer.name}
-                        </div>
-                        <div className="text-[11px] text-[#6B5B7B] truncate">
-                          {[
-                            peer.city && peer.state
-                              ? `${peer.city}, ${peer.state}`
-                              : peer.city || peer.state,
-                            peer.phoneTail ? `••••${peer.phoneTail}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ') || 'Registered Customer'}
-                        </div>
-                        <div className="text-[10px] font-mono-num text-[#8E7C9E] truncate">
-                          ID: {peer.id}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isConnected ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleSelectConnectedPeer(peer)}
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-1.5 text-[11px] font-bold text-[#047857] hover:bg-[#D1FAE5] cursor-pointer"
-                        >
-                          <Check className="w-3 h-3" />
-                          <span>Connected</span>
-                        </button>
-                      ) : isIncomingPending && conn ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void handleRespondConnection(
-                                conn,
-                                'accepted',
-                                peer
-                              )
-                            }
-                            className="rounded-xl bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                          >
-                            {isBusy ? '...' : 'Accept'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void handleRespondConnection(conn, 'rejected')
-                            }
-                            className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
-                          >
-                            Decline
-                          </button>
-                        </>
-                      ) : isOutgoingPending ? (
-                        <span className="inline-flex items-center gap-1 rounded-xl border border-[#E9D5FF] bg-[#FAF5FF] px-2.5 py-1.5 text-[11px] font-semibold text-[#6D28D9]">
-                          <Clock className="w-3 h-3" />
-                          <span>Request Sent</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleSendConnectionRequest(peer)}
-                          className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-3 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <UserPlus className="w-3 h-3" />
-                          )}
-                          <span>Connect</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </>
-        )}
-      </div>
-    </>
+                    <Check className="w-3 h-3" />
+                    <span>Chat</span>
+                  </button>
+                ) : isIncomingPending && conn ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handleRespondConnection(conn, 'accepted', peer)
+                      }
+                      className="rounded-xl bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isBusy ? '...' : 'Accept'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handleRespondConnection(conn, 'rejected')
+                      }
+                      className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
+                    >
+                      Decline
+                    </button>
+                  </>
+                ) : isOutgoingPending ? (
+                  <span className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] font-semibold text-[#54656f]">
+                    <Clock className="w-3 h-3" />
+                    <span>Sent</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleSendConnectionRequest(peer)}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <UserPlus className="w-3 h-3" />
+                    )}
+                    <span>Connect</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
   );
 
   return (
-    <div className="w-full max-w-6xl mx-auto flex-1 min-h-0 h-full flex flex-col gap-2 sm:gap-3 overflow-hidden">
-      {/* Top Action Bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5">
+    <div className="w-full max-w-6xl mx-auto flex-1 min-h-0 h-full flex flex-col gap-2 overflow-hidden">
+      {/* Hidden quick camera capture / picker input for Screen 1 Camera shortcut */}
+      <input
+        ref={cameraQuickInputRef}
+        type="file"
+        accept="image/*,video/*"
+        onChange={handleCameraQuickFile}
+        className="sr-only"
+      />
+
+      {/* Compact Top Utility Row */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         {standaloneMode ? (
           <a
             href={storefrontUrl}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#374151] hover:border-[#0F4C5C] hover:text-[#0F4C5C] whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Glamour Galleria Shop</span>
@@ -2262,7 +2410,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           <button
             type="button"
             onClick={onBackToShop}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3.5 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#9333EA] hover:text-[#7E22CE] whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#374151] hover:border-[#0F4C5C] hover:text-[#0F4C5C] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back to Shop</span>
@@ -2271,35 +2419,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
         <div className="flex items-center gap-2">
           {loggedInCustomer ? (
-            <div className="flex items-center gap-2 rounded-xl border border-[#E6D9EE] bg-white px-3 py-1.5">
+            <div className="flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1">
               <button
                 type="button"
-                onClick={onOpenProfile}
-                disabled={!onOpenProfile}
-                title={onOpenProfile ? 'View Customer Profile' : undefined}
-                className={`flex items-center gap-2 min-w-0 text-left ${
-                  onOpenProfile ? 'cursor-pointer hover:opacity-85' : 'cursor-default'
-                }`}
+                onClick={() => setInboxSubView('profile')}
+                title="View Customer Profile"
+                className="flex items-center gap-2 min-w-0 text-left cursor-pointer hover:opacity-85"
               >
                 <CustomerAvatar
                   photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
                   name={loggedInCustomer.name}
-                  size={26}
+                  size={24}
                 />
                 <div className="min-w-0 text-left">
-                  <div className="text-xs font-bold text-[#1F122B] truncate max-w-[130px] sm:max-w-[160px]">
+                  <div className="text-xs font-bold text-[#111b21] truncate max-w-[120px] sm:max-w-[160px]">
                     {loggedInCustomer.name}
-                  </div>
-                  <div className="text-[10px] font-mono-num text-[#6B5B7B] truncate max-w-[140px] sm:max-w-[170px]">
-                    ID: {loggedInCustomer.id}
                   </div>
                 </div>
               </button>
               <button
                 type="button"
                 onClick={handleCopyOwnId}
-                title="Copy your Customer ID"
-                className="inline-flex items-center gap-1 rounded-lg bg-[#FAF5FF] border border-[#E9D5FF] px-2 py-1 text-[10px] font-semibold text-[#6D28D9] hover:bg-[#F3E8FF] cursor-pointer shrink-0"
+                title={`Copy ID: ${loggedInCustomer.id}`}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#F0FDFA] border border-[#CCFBF1] px-2 py-1 text-[10px] font-semibold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer shrink-0"
               >
                 {copiedOwnId ? (
                   <>
@@ -2309,7 +2451,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 ) : (
                   <>
                     <Copy className="w-3 h-3" />
-                    <span>Copy ID</span>
+                    <span>{loggedInCustomer.id}</span>
                   </>
                 )}
               </button>
@@ -2319,7 +2461,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   onClick={onSignOut}
                   title="Sign out"
                   aria-label="Sign out"
-                  className="inline-flex items-center justify-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] p-1.5 text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] p-1 text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer shrink-0"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
@@ -2331,7 +2473,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               <button
                 type="button"
                 onClick={onRequestSignIn}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-4 py-2 text-xs font-bold text-white shadow-xs hover:opacity-95 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#0c3e4b] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>Sign In</span>
@@ -2341,111 +2483,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         </div>
       </div>
 
-      {/* Main GG MESSAGE Container (Fixed-Height Flex Column, No Outer Page Scroll) */}
-      <div className="flex-1 min-h-0 flex flex-col rounded-2xl sm:rounded-3xl border border-[#EFE2F5] bg-white/95 backdrop-blur-md shadow-sm overflow-hidden">
-        {/* Branded Header */}
-        <div
-          className={`shrink-0 px-4 sm:px-6 py-3 border-b border-[#F4ECF8] bg-gradient-to-r from-[#F0FDFA] via-white to-[#FAF5FF] items-center justify-between gap-3 ${
-            activePeer ? 'hidden md:flex' : 'flex'
-          }`}
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src="/gg-message-logo.png"
-              alt="GG MESSAGE"
-              className="w-11 h-11 rounded-full object-cover border border-[#0F4C5C]/20 shadow-xs shrink-0 bg-white"
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="font-display-serif text-lg sm:text-xl font-bold text-[#1F122B] truncate">
-                  GG MESSAGE
-                </h1>
-                {totalUnreadCount > 0 && (
-                  <span className="text-xs font-mono-num font-semibold text-[#0F4C5C]">
-                    · {totalUnreadCount} unread
-                  </span>
-                )}
-                {incomingConnectionRequests.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveThreadId(null);
-                      setActivePeerOverride(null);
-                      setSidebarTab('directory');
-                    }}
-                    className="text-[11px] font-bold text-[#6D28D9] underline underline-offset-2 cursor-pointer"
-                  >
-                    · {incomingConnectionRequests.length} pending{' '}
-                    {incomingConnectionRequests.length === 1 ? 'request' : 'requests'}
-                  </button>
-                )}
-              </div>
-              <p className="text-xs text-[#6B5B7B] truncate">
-                Connect with verified shoppers to chat, share photos/videos, and place voice or video calls
-              </p>
-            </div>
-          </div>
-
-          {loggedInCustomer && (
-            <div className="flex items-center gap-2 shrink-0">
-              {standaloneMode && <PWAInstallButton variant="header-chip" />}
-              {notifPermission === 'default' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void requestGgNotificationPermission().then(setNotifPermission)
-                  }
-                  title="Enable browser notifications for incoming calls"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E9D5FF] bg-[#FAF5FF] px-3 py-2 text-xs font-semibold text-[#6D28D9] hover:bg-[#F3E8FF] shrink-0 cursor-pointer"
-                >
-                  <Bell className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Call Alerts</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleToggleSoundsMuted}
-                title={
-                  soundsMuted
-                    ? 'GG MESSAGE sounds muted — click to unmute'
-                    : 'GG MESSAGE sounds enabled — click to mute'
-                }
-                aria-label={soundsMuted ? 'Unmute sounds' : 'Mute sounds'}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
-                  soundsMuted
-                    ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
-                    : 'border-[#E6D9EE] bg-white text-[#0F4C5C] hover:border-[#0F4C5C]'
-                }`}
-              >
-                {soundsMuted ? (
-                  <VolumeX className="w-3.5 h-3.5" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5" />
-                )}
-                <span className="hidden sm:inline">
-                  {soundsMuted ? 'Muted' : 'Sound On'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void loadDirectory(searchText)}
-                disabled={directoryLoading}
-                title="Refresh customer directory"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6D9EE] bg-white px-3 py-2 text-xs font-semibold text-[#4A3B59] hover:border-[#0F4C5C] hover:text-[#0F4C5C] shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${directoryLoading ? 'animate-spin' : ''}`}
-                />
-                <span className="hidden sm:inline">Refresh</span>
-              </button>
-            </div>
-          )}
-        </div>
-
+      {/* Main GG MESSAGE Shell (Screen 1 Inbox / Screen 2 Menu / Screen 3 Settings / Screen 4 Profile) */}
+      <div className="flex-1 min-h-0 flex flex-col rounded-2xl sm:rounded-3xl border border-[#E5E7EB] bg-white shadow-sm overflow-hidden">
         {(chatError || callError) && (
-          <div className="mx-3 sm:mx-6 mt-2.5 shrink-0 flex items-center justify-between gap-2 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-medium text-[#BE123C]">
+          <div className="mx-3 sm:mx-5 mt-2.5 shrink-0 flex items-center justify-between gap-2 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-medium text-[#BE123C]">
             <span>{callError || chatError}</span>
             <button
               type="button"
@@ -2461,8 +2502,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           </div>
         )}
 
-        {/* Guest Gate */}
         {!loggedInCustomer ? (
+          /* Guest Gate */
           <div className="flex-1 min-h-0 overflow-y-auto p-6 sm:p-12 flex flex-col items-center justify-center text-center space-y-4">
             <img
               src="/gg-message-logo.png"
@@ -2470,50 +2511,882 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               className="w-24 h-24 rounded-full object-cover shadow-md border border-[#0F4C5C]/20 bg-white"
             />
             <div className="space-y-1.5 max-w-md">
-              <h2 className="font-display-serif text-xl sm:text-2xl font-bold text-[#1F122B]">
+              <h2 className="font-display-serif text-xl sm:text-2xl font-bold text-[#111b21]">
                 Sign in to use GG MESSAGE
               </h2>
-              <p className="text-xs sm:text-sm text-[#6B5B7B] leading-relaxed">
+              <p className="text-xs sm:text-sm text-[#54656f] leading-relaxed">
                 Send connection requests to other registered Glamour Galleria customers, chat with compressed photos &amp; videos, and make voice or video calls right inside the store.
               </p>
             </div>
             <button
               type="button"
               onClick={onRequestSignIn}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0F4C5C] to-[#7E22CE] px-6 py-3 text-sm font-bold text-white shadow-sm hover:opacity-95 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0F4C5C] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#0c3e4b] cursor-pointer"
             >
               <UserCheck className="w-4 h-4" />
               <span>Sign In or Create Customer Account</span>
             </button>
           </div>
-        ) : (
-          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[330px_1fr] overflow-hidden">
-            {/* Left Pane: Chats & Customer Directory */}
-            <aside className="border-r border-[#F4ECF8] bg-[#FDFBFE] flex flex-col h-full min-h-0 overflow-hidden">
-              {renderSidebarPane('card')}
-            </aside>
+        ) : inboxSubView === 'settings' ? (
+          /* SCREEN 3: FULL SETTINGS SCREEN */
+          <GgSettingsScreen
+            customer={loggedInCustomer}
+            soundsMuted={soundsMuted}
+            notifPermission={notifPermission}
+            prefs={userPrefs}
+            starredCount={starredMessages.length}
+            connectedCount={connectedPeers.length}
+            onBack={() =>
+              stepBackInsideGgMessage(() => setInboxSubView('main'))
+            }
+            onOpenCustomerProfile={() => setInboxSubView('profile')}
+            onOpenQrCard={() => setQrModalOpen(true)}
+            onOpenNewContact={() => setInboxSubView('new-chat')}
+            onSelectSection={handleSelectSettingsSection}
+          />
+        ) : inboxSubView === 'profile' ? (
+          /* SCREEN 4: CUSTOMER PROFILE VIEW (KEYED BY customerId) */
+          <GgCustomerProfileScreen
+            key={loggedInCustomer.id}
+            customer={loggedInCustomer}
+            connectedPeers={connectedPeers}
+            incomingRequests={incomingConnectionRequests}
+            directoryById={directoryById}
+            busyPeerId={connectionBusyPeerId}
+            onBack={() =>
+              stepBackInsideGgMessage(() => setInboxSubView('settings'))
+            }
+            onClientUpdated={onClientUpdated}
+            onOpenPeerChat={(peer) => {
+              setInboxSubView('main');
+              void handleSelectConnectedPeer(peer);
+            }}
+            onStartPeerCall={(peer, mode) =>
+              void startOutgoingCall(mode, peer)
+            }
+            onRespondConnection={(conn, decision, peer) =>
+              void handleRespondConnection(conn, decision, peer)
+            }
+            onOpenDirectory={() => setInboxSubView('new-chat')}
+            onOpenQrCard={() => setQrModalOpen(true)}
+            onOpenStoreOrders={onOpenProfile}
+            onSignOut={onSignOut}
+          />
+        ) : inboxSubView === 'new-chat' ? (
+          /* NEW CHAT / FIND REGISTERED CUSTOMERS SCREEN */
+          <div className="flex-1 min-h-0 flex flex-col bg-white overflow-hidden">
+            <header className="shrink-0 h-14 px-2 sm:px-4 border-b border-[#E5E7EB] bg-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    stepBackInsideGgMessage(() => setInboxSubView('main'))
+                  }
+                  aria-label="Back to chats"
+                  className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#111b21] cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-[#111b21] truncate">
+                    Select contact
+                  </h2>
+                  <p className="text-[11px] text-[#667781] truncate">
+                    {directoryPeers.length} registered customers
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDirectory(searchText)}
+                disabled={directoryLoading}
+                aria-label="Refresh customers"
+                className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${directoryLoading ? 'animate-spin' : ''}`}
+                />
+              </button>
+            </header>
 
-            {/* Desktop Empty-State Right Pane when no chat is active */}
-            <section className="hidden md:flex flex-col h-full min-h-0 overflow-hidden bg-[#efeae2]">
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+            <div className="shrink-0 px-3.5 py-2.5 border-b border-[#F1F5F9] bg-[#F8FAFC]">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#667781] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Search by Name, Customer ID, or City..."
+                  className="w-full rounded-full border border-[#D1D5DB] bg-white pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
+                />
+                {searchText && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchText('')}
+                    aria-label="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#667781] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              {renderDirectoryList('new-chat')}
+            </div>
+          </div>
+        ) : (
+          /* SCREEN 1: WHATSAPP-STYLE INBOX & 4-TAB NAVIGATION */
+          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[390px_1fr] overflow-hidden">
+            {/* Screen 1 Left / Mobile Full-Screen Inbox */}
+            <section className="relative border-r border-[#E5E7EB] bg-white flex flex-col h-full min-h-0 overflow-hidden">
+              {/* Screen 1 Top Header: Logo + Title + Camera Shortcut + ⋮ Menu */}
+              <header className="relative shrink-0 h-14 px-3.5 border-b border-[#E5E7EB] bg-white flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/gg-message-logo.png"
+                    alt="GG MESSAGE"
+                    className="w-9 h-9 rounded-full object-cover border border-[#0F4C5C]/20 bg-white shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <h1 className="text-lg font-bold tracking-tight text-[#0F4C5C] truncate leading-none">
+                      GG MESSAGE
+                    </h1>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {standaloneMode && <PWAInstallButton variant="header-chip" />}
+                  <button
+                    type="button"
+                    onClick={() => cameraQuickInputRef.current?.click()}
+                    aria-label="Camera media shortcut"
+                    title="Send photo or video"
+                    className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#111b21] cursor-pointer"
+                  >
+                    <Camera className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOverflowMenuOpen((prev) => !prev)}
+                    aria-label="More options"
+                    aria-expanded={overflowMenuOpen}
+                    aria-haspopup="menu"
+                    title="Menu"
+                    className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#111b21] cursor-pointer"
+                  >
+                    <MoreVertical className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {/* SCREEN 2: THREE-DOT OVERFLOW MENU */}
+                <GgOverflowMenu
+                  open={overflowMenuOpen}
+                  onClose={() => setOverflowMenuOpen(false)}
+                  onSelect={handleOverflowAction}
+                />
+              </header>
+
+              {/* Search Bar (Chats / Calls / Updates) */}
+              {bottomTab !== 'tools' && (
+                <div className="shrink-0 px-3.5 py-2.5 bg-white border-b border-[#F1F5F9]">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-[#667781] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={searchText}
+                      onChange={(e) => setSearchText(e.target.value)}
+                      placeholder={
+                        bottomTab === 'calls'
+                          ? 'Search calls or customer name...'
+                          : bottomTab === 'updates'
+                            ? 'Search requests or customers...'
+                            : 'Search chats, customers, or ID...'
+                      }
+                      className="w-full rounded-full border border-[#E5E7EB] bg-[#F3F4F6] pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
+                    />
+                    {searchText && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchText('')}
+                        aria-label="Clear search"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#667781] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Scrollable Main Content */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+                {bottomTab === 'chats' && (
+                  <div>
+                    {/* All / Unread filter row */}
+                    <div className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setChatFilter('all')}
+                        className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                          chatFilter === 'all'
+                            ? 'bg-[#CCFBF1] text-[#0F4C5C]'
+                            : 'bg-[#F3F4F6] text-[#54656f] hover:bg-[#E5E7EB]'
+                        }`}
+                      >
+                        All ({threads.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setChatFilter('unread')}
+                        className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                          chatFilter === 'unread'
+                            ? 'bg-[#CCFBF1] text-[#0F4C5C]'
+                            : 'bg-[#F3F4F6] text-[#54656f] hover:bg-[#E5E7EB]'
+                        }`}
+                      >
+                        Unread{totalUnreadCount > 0 ? ` (${totalUnreadCount})` : ''}
+                      </button>
+                    </div>
+
+                    {threadsLoading && filteredThreads.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-[#667781]">
+                        Loading conversations...
+                      </div>
+                    ) : filteredThreads.length === 0 ? (
+                      <div className="p-8 text-center space-y-3">
+                        <MessageSquare className="w-10 h-10 text-[#94A3B8] mx-auto" />
+                        <div className="text-sm font-bold text-[#111b21]">
+                          {chatFilter === 'unread'
+                            ? 'No unread conversations'
+                            : 'No conversations yet'}
+                        </div>
+                        <p className="text-xs text-[#667781] max-w-xs mx-auto">
+                          Tap the floating New Chat button below to search registered shoppers and send a connection request.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setInboxSubView('new-chat')}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                        >
+                          <MessageSquarePlus className="w-4 h-4" />
+                          <span>Start New Chat</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[#F1F5F9] pb-20">
+                        {filteredThreads.map((thread) => {
+                          const peer = getPeerFromThread(
+                            thread,
+                            myId,
+                            directoryById
+                          );
+                          const isSelected = activeThreadId === thread.id;
+                          const unread =
+                            Number(thread.unreadCountByUser?.[myId]) || 0;
+                          const conn = connectionsByPeerId.get(peer.id);
+                          const isConnected = conn?.status === 'accepted';
+                          return (
+                            <button
+                              key={thread.id}
+                              type="button"
+                              onClick={() => {
+                                void unlockGgAudio();
+                                playGgMessageTapSound();
+                                setActiveThreadId(thread.id);
+                                setActivePeerOverride(peer);
+                              }}
+                              className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#F0FDFA]'
+                                  : 'hover:bg-[#F8FAFC]'
+                              }`}
+                            >
+                              <CustomerAvatar
+                                photoDataUrl={peer.profilePhotoDataUrl}
+                                name={peer.name}
+                                size={48}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-sm font-bold text-[#111b21] truncate">
+                                    {peer.name}
+                                  </span>
+                                  <span
+                                    className={`text-[11px] font-mono-num shrink-0 ${
+                                      unread > 0
+                                        ? 'font-bold text-[#0F4C5C]'
+                                        : 'text-[#667781]'
+                                    }`}
+                                  >
+                                    {thread.updatedAt
+                                      ? formatDateDDMMYYYY(
+                                          new Date(thread.updatedAt)
+                                        )
+                                      : ''}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 mt-0.5">
+                                  <span className="text-xs text-[#54656f] truncate">
+                                    {thread.lastMessageText || 'Say hello...'}
+                                  </span>
+                                  {unread > 0 ? (
+                                    <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
+                                      {unread}
+                                    </span>
+                                  ) : !isConnected ? (
+                                    <span className="text-[10px] font-semibold text-[#92400E] shrink-0">
+                                      Pending
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {bottomTab === 'calls' && (
+                  <div className="divide-y divide-[#F1F5F9]">
+                    {filteredCalls.length === 0 ? (
+                      <div className="p-8 text-center space-y-2">
+                        <Phone className="w-9 h-9 text-[#94A3B8] mx-auto" />
+                        <div className="text-sm font-bold text-[#111b21]">
+                          No recent calls
+                        </div>
+                        <p className="text-xs text-[#667781]">
+                          Place an audio or video call with any connected customer below.
+                        </p>
+                      </div>
+                    ) : (
+                      filteredCalls.map((call) => {
+                        const isOut = call.callerId === myId;
+                        const peerId = isOut ? call.calleeId : call.callerId;
+                        const peerName = isOut
+                          ? call.calleeName
+                          : call.callerName;
+                        const peerAvatar = isOut
+                          ? call.calleeAvatar
+                          : call.callerAvatar;
+                        const peerObj: CustomerChatPeer =
+                          directoryById.get(peerId) || {
+                            id: peerId,
+                            name: peerName,
+                            profilePhotoDataUrl: peerAvatar,
+                          };
+                        const isMissed =
+                          call.status === 'missed' || call.status === 'rejected';
+                        return (
+                          <div
+                            key={call.id}
+                            className="px-3.5 py-3 flex items-center justify-between gap-2.5"
+                          >
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <CustomerAvatar
+                                photoDataUrl={peerObj.profilePhotoDataUrl}
+                                name={peerObj.name}
+                                size={44}
+                              />
+                              <div className="min-w-0">
+                                <div
+                                  className={`text-sm font-bold truncate ${
+                                    isMissed ? 'text-[#BE123C]' : 'text-[#111b21]'
+                                  }`}
+                                >
+                                  {peerObj.name}
+                                </div>
+                                <div className="text-xs text-[#667781] flex items-center gap-1 mt-0.5 truncate">
+                                  {isMissed ? (
+                                    <PhoneMissed className="w-3.5 h-3.5 text-[#BE123C] shrink-0" />
+                                  ) : (
+                                    <PhoneIncoming className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                  )}
+                                  <span className="truncate">
+                                    {isOut ? 'Outgoing' : 'Incoming'}{' '}
+                                    {call.mode} ·{' '}
+                                    {formatChatTimestamp(call.createdAt)}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void startOutgoingCall('audio', peerObj)
+                                }
+                                aria-label={`Audio call ${peerObj.name}`}
+                                className="w-10 h-10 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                              >
+                                <Phone className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void startOutgoingCall('video', peerObj)
+                                }
+                                aria-label={`Video call ${peerObj.name}`}
+                                className="w-10 h-10 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                              >
+                                <Video className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+
+                    {connectedPeers.length > 0 && (
+                      <div className="p-3.5 bg-[#F8FAFC] space-y-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
+                          Quick Call Connected Contacts
+                        </div>
+                        <div className="space-y-1.5">
+                          {connectedPeers.map((peer) => (
+                            <div
+                              key={`quick-call-${peer.id}`}
+                              className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <CustomerAvatar
+                                  photoDataUrl={peer.profilePhotoDataUrl}
+                                  name={peer.name}
+                                  size={34}
+                                />
+                                <span className="text-xs font-bold text-[#111b21] truncate">
+                                  {peer.name}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void startOutgoingCall('audio', peer)
+                                  }
+                                  aria-label={`Audio call ${peer.name}`}
+                                  className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                                >
+                                  <Phone className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void startOutgoingCall('video', peer)
+                                  }
+                                  aria-label={`Video call ${peer.name}`}
+                                  className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                                >
+                                  <Video className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {bottomTab === 'updates' && (
+                  <div className="divide-y divide-[#F1F5F9]">
+                    {renderDirectoryList('updates')}
+                  </div>
+                )}
+
+                {bottomTab === 'tools' && (
+                  <div className="p-4 space-y-4">
+                    {/* Profile Card */}
+                    <button
+                      type="button"
+                      onClick={() => setInboxSubView('profile')}
+                      className="w-full rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-4 flex items-center justify-between gap-3 text-left hover:border-[#0F4C5C] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <CustomerAvatar
+                          photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                          name={loggedInCustomer.name}
+                          size={48}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-[#111b21] truncate">
+                            {loggedInCustomer.name}
+                          </div>
+                          <div className="text-xs font-mono-num text-[#0F4C5C] truncate">
+                            ID: {loggedInCustomer.id}
+                          </div>
+                          <div className="text-[11px] text-[#667781]">
+                            Manage profile, photo &amp; contacts
+                          </div>
+                        </div>
+                      </div>
+                      <QrCode className="w-5 h-5 text-[#0F4C5C] shrink-0" />
+                    </button>
+
+                    {/* Tools Grid */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setQrModalOpen(true)}
+                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                      >
+                        <QrCode className="w-5 h-5 text-[#0F4C5C]" />
+                        <div className="text-xs font-bold text-[#111b21]">
+                          QR Card
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          Share Customer ID
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleSoundsMuted}
+                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                      >
+                        {soundsMuted ? (
+                          <VolumeX className="w-5 h-5 text-[#BE123C]" />
+                        ) : (
+                          <Volume2 className="w-5 h-5 text-[#0F4C5C]" />
+                        )}
+                        <div className="text-xs font-bold text-[#111b21]">
+                          {soundsMuted ? 'Sounds Muted' : 'Sounds On'}
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          Tap to {soundsMuted ? 'unmute' : 'mute'}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFeaturePanelKey('advertise')}
+                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                      >
+                        <Megaphone className="w-5 h-5 text-[#0F4C5C]" />
+                        <div className="text-xs font-bold text-[#111b21]">
+                          Advertise &amp; Invite
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          Share store link
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFeaturePanelKey('starred')}
+                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                      >
+                        <Star className="w-5 h-5 text-[#0F4C5C]" />
+                        <div className="text-xs font-bold text-[#111b21]">
+                          Starred ({starredMessages.length})
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          Saved messages
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFeaturePanelKey('linked-devices')}
+                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                      >
+                        <Laptop className="w-5 h-5 text-[#0F4C5C]" />
+                        <div className="text-xs font-bold text-[#111b21]">
+                          Linked Devices
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          Install app / sessions
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setInboxSubView('settings')}
+                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                      >
+                        <Settings className="w-5 h-5 text-[#0F4C5C]" />
+                        <div className="text-xs font-bold text-[#111b21]">
+                          Settings
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          Privacy, chats &amp; more
+                        </div>
+                      </button>
+                    </div>
+
+                    {notifPermission === 'default' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void requestGgNotificationPermission().then(
+                            setNotifPermission
+                          )
+                        }
+                        className="w-full min-h-[44px] rounded-xl border border-[#D1D5DB] bg-[#F0FDFA] px-4 py-2.5 text-xs font-bold text-[#0F4C5C] flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Bell className="w-4 h-4" />
+                        <span>Enable Browser Incoming Call Alerts</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Floating New-Chat Button (Chats tab) */}
+              {bottomTab === 'chats' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void unlockGgAudio();
+                    playGgMessageTapSound();
+                    setInboxSubView('new-chat');
+                  }}
+                  aria-label="New chat"
+                  title="New chat"
+                  className="absolute bottom-20 right-4 z-20 w-14 h-14 rounded-2xl bg-[#0F4C5C] text-white shadow-lg hover:bg-[#0c3e4b] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-6 h-6" />
+                </button>
+              )}
+
+              {/* Screen 1 Bottom Navigation Bar: Chats, Calls, Updates, Tools */}
+              <nav
+                aria-label="GG MESSAGE sections"
+                className="shrink-0 grid grid-cols-4 h-16 border-t border-[#E5E7EB] bg-white"
+              >
+                {(
+                  [
+                    {
+                      id: 'chats',
+                      label: 'Chats',
+                      icon: MessageSquare,
+                      badge: totalUnreadCount,
+                    },
+                    { id: 'calls', label: 'Calls', icon: Phone, badge: 0 },
+                    {
+                      id: 'updates',
+                      label: 'Updates',
+                      icon: Sparkles,
+                      badge: incomingConnectionRequests.length,
+                    },
+                    { id: 'tools', label: 'Tools', icon: Wrench, badge: 0 },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = bottomTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        void unlockGgAudio();
+                        playGgMessageTapSound();
+                        setBottomTab(tab.id);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1 cursor-pointer relative"
+                    >
+                      <span
+                        className={`relative px-4 py-1 rounded-full transition-colors ${
+                          active
+                            ? 'bg-[#CCFBF1] text-[#0F4C5C]'
+                            : 'text-[#54656f]'
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                        {tab.badge > 0 && (
+                          <span className="absolute -top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
+                            {tab.badge}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={`text-[11px] leading-none ${
+                          active
+                            ? 'font-bold text-[#0F4C5C]'
+                            : 'font-medium text-[#54656f]'
+                        }`}
+                      >
+                        {tab.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </section>
+
+            {/* Desktop Empty-State Right Pane */}
+            <section
+              className={`hidden md:flex flex-col h-full min-h-0 overflow-hidden ${chatWallpaperClass}`}
+            >
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
                 <img
                   src="/gg-message-logo.png"
                   alt="GG MESSAGE"
                   className="w-16 h-16 rounded-full object-cover border border-[#0F4C5C]/20 bg-white shadow-xs"
                 />
-                <div className="space-y-1 max-w-sm rounded-2xl bg-white/90 px-5 py-4 border border-black/5 shadow-xs">
+                <div className="space-y-1.5 max-w-sm rounded-2xl bg-white/95 px-6 py-5 border border-black/5 shadow-xs">
                   <h2 className="text-base font-bold text-[#111b21]">
-                    Select a connected customer
+                    Select a conversation
                   </h2>
                   <p className="text-xs text-[#54656f]">
-                    Pick an approved conversation on the left or open Customers to send a connection request first.
+                    Choose a chat on the left, tap New Chat to connect with customers, or open Settings to manage your customer profile.
                   </p>
+                  <div className="pt-2 flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInboxSubView('new-chat')}
+                      className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                    >
+                      New Chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInboxSubView('settings')}
+                      className="rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2 text-xs font-bold text-[#111b21] cursor-pointer"
+                    >
+                      Settings
+                    </button>
+                  </div>
                 </div>
               </div>
             </section>
           </div>
         )}
       </div>
+
+      {/* Camera Quick-Send Recipient Picker Modal */}
+      {canPortal &&
+        loggedInCustomer &&
+        cameraDraftMedia &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Send captured media"
+            onClick={() => setCameraDraftMedia(null)}
+            className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[82dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-[#111b21] truncate">
+                    Send {cameraDraftMedia.type} to...
+                  </h3>
+                  <p className="text-[11px] text-[#667781] truncate">
+                    {cameraDraftMedia.name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCameraDraftMedia(null)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
+                {connectedPeers.length === 0 ? (
+                  <div className="p-6 text-center space-y-3">
+                    <p className="text-xs text-[#667781]">
+                      Connect with a customer first before sending photos or videos.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCameraDraftMedia(null);
+                        setInboxSubView('new-chat');
+                      }}
+                      className="rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Find Customers
+                    </button>
+                  </div>
+                ) : (
+                  connectedPeers.map((peer) => (
+                    <button
+                      key={`cam-send-${peer.id}`}
+                      type="button"
+                      disabled={cameraSendingPeerId !== null}
+                      onClick={() => void handleSendCameraDraftToPeer(peer)}
+                      className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F8FAFC] text-left cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <CustomerAvatar
+                          photoDataUrl={peer.profilePhotoDataUrl}
+                          name={peer.name}
+                          size={40}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#111b21] truncate">
+                            {peer.name}
+                          </div>
+                          <div className="text-[11px] font-mono-num text-[#667781] truncate">
+                            ID: {peer.id}
+                          </div>
+                        </div>
+                      </div>
+                      {cameraSendingPeerId === peer.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C] shrink-0" />
+                      ) : (
+                        <Send className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* QR Card & Feature Detail Modals */}
+      {canPortal &&
+        loggedInCustomer &&
+        createPortal(
+          <>
+            <GgQrCardModal
+              open={qrModalOpen}
+              customer={loggedInCustomer}
+              messengerUrl="https://message.glamourgalleria.top"
+              onClose={() => setQrModalOpen(false)}
+            />
+            <GgFeaturePanelModal
+              panelKey={featurePanelKey}
+              customer={loggedInCustomer}
+              storefrontUrl={storefrontUrl}
+              messengerUrl="https://message.glamourgalleria.top"
+              prefs={userPrefs}
+              soundsMuted={soundsMuted}
+              notifPermission={notifPermission}
+              starredMessages={starredMessages}
+              callHistory={callHistory}
+              connectedPeers={connectedPeers}
+              threads={threads}
+              onClose={() => setFeaturePanelKey(null)}
+              onUpdatePrefs={handleUpdateUserPrefs}
+              onToggleSoundsMuted={handleToggleSoundsMuted}
+              onUpdateNotifPermission={setNotifPermission}
+              onOpenProfile={() => setInboxSubView('profile')}
+              onOpenDirectory={() => setInboxSubView('new-chat')}
+              onOpenPeerChat={(peer) => {
+                setInboxSubView('main');
+                void handleSelectConnectedPeer(peer);
+              }}
+              onUnstarMessage={handleUnstarMessage}
+              onOpenStoreOrders={onOpenProfile}
+              onSignOut={onSignOut}
+            />
+          </>,
+          document.body
+        )}
 
       {/* Portal-Mounted WhatsApp-Style Full-Viewport 100dvh Locked Active Chat Shell */}
       {canPortal &&
@@ -2523,15 +3396,99 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           <div
             role="region"
             aria-label={`Chat with ${activePeer.name}`}
-            className="fixed inset-0 z-[60] flex h-[100dvh] w-full overflow-hidden bg-[#efeae2]"
+            className={`fixed inset-0 z-[60] flex h-[100dvh] w-full overflow-hidden ${chatWallpaperClass}`}
           >
             {/* Desktop Left Inbox Sidebar (WhatsApp Web Split View) */}
             <aside className="hidden md:flex md:w-[340px] lg:w-[370px] h-full min-h-0 flex-col border-r border-[#d1d7db] bg-white shrink-0 overflow-hidden">
-              {renderSidebarPane('whatsapp')}
+              <div className="shrink-0 px-4 py-3 bg-[#0F4C5C] text-white flex items-center justify-between gap-2 border-b border-white/10">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/gg-message-logo.png"
+                    alt="GG MESSAGE"
+                    className="w-8 h-8 rounded-full object-cover bg-white shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold truncate">GG MESSAGE</div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveThreadId(null);
+                      setActivePeerOverride(null);
+                      setInboxSubView('new-chat');
+                    }}
+                    title="New chat"
+                    aria-label="New chat"
+                    className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                  >
+                    <MessageSquarePlus className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveThreadId(null);
+                      setActivePeerOverride(null);
+                      setInboxSubView('settings');
+                    }}
+                    title="Settings"
+                    aria-label="Settings"
+                    className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                  >
+                    <Settings className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
+                {threads.map((thread) => {
+                  const peer = getPeerFromThread(thread, myId, directoryById);
+                  const isSelected = activeThreadId === thread.id;
+                  const unread = Number(thread.unreadCountByUser?.[myId]) || 0;
+                  return (
+                    <button
+                      key={`split-${thread.id}`}
+                      type="button"
+                      onClick={() => {
+                        void unlockGgAudio();
+                        playGgMessageTapSound();
+                        setActiveThreadId(thread.id);
+                        setActivePeerOverride(peer);
+                      }}
+                      className={`w-full px-3.5 py-3 flex items-center gap-3 text-left cursor-pointer ${
+                        isSelected ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <CustomerAvatar
+                        photoDataUrl={peer.profilePhotoDataUrl}
+                        name={peer.name}
+                        size={40}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#111b21] truncate">
+                            {peer.name}
+                          </span>
+                          {unread > 0 && (
+                            <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
+                              {unread}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#667781] truncate mt-0.5">
+                          {thread.lastMessageText || 'Say hello...'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </aside>
 
             {/* Right / Mobile Full-Screen WhatsApp Locked Chat Column */}
-            <div className="flex-1 min-w-0 flex flex-col h-[100dvh] overflow-hidden bg-[#efeae2]">
+            <div
+              className={`flex-1 min-w-0 flex flex-col h-[100dvh] overflow-hidden ${chatWallpaperClass}`}
+            >
               {/* Top Bar: Fixed Sticky WhatsApp Header */}
               <header className="shrink-0 z-20 bg-[#0F4C5C] text-white px-2.5 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-2 shadow-sm border-b border-white/10">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -2761,11 +3718,35 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           )}
                           <div className="px-3 py-2 space-y-0.5">
                             {msg.text && (
-                              <div className="text-[13.5px] sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
+                              <div
+                                className={`${chatTextSizeClass} leading-relaxed whitespace-pre-wrap break-words`}
+                              >
                                 {msg.text}
                               </div>
                             )}
-                            <div className="flex items-center justify-end gap-1 text-[10px] text-[#667781] font-mono-num">
+                            <div className="flex items-center justify-end gap-1.5 text-[10px] text-[#667781] font-mono-num">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleStarMessage(msg, activePeer);
+                                }}
+                                aria-label={
+                                  starredMessages.some((s) => s.id === msg.id)
+                                    ? 'Unstar message'
+                                    : 'Star message'
+                                }
+                                title="Star message"
+                                className="p-0.5 hover:text-[#0F4C5C] cursor-pointer"
+                              >
+                                <Star
+                                  className={`w-3 h-3 ${
+                                    starredMessages.some((s) => s.id === msg.id)
+                                      ? 'fill-[#F59E0B] text-[#F59E0B]'
+                                      : 'text-[#94A3B8]'
+                                  }`}
+                                />
+                              </button>
                               <span>{formatChatTimestamp(msg.createdAt)}</span>
                               {isMine && (
                                 <Check className="w-3 h-3 text-[#0F4C5C] shrink-0" />
@@ -2916,6 +3897,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     type="text"
                     value={messageInput}
                     onChange={(e) => setMessageInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !userPrefs.enterToSend) {
+                        e.preventDefault();
+                      }
+                    }}
                     placeholder={`Message ${activePeer.name}...`}
                     className="flex-1 min-w-0 rounded-full border border-[#d1d7db] bg-white px-4 py-2.5 text-sm text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
                   />

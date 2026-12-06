@@ -150,6 +150,20 @@ export const api = {
     );
   },
 
+  updateCustomerDisplayProfile(
+    clientId: string,
+    payload: {
+      name: string;
+      whatsapp?: string;
+      address?: string;
+      city?: string;
+      state?: string;
+      pinCode?: string;
+    }
+  ) {
+    return firestoreService.updateCustomerDisplayProfile(clientId, payload);
+  },
+
   updateCustomerCart(clientId: string, cart: CustomerCartItem[]) {
     return firestoreService.updateCustomerCart(clientId, cart);
   },
@@ -1204,5 +1218,13 @@ export const api = {
     onError: (err: Error) => void
   ) {
     return firestoreService.subscribeIncomingGgCalls(calleeId, onCalls, onError);
+  },
+
+  subscribeGgCallHistory(
+    clientId: string,
+    onCalls: (calls: GgCallSession[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgCallHistory(clientId, onCalls, onError);
   },
 };

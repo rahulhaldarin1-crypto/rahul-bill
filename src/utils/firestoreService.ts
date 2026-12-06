@@ -2599,6 +2599,62 @@ export const firestoreService = {
     }
   },
 
+  async updateCustomerDisplayProfile(
+    clientId: string,
+    payload: {
+      name: string;
+      whatsapp?: string;
+      address?: string;
+      city?: string;
+      state?: string;
+      pinCode?: string;
+    }
+  ): Promise<Client> {
+    const nameCheck = validateEnglishName(payload.name, 'Customer Name');
+    if (!nameCheck.valid) {
+      throw new Error(nameCheck.error);
+    }
+    const ref = doc(db, CLIENTS_COL, clientId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Customer account not found.');
+      const existing = snap.data() as Client;
+      const formattedWhatsapp = payload.whatsapp?.trim()
+        ? formatPhoneWithPlus91(payload.whatsapp)
+        : existing.whatsapp || existing.mobile;
+      const now = new Date().toISOString();
+      const updated: Client = stripUndefinedDeep({
+        ...existing,
+        name: nameCheck.cleaned,
+        whatsapp: formattedWhatsapp,
+        address:
+          payload.address !== undefined
+            ? String(payload.address).trim()
+            : existing.address || '',
+        city:
+          payload.city !== undefined
+            ? String(payload.city).trim()
+            : existing.city || '',
+        state:
+          payload.state !== undefined
+            ? String(payload.state).trim()
+            : existing.state || '',
+        pinCode:
+          payload.pinCode !== undefined
+            ? String(payload.pinCode).trim()
+            : existing.pinCode || '',
+        updatedAt: now,
+      });
+      await setDoc(ref, updated);
+      return updated;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Customer account not found.') {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${clientId}`);
+    }
+  },
+
   async updateCustomerCart(
     clientId: string,
     cart: CustomerCartItem[]
@@ -9291,5 +9347,75 @@ export const firestoreService = {
         }
       }
     );
+  },
+
+  subscribeGgCallHistory(
+    clientId: string,
+    onCalls: (calls: GgCallSession[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanId = String(clientId || '').trim();
+    if (!cleanId) {
+      onCalls([]);
+      return () => undefined;
+    }
+    let callerCalls: GgCallSession[] = [];
+    let calleeCalls: GgCallSession[] = [];
+
+    const emitMerged = () => {
+      const byId = new Map<string, GgCallSession>();
+      for (const c of callerCalls) {
+        if (c?.id) byId.set(c.id, c);
+      }
+      for (const c of calleeCalls) {
+        if (c?.id) byId.set(c.id, c);
+      }
+      onCalls(sortDescByCreated(Array.from(byId.values())));
+    };
+
+    const unsubCaller = onSnapshot(
+      query(
+        collection(db, GG_CALLS_COL),
+        where('callerId', '==', cleanId),
+        limit(40)
+      ),
+      (snap) => {
+        callerCalls = snap.docs.map((d) => d.data() as GgCallSession);
+        emitMerged();
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) return;
+        try {
+          handleFirestoreError(err, OperationType.LIST, GG_CALLS_COL);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+
+    const unsubCallee = onSnapshot(
+      query(
+        collection(db, GG_CALLS_COL),
+        where('calleeId', '==', cleanId),
+        limit(40)
+      ),
+      (snap) => {
+        calleeCalls = snap.docs.map((d) => d.data() as GgCallSession);
+        emitMerged();
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) return;
+        try {
+          handleFirestoreError(err, OperationType.LIST, GG_CALLS_COL);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+
+    return () => {
+      unsubCaller();
+      unsubCallee();
+    };
   },
 };

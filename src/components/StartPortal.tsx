@@ -5463,6 +5463,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             onConsumeAutoAcceptCall={() => setPendingAcceptCallId(null)}
             standaloneMode={standaloneMessengerOnly}
             storefrontUrl={MAIN_STOREFRONT_ORIGIN}
+            onClientUpdated={onCustomerUpdated}
             onOpenProfile={
               loggedInCustomer ? () => handleOpenAccount('orders') : undefined
             }
