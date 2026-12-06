@@ -4561,13 +4561,19 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     : '';
 
   return (
-    <div className="relative min-h-screen w-full max-w-full text-[#1F122B] flex flex-col">
+    <div
+      className={`relative w-full max-w-full text-[#1F122B] flex flex-col ${
+        portalView === 'gg-message'
+          ? 'h-[100dvh] overflow-hidden'
+          : 'min-h-screen'
+      }`}
+    >
       <AppBackground
         backgroundImageDataUrl={settings?.backgroundImageDataUrl}
       />
 
       {/* Top Portal Header: Brand Logo + Top-Right Track Order, Download App, Favorites Heart & Profile Avatar */}
-      <header className="no-print sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
+      <header className="no-print shrink-0 sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-[#EFE2F5]">
         <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
@@ -4708,7 +4714,13 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         </div>
       </header>
 
-      <main className="relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5">
+      <main
+        className={
+          portalView === 'gg-message'
+            ? 'relative z-10 flex-1 min-h-0 max-w-6xl w-full max-w-full mx-auto px-2 sm:px-6 pt-2 pb-[calc(68px+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(72px+env(safe-area-inset-bottom))] flex flex-col overflow-hidden'
+            : 'relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5'
+        }
+      >
         {portalView === 'favorites' ? (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">

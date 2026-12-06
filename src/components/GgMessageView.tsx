@@ -241,10 +241,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [callElapsedSec, setCallElapsedSec] = useState(0);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [dismissedCallIds, setDismissedCallIds] = useState<string[]>([]);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   // WebRTC Refs
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -326,8 +327,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const activeIncomingRing = useMemo(() => {
     if (activeCall || callPhase !== 'idle') return null;
-    return incomingCalls.find((c) => c.status === 'ringing') || null;
-  }, [incomingCalls, activeCall, callPhase]);
+    return (
+      incomingCalls.find(
+        (c) => c.status === 'ringing' && !dismissedCallIds.includes(c.id)
+      ) || null
+    );
+  }, [incomingCalls, activeCall, callPhase, dismissedCallIds]);
 
   // Audible incoming call ringtone coordination
   useEffect(() => {
@@ -443,7 +448,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   }, [activeThread, myId]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const container = messagesScrollContainerRef.current;
+    if (!container) return;
+    container.scrollTop = container.scrollHeight;
   }, [messages.length, activeThreadId]);
 
   // Call elapsed timer while connected
@@ -1036,6 +1043,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const declineIncomingCall = useCallback(async (incoming: GgCallSession) => {
     stopGgIncomingRingtone(incoming.id);
+    setDismissedCallIds((prev) =>
+      prev.includes(incoming.id) ? prev : [...prev, incoming.id]
+    );
     try {
       await api.updateGgCallSession(incoming.id, {
         status: 'rejected',
@@ -1400,11 +1410,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     sidebarTab,
   ]);
 
+  const pushedStackRef = useRef<GgMsgHistoryState[]>([]);
+  const ignorePopCountRef = useRef(0);
   const ggLayerRef = useRef<GgMsgSubLayer>('base');
-  const ggSubDepthRef = useRef(0);
   const skipNextPushRef = useRef(false);
   const activeIncomingRingRef = useRef(activeIncomingRing);
   activeIncomingRingRef.current = activeIncomingRing;
+  const activePeerRef = useRef(activePeer);
+  activePeerRef.current = activePeer;
+  const activeThreadIdRef = useRef(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
+  const sidebarTabRef = useRef(sidebarTab);
+  sidebarTabRef.current = sidebarTab;
+
+  const buildLayerSnapshot = useCallback(
+    (layer: GgMsgSubLayer): GgMsgHistoryState => ({
+      ggType: 'gg-message-sub',
+      layer,
+      sidebarTab,
+      threadId: activeThreadId,
+      peer: activePeer,
+    }),
+    [sidebarTab, activeThreadId, activePeer]
+  );
 
   useEffect(() => {
     const prevLayer = ggLayerRef.current;
@@ -1429,58 +1457,118 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       layerOrder[currentGgMsgLayer] > layerOrder[prevLayer];
 
     if (steppingDeeper && currentGgMsgLayer !== 'base') {
-      const snap: GgMsgHistoryState = {
-        ggType: 'gg-message-sub',
-        layer: currentGgMsgLayer,
-        sidebarTab,
-        threadId: activeThreadId,
-        peer: activePeer,
-      };
-      const topState = window.history.state as GgMsgHistoryState | null;
+      const snap = buildLayerSnapshot(currentGgMsgLayer);
+      const stack = pushedStackRef.current;
+      const topEntry = stack[stack.length - 1];
       const replacingRingWithCall =
         prevLayer === 'incoming-ring' &&
         currentGgMsgLayer === 'call' &&
-        topState?.ggType === 'gg-message-sub' &&
-        topState.layer === 'incoming-ring';
+        topEntry?.layer === 'incoming-ring';
+
       try {
         if (replacingRingWithCall) {
+          stack[stack.length - 1] = snap;
           window.history.replaceState(snap, '');
         } else {
+          // Ensure a 'chat' history entry sits beneath call/lightbox/ring when an activePeer thread is open
+          const needsUnderlyingChat =
+            (currentGgMsgLayer === 'call' ||
+              currentGgMsgLayer === 'lightbox' ||
+              currentGgMsgLayer === 'incoming-ring') &&
+            Boolean(activePeer) &&
+            !stack.some((entry) => entry.layer === 'chat');
+
+          if (needsUnderlyingChat) {
+            const chatSnap = buildLayerSnapshot('chat');
+            stack.push(chatSnap);
+            window.history.pushState(chatSnap, '');
+          }
+
+          stack.push(snap);
           window.history.pushState(snap, '');
-          ggSubDepthRef.current += 1;
         }
       } catch {
         // ignore history errors
       }
-    } else if (!steppingDeeper && ggSubDepthRef.current > 0) {
-      const topState = window.history.state as GgMsgHistoryState | null;
-      if (
-        topState?.ggType === 'gg-message-sub' &&
-        topState.layer === prevLayer
-      ) {
-        ggSubDepthRef.current = Math.max(0, ggSubDepthRef.current - 1);
-        ggLayerRef.current = currentGgMsgLayer;
+      ggLayerRef.current = currentGgMsgLayer;
+      return;
+    }
+
+    // Programmatic return from overlay (call ended/declined, PiP minimize, lightbox closed, etc.)
+    const stack = pushedStackRef.current;
+    if (stack.length > 0) {
+      if (currentGgMsgLayer === 'base') {
+        const delta = stack.length;
+        stack.length = 0;
+        ignorePopCountRef.current += 1;
+        ggLayerRef.current = 'base';
         try {
-          window.history.back();
+          if (delta === 1) {
+            window.history.back();
+          } else {
+            window.history.go(-delta);
+          }
+        } catch {
+          ignorePopCountRef.current = Math.max(0, ignorePopCountRef.current - 1);
+        }
+        return;
+      }
+
+      let targetIdx = -1;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].layer === currentGgMsgLayer) {
+          targetIdx = i;
+          break;
+        }
+      }
+
+      if (targetIdx >= 0) {
+        const delta = stack.length - 1 - targetIdx;
+        if (delta > 0) {
+          stack.splice(targetIdx + 1);
+          stack[targetIdx] = buildLayerSnapshot(currentGgMsgLayer);
+          ignorePopCountRef.current += 1;
+          ggLayerRef.current = currentGgMsgLayer;
+          try {
+            if (delta === 1) {
+              window.history.back();
+            } else {
+              window.history.go(-delta);
+            }
+          } catch {
+            ignorePopCountRef.current = Math.max(0, ignorePopCountRef.current - 1);
+          }
+          return;
+        }
+      } else {
+        // Replace top entry directly without popstate so user stays inside the same chat thread
+        const targetSnap = buildLayerSnapshot(currentGgMsgLayer);
+        stack[stack.length - 1] = targetSnap;
+        try {
+          window.history.replaceState(targetSnap, '');
         } catch {
           // ignore
         }
-        return;
       }
     }
 
     ggLayerRef.current = currentGgMsgLayer;
-  }, [currentGgMsgLayer, sidebarTab, activeThreadId, activePeer]);
+  }, [currentGgMsgLayer, buildLayerSnapshot, activePeer]);
 
   useEffect(() => {
     const handlePopState = (e: PopStateEvent) => {
+      if (ignorePopCountRef.current > 0) {
+        ignorePopCountRef.current -= 1;
+        return;
+      }
+
       const state = e.state as
         | GgMsgHistoryState
         | { ggType?: string; portalView?: string }
         | null;
 
       const prevLayer = ggLayerRef.current;
-      if (prevLayer === 'base' && ggSubDepthRef.current === 0) {
+      if (prevLayer === 'base' && pushedStackRef.current.length === 0) {
         return;
       }
 
@@ -1492,7 +1580,25 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         return;
       }
 
-      ggSubDepthRef.current = Math.max(0, ggSubDepthRef.current - 1);
+      const stack = pushedStackRef.current;
+      if (state && state.ggType === 'gg-message-sub') {
+        const sub = state as GgMsgHistoryState;
+        let foundIdx = -1;
+        for (let i = stack.length - 1; i >= 0; i -= 1) {
+          if (stack[i].layer === sub.layer) {
+            foundIdx = i;
+            break;
+          }
+        }
+        if (foundIdx >= 0) {
+          stack.splice(foundIdx + 1);
+        } else {
+          stack.pop();
+        }
+      } else {
+        stack.length = 0;
+      }
+
       skipNextPushRef.current = true;
 
       if (prevLayer === 'incoming-ring' && activeIncomingRingRef.current) {
@@ -1516,9 +1622,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           setActivePeerOverride(null);
           setLightboxMedia(null);
         } else if (sub.layer === 'chat') {
-          setSidebarTab(sub.sidebarTab || 'chats');
-          setActiveThreadId(sub.threadId || null);
-          setActivePeerOverride(sub.peer || null);
+          setSidebarTab(sub.sidebarTab || sidebarTabRef.current || 'chats');
+          if (
+            prevLayer !== 'call' &&
+            prevLayer !== 'incoming-ring' &&
+            prevLayer !== 'lightbox'
+          ) {
+            setActiveThreadId(sub.threadId || null);
+            setActivePeerOverride(sub.peer || null);
+          }
           setLightboxMedia(null);
         } else if (sub.layer === 'base') {
           setSidebarTab('chats');
@@ -1528,11 +1640,31 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         }
       } else {
         // Popped back to StartPortal's { ggType: 'customer-state', portalView: 'gg-message' }
-        ggLayerRef.current = 'base';
-        ggSubDepthRef.current = 0;
         if (prevLayer === 'call' && callPhaseRef.current !== 'idle') {
           setIsCallMinimized(true);
+          ggLayerRef.current = activePeerRef.current ? 'chat' : 'base';
+          if (activePeerRef.current) {
+            const chatSnap: GgMsgHistoryState = {
+              ggType: 'gg-message-sub',
+              layer: 'chat',
+              sidebarTab: sidebarTabRef.current,
+              threadId: activeThreadIdRef.current,
+              peer: activePeerRef.current,
+            };
+            stack.push(chatSnap);
+            try {
+              window.history.pushState(chatSnap, '');
+            } catch {
+              // ignore
+            }
+          }
+          return;
         }
+        if (prevLayer === 'incoming-ring' && activePeerRef.current) {
+          ggLayerRef.current = 'chat';
+          return;
+        }
+        ggLayerRef.current = 'base';
         setLightboxMedia(null);
         setActiveThreadId(null);
         setActivePeerOverride(null);
@@ -1545,7 +1677,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   }, [declineIncomingCall]);
 
   const stepBackInsideGgMessage = (fallback: () => void) => {
-    if (ggSubDepthRef.current > 0) {
+    if (pushedStackRef.current.length > 0) {
       window.history.back();
       return;
     }
@@ -1566,9 +1698,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const canPortal = typeof document !== 'undefined';
 
   return (
-    <div className="max-w-6xl mx-auto space-y-4">
+    <div className="w-full max-w-6xl mx-auto flex-1 min-h-0 h-full flex flex-col gap-2 sm:gap-3 overflow-hidden">
       {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div
+        className={`shrink-0 flex-wrap items-center justify-between gap-2.5 ${
+          activePeer ? 'hidden md:flex' : 'flex'
+        }`}
+      >
         <button
           type="button"
           onClick={onBackToShop}
@@ -1626,10 +1762,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         </div>
       </div>
 
-      {/* Main GG MESSAGE Container */}
-      <div className="rounded-3xl border border-[#EFE2F5] bg-white/95 backdrop-blur-md shadow-sm overflow-hidden">
+      {/* Main GG MESSAGE Container (Fixed-Height Flex Column, No Outer Page Scroll) */}
+      <div className="flex-1 min-h-0 flex flex-col rounded-2xl sm:rounded-3xl border border-[#EFE2F5] bg-white/95 backdrop-blur-md shadow-sm overflow-hidden">
         {/* Branded Header */}
-        <div className="px-4 sm:px-6 py-3.5 border-b border-[#F4ECF8] bg-gradient-to-r from-[#F0FDFA] via-white to-[#FAF5FF] flex items-center justify-between gap-3">
+        <div
+          className={`shrink-0 px-4 sm:px-6 py-3 border-b border-[#F4ECF8] bg-gradient-to-r from-[#F0FDFA] via-white to-[#FAF5FF] items-center justify-between gap-3 ${
+            activePeer ? 'hidden md:flex' : 'flex'
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/gg-message-logo.png"
@@ -1684,7 +1824,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         </div>
 
         {(chatError || callError) && (
-          <div className="mx-4 sm:mx-6 mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2.5 text-xs font-medium text-[#BE123C]">
+          <div className="mx-3 sm:mx-6 mt-2.5 shrink-0 flex items-center justify-between gap-2 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-medium text-[#BE123C]">
             <span>{callError || chatError}</span>
             <button
               type="button"
@@ -1702,7 +1842,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
         {/* Guest Gate */}
         {!loggedInCustomer ? (
-          <div className="p-8 sm:p-12 flex flex-col items-center text-center space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 sm:p-12 flex flex-col items-center justify-center text-center space-y-4">
             <img
               src="/gg-message-logo.png"
               alt="GG MESSAGE"
@@ -1726,14 +1866,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-[330px_1fr] min-h-[540px] max-h-[75vh]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[330px_1fr] overflow-hidden">
             {/* Left Pane: Chats & Customer Directory */}
             <aside
-              className={`border-r border-[#F4ECF8] bg-[#FDFBFE] flex flex-col min-h-0 ${
+              className={`border-r border-[#F4ECF8] bg-[#FDFBFE] flex flex-col h-full min-h-0 overflow-hidden ${
                 activePeer ? 'hidden md:flex' : 'flex'
               }`}
             >
-              <div className="p-3.5 border-b border-[#F4ECF8] space-y-2.5 bg-white">
+              <div className="shrink-0 p-3.5 border-b border-[#F4ECF8] space-y-2.5 bg-white">
                 {/* Segmented Tabs */}
                 <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F5EFF9]">
                   <button
@@ -1803,7 +1943,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               </div>
 
               {/* Scrollable List */}
-              <div className="flex-1 overflow-y-auto divide-y divide-[#F4ECF8]">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#F4ECF8]">
                 {sidebarTab === 'chats' ? (
                   threadsLoading && filteredThreads.length === 0 ? (
                     <div className="p-6 text-center text-xs text-[#6B5B7B]">
@@ -2075,7 +2215,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
             {/* Right Pane: Active Conversation */}
             <section
-              className={`flex flex-col min-h-0 bg-[#FDFBFE] ${
+              className={`flex flex-col h-full min-h-0 overflow-hidden bg-[#FDFBFE] ${
                 !activePeer ? 'hidden md:flex' : 'flex'
               }`}
             >
@@ -2097,8 +2237,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 </div>
               ) : (
                 <>
-                  {/* Conversation Top Bar */}
-                  <div className="px-4 py-3 border-b border-[#F4ECF8] bg-white flex items-center justify-between gap-2">
+                  {/* Conversation Top Bar (Pinned Fixed Header) */}
+                  <div className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[#F4ECF8] bg-white flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <button
                         type="button"
@@ -2162,8 +2302,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Messages Feed */}
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[340px]">
+                  {/* Messages Feed (Only Scrollable Section) */}
+                  <div
+                    ref={messagesScrollContainerRef}
+                    className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-4 space-y-3"
+                  >
                     {messagesLoading && messages.length === 0 ? (
                       <div className="h-full flex items-center justify-center text-xs font-semibold text-[#6D28D9]">
                         Loading messages...
@@ -2275,12 +2418,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         );
                       })
                     )}
-                    <div ref={messagesEndRef} />
                   </div>
 
                   {/* Upload Progress Indicator */}
                   {uploadingMediaType && (
-                    <div className="px-4 py-2 border-t border-[#F4ECF8] bg-[#F0FDFA] flex items-center justify-between gap-3 text-xs font-semibold text-[#0F4C5C]">
+                    <div className="shrink-0 px-4 py-2 border-t border-[#F4ECF8] bg-[#F0FDFA] flex items-center justify-between gap-3 text-xs font-semibold text-[#0F4C5C]">
                       <div className="flex items-center gap-2">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         <span>
@@ -2291,9 +2433,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     </div>
                   )}
 
-                  {/* Connection Gate OR Composer */}
+                  {/* Connection Gate OR Composer (Pinned Bottom Bar) */}
                   {!isActivePeerConnected ? (
-                    <div className="p-3.5 sm:p-4 border-t border-[#F4ECF8] bg-[#FAF5FF] flex flex-wrap items-center justify-between gap-3">
+                    <div className="shrink-0 p-3.5 sm:p-4 border-t border-[#F4ECF8] bg-[#FAF5FF] flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-8 h-8 rounded-full bg-white border border-[#E9D5FF] text-[#6D28D9] flex items-center justify-center shrink-0">
                           <Lock className="w-4 h-4" />
@@ -2371,7 +2513,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   ) : (
                     <form
                       onSubmit={handleSendTextMessage}
-                      className="p-3 sm:p-3.5 border-t border-[#F4ECF8] bg-white flex items-center gap-2"
+                      className="shrink-0 p-2.5 sm:p-3.5 border-t border-[#F4ECF8] bg-white flex items-center gap-2"
                     >
                       <input
                         ref={photoInputRef}
