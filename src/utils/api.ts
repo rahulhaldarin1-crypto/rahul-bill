@@ -1089,6 +1089,13 @@ export const api = {
     return firestoreService.searchGgMessagePeers(excludeClientId, searchQuery);
   },
 
+  matchGgMessageContactsByPhones(
+    excludeClientId: string,
+    entries: Array<{ name?: string; phone: string }>
+  ) {
+    return firestoreService.matchGgMessageContactsByPhones(excludeClientId, entries);
+  },
+
   subscribeGgConnections(
     clientId: string,
     onConnections: (connections: GgConnectionRecord[]) => void,

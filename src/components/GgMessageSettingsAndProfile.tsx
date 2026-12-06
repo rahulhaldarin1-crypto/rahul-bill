@@ -1174,7 +1174,7 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
           {connectedPeers.length === 0 ? (
             <div className="p-6 text-center text-xs text-[#667781] space-y-2">
               <Users className="w-8 h-8 text-[#94A3B8] mx-auto" />
-              <p>No connected contacts yet. Search customers to connect.</p>
+              <p>No contacts listed yet. Search or sync phone contacts to start chatting.</p>
             </div>
           ) : (
             <div className="divide-y divide-[#F1F5F9]">

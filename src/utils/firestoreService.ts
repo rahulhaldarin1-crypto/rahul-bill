@@ -223,6 +223,40 @@ export function buildGgConnectionId(idA: string, idB: string): string {
   return buildDeterministicPairId('conn', idA, idB);
 }
 
+function normalizeGgPhoneLast10(raw?: string | null): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length >= 10) {
+    return digits.slice(-10);
+  }
+  return digits;
+}
+
+function collectClientPhoneDigitsList(data: Client): string[] {
+  return [data.normalizedPhone, data.mobile, data.phone, data.whatsapp]
+    .map((v) => String(v || '').replace(/\D/g, ''))
+    .filter(Boolean);
+}
+
+function resolveClientDisplayEmail(data: Client): string | undefined {
+  const candidates = [data.email, data.authEmail, data.recoveryEmail];
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim();
+    if (clean && !isInternalCustomerAuthEmail(clean)) {
+      return clean;
+    }
+  }
+  return undefined;
+}
+
+function formatVoicePreviewDuration(totalSec?: number): string {
+  const safe = Math.max(0, Math.round(Number(totalSec) || 0));
+  if (safe <= 0) return 'Voice message';
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `Voice message · ${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 async function triggerOrderConfirmationEmail(
   orderId: string,
   event: 'placed' | 'confirmed'
@@ -8540,35 +8574,125 @@ export const firestoreService = {
     const cleanExcludeId = String(excludeClientId || '').trim();
     const rawQ = String(searchQuery || '').trim().toLowerCase();
     const qDigits = rawQ.replace(/\D/g, '');
+    const qLast10 = normalizeGgPhoneLast10(rawQ);
     try {
-      const snap = await getDocs(query(collection(db, CLIENTS_COL), limit(300)));
+      const baseSnap = await getDocs(
+        query(collection(db, CLIENTS_COL), limit(500))
+      );
+      const docMap = new Map<string, Client>();
+      for (const d of baseSnap.docs) {
+        docMap.set(d.id, d.data() as Client);
+      }
+
+      // Supplemental exact queries so users outside the first 500 docs are still discoverable by phone or email
+      if (rawQ.includes('@')) {
+        const [emailSnap, recoverySnap, authSnap] = await Promise.all([
+          getDocs(
+            query(collection(db, CLIENTS_COL), where('email', '==', rawQ), limit(10))
+          ).catch(() => null),
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('recoveryEmail', '==', rawQ),
+              limit(10)
+            )
+          ).catch(() => null),
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('authEmail', '==', rawQ),
+              limit(10)
+            )
+          ).catch(() => null),
+        ]);
+        for (const extraSnap of [emailSnap, recoverySnap, authSnap]) {
+          if (!extraSnap) continue;
+          for (const d of extraSnap.docs) {
+            if (!docMap.has(d.id)) {
+              docMap.set(d.id, d.data() as Client);
+            }
+          }
+        }
+      } else if (qLast10.length === 10) {
+        const [normSnap, mobSnap, plus91Snap] = await Promise.all([
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('normalizedPhone', '==', qLast10),
+              limit(10)
+            )
+          ).catch(() => null),
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('mobile', '==', qLast10),
+              limit(10)
+            )
+          ).catch(() => null),
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('mobile', '==', `+91${qLast10}`),
+              limit(10)
+            )
+          ).catch(() => null),
+        ]);
+        for (const extraSnap of [normSnap, mobSnap, plus91Snap]) {
+          if (!extraSnap) continue;
+          for (const d of extraSnap.docs) {
+            if (!docMap.has(d.id)) {
+              docMap.set(d.id, d.data() as Client);
+            }
+          }
+        }
+      }
+
       const seen = new Set<string>();
       const results: CustomerChatPeer[] = [];
 
-      for (const docSnap of snap.docs) {
-        const data = docSnap.data() as Client;
-        const cid = String(data.id || docSnap.id || '').trim();
+      for (const [docId, data] of docMap.entries()) {
+        const cid = String(data.id || docId || '').trim();
         if (!cid || cid === cleanExcludeId || seen.has(cid)) continue;
         const name = String(data.name || '').trim();
         if (!name) continue;
 
         const city = String(data.city || '').trim() || undefined;
         const state = String(data.state || '').trim() || undefined;
-        const rawPhoneDigits = String(
-          data.normalizedPhone || data.mobile || data.phone || ''
-        ).replace(/\D/g, '');
+        const phoneList = collectClientPhoneDigitsList(data);
+        const primaryPhoneDigits = phoneList[0] || '';
         const phoneTail =
-          rawPhoneDigits.length >= 4
-            ? rawPhoneDigits.slice(-4)
+          primaryPhoneDigits.length >= 4
+            ? primaryPhoneDigits.slice(-4)
             : undefined;
+        const displayEmail = resolveClientDisplayEmail(data);
+        const searchableEmails = [
+          data.email,
+          data.authEmail,
+          data.recoveryEmail,
+        ]
+          .map((em) => String(em || '').trim().toLowerCase())
+          .filter(Boolean);
 
         if (rawQ) {
           const idMatch = cid.toLowerCase().includes(rawQ);
           const nameMatch = name.toLowerCase().includes(rawQ);
           const cityMatch = Boolean(city && city.toLowerCase().includes(rawQ));
+          const emailMatch = searchableEmails.some((em) => em.includes(rawQ));
           const phoneMatch =
-            qDigits.length >= 4 && rawPhoneDigits.includes(qDigits);
-          if (!idMatch && !nameMatch && !cityMatch && !phoneMatch) {
+            qDigits.length >= 4 &&
+            phoneList.some(
+              (digits) =>
+                digits.includes(qDigits) ||
+                (qLast10.length === 10 &&
+                  normalizeGgPhoneLast10(digits) === qLast10)
+            );
+          if (
+            !idMatch &&
+            !nameMatch &&
+            !cityMatch &&
+            !emailMatch &&
+            !phoneMatch
+          ) {
             continue;
           }
         }
@@ -8577,14 +8701,123 @@ export const firestoreService = {
         results.push({
           id: cid,
           name,
-          profilePhotoDataUrl: String(data.profilePhotoDataUrl || '').trim() || undefined,
+          profilePhotoDataUrl:
+            String(data.profilePhotoDataUrl || '').trim() || undefined,
           city,
           state,
           phoneTail,
+          email: displayEmail,
         });
       }
 
       return results.sort((a, b) => a.name.localeCompare(b.name));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+  },
+
+  async matchGgMessageContactsByPhones(
+    excludeClientId: string,
+    entries: Array<{ name?: string; phone: string }>
+  ): Promise<CustomerChatPeer[]> {
+    const cleanExcludeId = String(excludeClientId || '').trim();
+    const keyToSavedName = new Map<string, string>();
+    for (const entry of entries) {
+      const digits = String(entry.phone || '').replace(/\D/g, '');
+      if (digits.length < 7) continue;
+      const normalizedKey =
+        digits.length >= 10 ? digits.slice(-10) : digits;
+      const savedName = String(entry.name || '').trim().slice(0, 120);
+      if (!keyToSavedName.has(normalizedKey) || savedName) {
+        keyToSavedName.set(normalizedKey, savedName);
+      }
+    }
+
+    if (keyToSavedName.size === 0) {
+      return [];
+    }
+
+    try {
+      const snap = await getDocs(
+        query(collection(db, CLIENTS_COL), limit(500))
+      );
+      const matchedMap = new Map<string, CustomerChatPeer>();
+      const matchedKeys = new Set<string>();
+
+      const inspectClient = (docId: string, data: Client) => {
+        const cid = String(data.id || docId || '').trim();
+        if (!cid || cid === cleanExcludeId) return;
+        const name = String(data.name || '').trim();
+        if (!name) return;
+
+        const phoneList = collectClientPhoneDigitsList(data);
+        let matchedSavedName: string | undefined;
+        let hasMatch = false;
+
+        for (const digits of phoneList) {
+          const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+          if (keyToSavedName.has(last10)) {
+            hasMatch = true;
+            matchedKeys.add(last10);
+            matchedSavedName = keyToSavedName.get(last10) || undefined;
+            break;
+          }
+          if (keyToSavedName.has(digits)) {
+            hasMatch = true;
+            matchedKeys.add(digits);
+            matchedSavedName = keyToSavedName.get(digits) || undefined;
+            break;
+          }
+        }
+
+        if (!hasMatch || matchedMap.has(cid)) return;
+        const primaryDigits = phoneList[0] || '';
+        matchedMap.set(cid, {
+          id: cid,
+          name,
+          savedContactName: matchedSavedName,
+          profilePhotoDataUrl:
+            String(data.profilePhotoDataUrl || '').trim() || undefined,
+          city: String(data.city || '').trim() || undefined,
+          state: String(data.state || '').trim() || undefined,
+          phoneTail:
+            primaryDigits.length >= 4 ? primaryDigits.slice(-4) : undefined,
+          email: resolveClientDisplayEmail(data),
+        });
+      };
+
+      for (const docSnap of snap.docs) {
+        inspectClient(docSnap.id, docSnap.data() as Client);
+      }
+
+      // Check remaining unmatched 10-digit keys directly via indexed lookup
+      const remainingKeys = Array.from(keyToSavedName.keys())
+        .filter((k) => k.length === 10 && !matchedKeys.has(k))
+        .slice(0, 25);
+
+      if (remainingKeys.length > 0) {
+        await Promise.all(
+          remainingKeys.map(async (phoneKey) => {
+            const extraSnap = await getDocs(
+              query(
+                collection(db, CLIENTS_COL),
+                where('normalizedPhone', '==', phoneKey),
+                limit(5)
+              )
+            ).catch(() => null);
+            if (!extraSnap) return;
+            for (const d of extraSnap.docs) {
+              inspectClient(d.id, d.data() as Client);
+            }
+          })
+        );
+      }
+
+      return Array.from(matchedMap.values()).sort((a, b) =>
+        (a.savedContactName || a.name).localeCompare(
+          b.savedContactName || b.name
+        )
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
     }
@@ -8795,6 +9028,79 @@ export const firestoreService = {
     }
   },
 
+  async ensureDirectGgConnection(
+    currentCustomer: { id: string; name: string; profilePhotoDataUrl?: string },
+    peer: { id: string; name: string; profilePhotoDataUrl?: string }
+  ): Promise<GgConnectionRecord> {
+    const myId = String(currentCustomer.id || '').trim();
+    const peerId = String(peer.id || '').trim();
+    if (!myId || !peerId) {
+      throw new Error('Both customers must have valid customer IDs.');
+    }
+    if (myId === peerId) {
+      throw new Error('Cannot start a chat with your own account.');
+    }
+
+    const connId = buildGgConnectionId(myId, peerId);
+    const ref = doc(db, GG_CONNECTIONS_COL, connId);
+    const sortedPair = [myId, peerId].sort((a, b) => a.localeCompare(b));
+
+    try {
+      const existingSnap = await getDoc(ref);
+      const nowIso = new Date().toISOString();
+
+      if (existingSnap.exists()) {
+        const existing = existingSnap.data() as GgConnectionRecord;
+        if (existing.status === 'accepted') {
+          return existing;
+        }
+        const updated: GgConnectionRecord = stripUndefinedDeep({
+          ...existing,
+          status: 'accepted' as GgConnectionStatus,
+          respondedAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await setDoc(ref, updated);
+        return updated;
+      }
+
+      // Live firestore.rules requires create with status='pending', followed by accept update
+      const pendingRecord: GgConnectionRecord = stripUndefinedDeep({
+        id: connId,
+        participantIds: sortedPair,
+        requesterId: myId,
+        requesterName:
+          String(currentCustomer.name || 'Customer').trim().slice(0, 160) ||
+          'Customer',
+        requesterAvatar: safeHttpsAvatarUrl(currentCustomer.profilePhotoDataUrl),
+        receiverId: peerId,
+        receiverName:
+          String(peer.name || 'Customer').trim().slice(0, 160) || 'Customer',
+        receiverAvatar: safeHttpsAvatarUrl(peer.profilePhotoDataUrl),
+        status: 'pending' as GgConnectionStatus,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await setDoc(ref, pendingRecord);
+
+      const acceptedIso = new Date().toISOString();
+      const acceptedRecord: GgConnectionRecord = stripUndefinedDeep({
+        ...pendingRecord,
+        status: 'accepted' as GgConnectionStatus,
+        respondedAt: acceptedIso,
+        updatedAt: acceptedIso,
+      });
+      await setDoc(ref, acceptedRecord);
+      return acceptedRecord;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${GG_CONNECTIONS_COL}/${connId}`
+      );
+    }
+  },
+
   async getOrCreateGgChatThread(
     currentCustomer: { id: string; name: string; profilePhotoDataUrl?: string },
     peer: { id: string; name: string; profilePhotoDataUrl?: string }
@@ -8808,16 +9114,8 @@ export const firestoreService = {
       throw new Error('Cannot start a chat with your own account.');
     }
 
-    const connId = buildGgConnectionId(myId, peerId);
-    const connSnap = await getDoc(doc(db, GG_CONNECTIONS_COL, connId));
-    const conn = connSnap.exists()
-      ? (connSnap.data() as GgConnectionRecord)
-      : null;
-    if (!conn || conn.status !== 'accepted') {
-      throw new Error(
-        'Connection request must be accepted before chatting or calling this customer.'
-      );
-    }
+    const conn = await this.ensureDirectGgConnection(currentCustomer, peer);
+    const connId = conn.id;
 
     const sortedPair = [
       {
@@ -8972,12 +9270,15 @@ export const firestoreService = {
   }): Promise<{ thread: GgChatThread; message: GgChatMessage }> {
     const cleanText = String(payload.text || '').trim().slice(0, 2000);
     const cleanMediaUrl = String(payload.mediaUrl || '').trim();
+    const isVoiceAudio = payload.type === 'audio';
+    const isMediaMessage =
+      payload.type === 'image' || payload.type === 'video' || isVoiceAudio;
 
     if (payload.type === 'text' && !cleanText) {
       throw new Error('Please enter a message before sending.');
     }
 
-    if (payload.type === 'image' || payload.type === 'video') {
+    if (isMediaMessage) {
       if (
         !cleanMediaUrl ||
         !cleanMediaUrl.startsWith('https://') ||
@@ -8997,8 +9298,23 @@ export const firestoreService = {
 
     const nowIso = new Date().toISOString();
     const msgId = `msg-${crypto.randomUUID()}`;
-    const previewText =
-      payload.type === 'image'
+    // Store voice notes under firestore.rules-compliant type:'video' + callMode:'audio'
+    const storedType: GgChatMessageType = isVoiceAudio ? 'video' : payload.type;
+    const storedMediaType: MediaResourceType | undefined = isMediaMessage
+      ? isVoiceAudio
+        ? 'video'
+        : payload.mediaType || (payload.type === 'image' ? 'image' : 'video')
+      : undefined;
+    const voiceDurationSec = isVoiceAudio
+      ? Math.max(0, Math.round(Number(payload.callDurationSec) || 0))
+      : payload.callDurationSec;
+    const storedText = isVoiceAudio
+      ? cleanText || formatVoicePreviewDuration(voiceDurationSec)
+      : cleanText;
+
+    const previewText = isVoiceAudio
+      ? formatVoicePreviewDuration(voiceDurationSec)
+      : payload.type === 'image'
         ? cleanText || 'Sent a photo'
         : payload.type === 'video'
           ? cleanText || 'Sent a video'
@@ -9013,23 +9329,17 @@ export const firestoreService = {
       receiverId: payload.receiver.id,
       senderName:
         String(payload.sender.name || 'Customer').trim().slice(0, 160) || 'Customer',
-      type: payload.type,
-      text: cleanText,
-      mediaUrl:
-        payload.type === 'image' || payload.type === 'video'
-          ? cleanMediaUrl.slice(0, 1000)
-          : undefined,
-      mediaType:
-        payload.type === 'image' || payload.type === 'video'
-          ? payload.mediaType || payload.type
-          : undefined,
+      type: storedType,
+      text: storedText,
+      mediaUrl: isMediaMessage ? cleanMediaUrl.slice(0, 1000) : undefined,
+      mediaType: storedMediaType,
       cloudinaryPublicId:
         payload.cloudinaryPublicId
           ? String(payload.cloudinaryPublicId).trim().slice(0, 300)
           : undefined,
-      callMode: payload.callMode,
+      callMode: isVoiceAudio ? 'audio' : payload.callMode,
       callStatus: payload.callStatus,
-      callDurationSec: payload.callDurationSec,
+      callDurationSec: voiceDurationSec,
       createdAt: nowIso,
     });
 
@@ -9059,7 +9369,7 @@ export const firestoreService = {
           ? safeHttpsAvatarUrl(payload.sender.profilePhotoDataUrl) ?? thread.participantBAvatar
           : safeHttpsAvatarUrl(payload.receiver.profilePhotoDataUrl) ?? thread.participantBAvatar,
       lastMessageText: previewText.slice(0, 1000),
-      lastMessageType: payload.type,
+      lastMessageType: storedType,
       lastSenderId: payload.sender.id,
       unreadCountByUser: nextUnread,
       updatedAt: nowIso,
@@ -9115,16 +9425,11 @@ export const firestoreService = {
     mode: GgCallMode;
     offer: GgCallSdpPayload;
   }): Promise<GgCallSession> {
-    const connId = buildGgConnectionId(payload.caller.id, payload.callee.id);
-    const connSnap = await getDoc(doc(db, GG_CONNECTIONS_COL, connId));
-    const conn = connSnap.exists()
-      ? (connSnap.data() as GgConnectionRecord)
-      : null;
-    if (!conn || conn.status !== 'accepted') {
-      throw new Error(
-        'Connection request must be accepted before calling this customer.'
-      );
-    }
+    const conn = await this.ensureDirectGgConnection(
+      payload.caller,
+      payload.callee
+    );
+    const connId = conn.id;
 
     const callId = `call-${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();

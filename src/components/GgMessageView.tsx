@@ -5,12 +5,11 @@ import {
   Bell,
   Camera,
   Check,
-  Clock,
+  Contact,
   Copy,
   Image as ImageIcon,
   Laptop,
   Loader2,
-  Lock,
   LogOut,
   Maximize2,
   Megaphone,
@@ -20,11 +19,13 @@ import {
   MicOff,
   Minimize2,
   MoreVertical,
+  Pause,
   Phone,
   PhoneCall,
   PhoneIncoming,
   PhoneMissed,
   PhoneOff,
+  Play,
   QrCode,
   RefreshCw,
   Search,
@@ -33,6 +34,8 @@ import {
   Sparkles,
   Star,
   SwitchCamera,
+  Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
@@ -64,6 +67,7 @@ import {
   getOptimizedMediaUrl,
   isVideoUrl,
   uploadMediaToCloudinary,
+  uploadVoiceNoteToCloudinary,
 } from '../utils/cloudinary';
 import {
   closeGgIncomingCallNotification,
@@ -227,8 +231,203 @@ function getPeerFromThread(
     city: fromDir?.city,
     state: fromDir?.state,
     phoneTail: fromDir?.phoneTail,
+    email: fromDir?.email,
+    savedContactName: fromDir?.savedContactName,
   };
 }
+
+interface ExtractedPhoneEntry {
+  name?: string;
+  phone: string;
+}
+
+function parseVCardOrCsvContacts(rawText: string): ExtractedPhoneEntry[] {
+  const entries: ExtractedPhoneEntry[] = [];
+  const text = String(rawText || '');
+  if (!text.trim()) return entries;
+
+  if (/BEGIN:VCARD/i.test(text)) {
+    const cards = text.split(/BEGIN:VCARD/i);
+    for (const card of cards) {
+      if (!card.trim()) continue;
+      let contactName = '';
+      const fnMatch = card.match(/^FN(?:;[^:]*)?:(.*)$/im);
+      if (fnMatch && fnMatch[1]) {
+        contactName = fnMatch[1].trim();
+      } else {
+        const nMatch = card.match(/^N(?:;[^:]*)?:([^;\r\n]*);?([^;\r\n]*)/im);
+        if (nMatch) {
+          contactName = [nMatch[2], nMatch[1]]
+            .map((s) => (s || '').trim())
+            .filter(Boolean)
+            .join(' ');
+        }
+      }
+      const telMatches = card.matchAll(/^TEL(?:;[^:]*)?:(.*)$/gim);
+      for (const m of telMatches) {
+        const phoneVal = (m[1] || '').trim();
+        if (phoneVal.replace(/\D/g, '').length >= 7) {
+          entries.push({ name: contactName || undefined, phone: phoneVal });
+        }
+      }
+    }
+    return entries;
+  }
+
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const phoneMatches = trimmed.match(/\+?\d[\d\s\-().]{6,}\d/g) || [];
+    if (phoneMatches.length === 0) continue;
+    const firstPhone = phoneMatches[0];
+    const namePart = trimmed
+      .replace(firstPhone, '')
+      .replace(/[,;:\t|]+/g, ' ')
+      .trim();
+    for (const ph of phoneMatches) {
+      if (ph.replace(/\D/g, '').length >= 7) {
+        entries.push({
+          name: namePart && !/^\d+$/.test(namePart) ? namePart : undefined,
+          phone: ph,
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+const GG_VOICE_PLAY_EVENT = 'gg-voice-note-play';
+
+interface GgVoiceMessageBubbleProps {
+  messageId: string;
+  url: string;
+  durationSec?: number;
+  isMine: boolean;
+}
+
+const GgVoiceMessageBubble: React.FC<GgVoiceMessageBubbleProps> = ({
+  messageId,
+  url,
+  durationSec = 0,
+  isMine,
+}) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [mediaDuration, setMediaDuration] = useState(durationSec > 0 ? durationSec : 0);
+
+  useEffect(() => {
+    const onOtherPlay = (evt: Event) => {
+      const custom = evt as CustomEvent<string>;
+      if (custom.detail !== messageId && audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+        setPlaying(false);
+      }
+    };
+    window.addEventListener(GG_VOICE_PLAY_EVENT, onOtherPlay);
+    return () => window.removeEventListener(GG_VOICE_PLAY_EVENT, onOtherPlay);
+  }, [messageId]);
+
+  const togglePlay = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const el = audioRef.current;
+    if (!el) return;
+    void unlockGgAudio();
+    if (el.paused) {
+      window.dispatchEvent(new CustomEvent(GG_VOICE_PLAY_EVENT, { detail: messageId }));
+      try {
+        await el.play();
+        setPlaying(true);
+      } catch {
+        setPlaying(false);
+      }
+    } else {
+      el.pause();
+      setPlaying(false);
+    }
+  };
+
+  const effectiveDuration =
+    mediaDuration > 0 && Number.isFinite(mediaDuration)
+      ? mediaDuration
+      : durationSec > 0
+        ? durationSec
+        : 0;
+
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="px-3 pt-2.5 pb-1 flex items-center gap-2.5 min-w-[215px] sm:min-w-[245px]"
+    >
+      <audio
+        ref={audioRef}
+        src={url}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          const dur = e.currentTarget.duration;
+          if (Number.isFinite(dur) && dur > 0) {
+            setMediaDuration(dur);
+          }
+        }}
+        onTimeUpdate={(e) => {
+          setCurrentTime(e.currentTarget.currentTime || 0);
+        }}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrentTime(0);
+        }}
+      />
+      <button
+        type="button"
+        onClick={(e) => void togglePlay(e)}
+        aria-label={playing ? 'Pause voice message' : 'Play voice message'}
+        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors shadow-xs ${
+          isMine
+            ? 'bg-[#0F4C5C] text-white hover:bg-[#0c3e4b]'
+            : 'bg-[#CCFBF1] text-[#0F4C5C] hover:bg-[#99F6E4]'
+        }`}
+      >
+        {playing ? (
+          <Pause className="w-4 h-4" />
+        ) : (
+          <Play className="w-4 h-4 translate-x-[1px]" />
+        )}
+      </button>
+
+      <div className="flex-1 min-w-0 space-y-1">
+        <input
+          type="range"
+          min={0}
+          max={effectiveDuration > 0 ? effectiveDuration : 1}
+          step={0.1}
+          value={Math.min(currentTime, effectiveDuration > 0 ? effectiveDuration : 1)}
+          onChange={(e) => {
+            e.stopPropagation();
+            const val = Number(e.target.value);
+            if (audioRef.current && Number.isFinite(val)) {
+              audioRef.current.currentTime = val;
+              setCurrentTime(val);
+            }
+          }}
+          aria-label="Seek voice message"
+          className="w-full h-1.5 accent-[#0F4C5C] cursor-pointer"
+        />
+        <div className="flex items-center justify-between text-[10px] font-mono-num text-[#54656f]">
+          <span className="inline-flex items-center gap-1">
+            <Mic className="w-3 h-3 text-[#0F4C5C]" />
+            <span>Voice</span>
+          </span>
+          <span>
+            {playing || currentTime > 0
+              ? formatDurationClock(currentTime)
+              : formatDurationClock(effectiveDuration)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const GgMessageView: React.FC<GgMessageViewProps> = ({
   loggedInCustomer,
@@ -298,6 +497,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     type: MediaResourceType;
   } | null>(null);
 
+  const [syncedContacts, setSyncedContacts] = useState<CustomerChatPeer[]>([]);
+  const [syncingContacts, setSyncingContacts] = useState(false);
+  const [contactSyncNotice, setContactSyncNotice] = useState('');
+  const [contactSyncError, setContactSyncError] = useState('');
+  const [showContactFallback, setShowContactFallback] = useState(false);
+  const [manualPhonesInput, setManualPhonesInput] = useState('');
+
+  // Voice recording state
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceRecordSec, setVoiceRecordSec] = useState(0);
+  const [sendingVoiceNote, setSendingVoiceNote] = useState(false);
+
   const [chatError, setChatError] = useState('');
   const [callError, setCallError] = useState('');
   const [audioUnlocked, setAudioUnlocked] = useState<boolean>(() =>
@@ -332,11 +543,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const cameraQuickInputRef = useRef<HTMLInputElement | null>(null);
+  const contactFileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesScrollContainerRef = useRef<HTMLDivElement | null>(null);
   const threadsInitializedRef = useRef(false);
   const prevThreadsUnreadRef = useRef<Map<string, number>>(new Map());
   const activeMessagesInitializedRef = useRef(false);
   const seenActiveMessageIdsRef = useRef<Set<string>>(new Set());
+
+  // Voice Note MediaRecorder Refs
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<BlobPart[]>([]);
+  const voiceMicStreamRef = useRef<MediaStream | null>(null);
+  const voiceRecordTimerRef = useRef<number | null>(null);
+  const voiceRecordStartMsRef = useRef<number>(0);
+  const voiceCanceledRef = useRef<boolean>(false);
 
   // WebRTC Refs
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -388,11 +608,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     for (const p of Object.values(knownPeersMap)) {
       map.set(p.id, p);
     }
+    for (const p of syncedContacts) {
+      map.set(p.id, { ...(map.get(p.id) || {}), ...p });
+    }
     for (const p of directoryPeers) {
-      map.set(p.id, p);
+      const existing = map.get(p.id);
+      map.set(p.id, {
+        ...p,
+        savedContactName: existing?.savedContactName || p.savedContactName,
+      });
     }
     return map;
-  }, [knownPeersMap, directoryPeers]);
+  }, [knownPeersMap, syncedContacts, directoryPeers]);
 
   const connectionsByPeerId = useMemo(() => {
     const map = new Map<string, GgConnectionRecord>();
@@ -437,6 +664,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         city: cached?.city,
         state: cached?.state,
         phoneTail: cached?.phoneTail,
+        email: cached?.email,
+        savedContactName: cached?.savedContactName,
       });
     }
     return list;
@@ -453,13 +682,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
     return activePeerOverride;
   }, [activeThread, activePeerOverride, myId, directoryById]);
-
-  const activePeerConnection = useMemo(() => {
-    if (!activePeer) return undefined;
-    return connectionsByPeerId.get(activePeer.id);
-  }, [activePeer, connectionsByPeerId]);
-
-  const isActivePeerConnected = activePeerConnection?.status === 'accepted';
 
   const activeIncomingRing = useMemo(() => {
     if (activeCall || callPhase !== 'idle') return null;
@@ -508,11 +730,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     [myId]
   );
 
-  // Load initial customer directory once signed in
+  // Load initial customer directory & synced phone contacts once signed in
   useEffect(() => {
     if (!myId) {
       setDirectoryPeers([]);
       setKnownPeersMap({});
+      setSyncedContacts([]);
       setThreads([]);
       setConnections([]);
       setCallHistory([]);
@@ -530,6 +753,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       );
     } catch {
       setStarredMessages([]);
+    }
+    try {
+      const rawSynced = window.localStorage.getItem(`gg_synced_contacts_${myId}`);
+      setSyncedContacts(
+        rawSynced ? (JSON.parse(rawSynced) as CustomerChatPeer[]) : []
+      );
+    } catch {
+      setSyncedContacts([]);
     }
     void loadDirectory('');
   }, [myId, loadDirectory]);
@@ -1176,13 +1407,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const targetPeer = explicitPeer || activePeer;
     if (!loggedInCustomer || !targetPeer) return;
     if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
-    const peerConn = connectionsByPeerId.get(targetPeer.id);
-    if (peerConn?.status !== 'accepted') {
-      setCallError(
-        `Please wait for ${targetPeer.name} to accept your connection request before calling.`
-      );
-      return;
-    }
 
     if (explicitPeer) {
       setActivePeerOverride(explicitPeer);
@@ -1463,27 +1687,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   };
 
-  // --- Connection Request Handlers ---
-  const handleSendConnectionRequest = async (peer: CustomerChatPeer) => {
-    if (!loggedInCustomer) return;
-    setChatError('');
-    setConnectionBusyPeerId(peer.id);
-    try {
-      await api.sendGgConnectionRequest({
-        requester: {
-          id: loggedInCustomer.id,
-          name: loggedInCustomer.name,
-          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-        },
-        receiver: peer,
-      });
-    } catch (err) {
-      setChatError(formatApiError(err, 'Could not send connection request.'));
-    } finally {
-      setConnectionBusyPeerId(null);
-    }
-  };
-
+  // --- Direct Chat & Contact Sync Handlers ---
   const handleRespondConnection = async (
     conn: GgConnectionRecord,
     decision: 'accepted' | 'rejected',
@@ -1522,30 +1726,432 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   };
 
-  const handleSelectConnectedPeer = async (peer: CustomerChatPeer) => {
-    if (!loggedInCustomer) return;
-    void unlockGgAudio();
-    playGgMessageTapSound();
-    const conn = connectionsByPeerId.get(peer.id);
-    if (!conn || conn.status !== 'accepted') {
+  const handleOpenDirectChat = useCallback(
+    async (peer: CustomerChatPeer) => {
+      if (!loggedInCustomer || peer.id === loggedInCustomer.id) return;
+      void unlockGgAudio();
+      playGgMessageTapSound();
+      setChatError('');
+      setInboxSubView('main');
       setActivePeerOverride(peer);
+
+      const existingThread = threads.find(
+        (t) =>
+          (t.participantAId === loggedInCustomer.id &&
+            t.participantBId === peer.id) ||
+          (t.participantBId === loggedInCustomer.id &&
+            t.participantAId === peer.id)
+      );
+      if (existingThread) {
+        setActiveThreadId(existingThread.id);
+        return;
+      }
+
       setActiveThreadId(null);
+      try {
+        const thread = await api.getOrCreateGgChatThread(
+          {
+            id: loggedInCustomer.id,
+            name: loggedInCustomer.name,
+            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          },
+          peer
+        );
+        setActiveThreadId(thread.id);
+      } catch (err) {
+        setChatError(formatApiError(err, 'Could not open conversation.'));
+      }
+    },
+    [loggedInCustomer, threads]
+  );
+
+  const persistSyncedContacts = useCallback(
+    (incomingPeers: CustomerChatPeer[]) => {
+      if (!myId) return;
+      setSyncedContacts((prev) => {
+        const map = new Map<string, CustomerChatPeer>();
+        for (const item of prev) {
+          map.set(item.id, item);
+        }
+        for (const item of incomingPeers) {
+          map.set(item.id, { ...(map.get(item.id) || {}), ...item });
+        }
+        const merged = Array.from(map.values()).sort((a, b) =>
+          (a.savedContactName || a.name).localeCompare(
+            b.savedContactName || b.name
+          )
+        );
+        try {
+          window.localStorage.setItem(
+            `gg_synced_contacts_${myId}`,
+            JSON.stringify(merged)
+          );
+        } catch {
+          // ignore quota error
+        }
+        return merged;
+      });
+      if (incomingPeers.length > 0) {
+        setKnownPeersMap((prev) => {
+          const next = { ...prev };
+          for (const p of incomingPeers) {
+            next[p.id] = p;
+          }
+          return next;
+        });
+      }
+    },
+    [myId]
+  );
+
+  const matchAndSavePhoneEntries = useCallback(
+    async (entries: ExtractedPhoneEntry[]) => {
+      if (!myId) return;
+      if (entries.length === 0) {
+        setContactSyncError('No valid phone numbers were found to match.');
+        return;
+      }
+      setContactSyncError('');
+      setContactSyncNotice('');
+      setSyncingContacts(true);
+      try {
+        const matched = await api.matchGgMessageContactsByPhones(myId, entries);
+        if (matched.length === 0) {
+          setContactSyncNotice(
+            'Checked phone numbers — none of these numbers have a registered GG MESSAGE account yet.'
+          );
+          return;
+        }
+        persistSyncedContacts(matched);
+        setContactSyncNotice(
+          `Synced ${matched.length} phone contact${matched.length > 1 ? 's' : ''} active on GG MESSAGE. Tap any contact to chat directly.`
+        );
+      } catch (err) {
+        setContactSyncError(
+          formatApiError(err, 'Could not sync phone contacts right now.')
+        );
+      } finally {
+        setSyncingContacts(false);
+      }
+    },
+    [myId, persistSyncedContacts]
+  );
+
+  const isContactPickerSupported = useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    const nav = navigator as Navigator & {
+      contacts?: {
+        select?: (
+          properties: string[],
+          options?: { multiple?: boolean }
+        ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
+      };
+    };
+    return Boolean(nav.contacts && typeof nav.contacts.select === 'function');
+  }, []);
+
+  const handleSyncDeviceContacts = async () => {
+    if (!myId) return;
+    setContactSyncError('');
+    setContactSyncNotice('');
+
+    const nav = navigator as Navigator & {
+      contacts?: {
+        select?: (
+          properties: string[],
+          options?: { multiple?: boolean }
+        ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
+      };
+    };
+
+    if (!nav.contacts || typeof nav.contacts.select !== 'function') {
+      setShowContactFallback(true);
+      setContactSyncNotice(
+        'Direct Contact Picker is not available in this browser — import a .VCF/.CSV file or enter numbers below.'
+      );
       return;
     }
-    setChatError('');
-    setActivePeerOverride(peer);
+
     try {
-      const thread = await api.getOrCreateGgChatThread(
-        {
+      const picked = await nav.contacts.select(['name', 'tel'], {
+        multiple: true,
+      });
+      const extracted: ExtractedPhoneEntry[] = [];
+      for (const c of picked || []) {
+        const cname = Array.isArray(c.name) ? String(c.name[0] || '').trim() : '';
+        for (const tel of c.tel || []) {
+          const cleanTel = String(tel || '').trim();
+          if (cleanTel.replace(/\D/g, '').length >= 7) {
+            extracted.push({ name: cname || undefined, phone: cleanTel });
+          }
+        }
+      }
+      if (extracted.length > 0) {
+        await matchAndSavePhoneEntries(extracted);
+      }
+    } catch (err) {
+      const errName =
+        err && typeof err === 'object' && 'name' in err
+          ? String((err as { name?: unknown }).name || '')
+          : '';
+      if (errName !== 'AbortError') {
+        setShowContactFallback(true);
+        setContactSyncError(
+          'Browser blocked contact picker or it is unsupported here — use .VCF / manual number sync below.'
+        );
+      }
+    }
+  };
+
+  const handleContactFileImport = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseVCardOrCsvContacts(text);
+      await matchAndSavePhoneEntries(parsed);
+    } catch {
+      setContactSyncError('Could not read the selected contacts file.');
+    }
+  };
+
+  const handleManualPhoneSync = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseVCardOrCsvContacts(manualPhonesInput);
+    await matchAndSavePhoneEntries(parsed);
+    if (parsed.length > 0) {
+      setManualPhonesInput('');
+    }
+  };
+
+  // --- Voice Recording Helpers ---
+  const stopVoiceMicStream = useCallback(() => {
+    if (voiceRecordTimerRef.current !== null) {
+      window.clearInterval(voiceRecordTimerRef.current);
+      voiceRecordTimerRef.current = null;
+    }
+    if (voiceMicStreamRef.current) {
+      for (const track of voiceMicStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      voiceMicStreamRef.current = null;
+    }
+  }, []);
+
+  const cancelVoiceRecording = useCallback(() => {
+    voiceCanceledRef.current = true;
+    const rec = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+    voiceChunksRef.current = [];
+    stopVoiceMicStream();
+    setIsRecordingVoice(false);
+    setVoiceRecordSec(0);
+  }, [stopVoiceMicStream]);
+
+  useEffect(() => {
+    return () => {
+      cancelVoiceRecording();
+    };
+  }, [activePeer?.id, cancelVoiceRecording]);
+
+  const startVoiceRecording = async () => {
+    if (!loggedInCustomer || !activePeer || isRecordingVoice || sendingVoiceNote) {
+      return;
+    }
+    void unlockGgAudio();
+    setChatError('');
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setChatError(
+        'Voice recording requires a modern HTTPS browser with microphone permission.'
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      const candidateTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+      ];
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidateTypes.find((t) => MediaRecorder.isTypeSupported(t)) || ''
+          : '';
+
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, {
+            mimeType: chosenMime,
+            audioBitsPerSecond: 32000,
+          })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+
+      voiceCanceledRef.current = false;
+      voiceChunksRef.current = [];
+      voiceMicStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (evt) => {
+        if (evt.data && evt.data.size > 0) {
+          voiceChunksRef.current.push(evt.data);
+        }
+      };
+
+      voiceRecordStartMsRef.current = Date.now();
+      setVoiceRecordSec(0);
+      setIsRecordingVoice(true);
+
+      voiceRecordTimerRef.current = window.setInterval(() => {
+        setVoiceRecordSec(
+          Math.max(
+            0,
+            Math.floor((Date.now() - voiceRecordStartMsRef.current) / 1000)
+          )
+        );
+      }, 250);
+
+      recorder.start(250);
+    } catch (err) {
+      stopVoiceMicStream();
+      setIsRecordingVoice(false);
+      setChatError(mapMediaPermissionError(err, 'audio'));
+    }
+  };
+
+  const sendVoiceRecording = async () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec || !loggedInCustomer || !activePeer || sendingVoiceNote) return;
+
+    const elapsedSec = Math.max(
+      1,
+      Math.round((Date.now() - voiceRecordStartMsRef.current) / 1000)
+    );
+    voiceCanceledRef.current = false;
+    setSendingVoiceNote(true);
+    setChatError('');
+
+    try {
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        const finalize = () => {
+          const mimeType = rec.mimeType || 'audio/webm';
+          const joined = new Blob(voiceChunksRef.current, { type: mimeType });
+          voiceChunksRef.current = [];
+          resolve(joined);
+        };
+        if (rec.state === 'inactive') {
+          finalize();
+          return;
+        }
+        rec.onstop = finalize;
+        rec.onerror = () => reject(new Error('Voice recording failed.'));
+        try {
+          rec.stop();
+        } catch (stopErr) {
+          reject(stopErr);
+        }
+      });
+
+      mediaRecorderRef.current = null;
+      stopVoiceMicStream();
+      setIsRecordingVoice(false);
+      setVoiceRecordSec(0);
+
+      if (voiceCanceledRef.current || blob.size <= 0) {
+        setSendingVoiceNote(false);
+        return;
+      }
+
+      const thread =
+        activeThread ||
+        (await api.getOrCreateGgChatThread(
+          {
+            id: loggedInCustomer.id,
+            name: loggedInCustomer.name,
+            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          },
+          activePeer
+        ));
+      setActiveThreadId(thread.id);
+
+      const mime = blob.type || 'audio/webm';
+      const ext = mime.includes('mp4')
+        ? 'm4a'
+        : mime.includes('ogg')
+          ? 'ogg'
+          : 'webm';
+      const voiceFile = new File([blob], `gg-voice-${Date.now()}.${ext}`, {
+        type: mime,
+      });
+
+      setUploadingMediaType('video');
+      setUploadProgress(5);
+      const record = await uploadVoiceNoteToCloudinary(voiceFile, {
+        role: 'customer',
+        folder: 'glamour-galleria/gg-message/voice',
+        relatedEntityType: 'gg_chat',
+        relatedEntityId: thread.id,
+        uploadedByUid: loggedInCustomer.id,
+        onProgress: (pct) => setUploadProgress(pct),
+      });
+
+      await api.sendGgChatMessage({
+        threadId: thread.id,
+        sender: {
           id: loggedInCustomer.id,
           name: loggedInCustomer.name,
           profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
         },
-        peer
-      );
-      setActiveThreadId(thread.id);
+        receiver: activePeer,
+        type: 'audio',
+        text: `Voice message · ${formatDurationClock(elapsedSec)}`,
+        mediaUrl: record.secureUrl,
+        mediaType: 'video',
+        cloudinaryPublicId: record.publicId,
+        callMode: 'audio',
+        callDurationSec: elapsedSec,
+      });
+
+      playGgOutgoingMessageSound();
     } catch (err) {
-      setChatError(formatApiError(err, 'Could not open conversation.'));
+      setChatError(
+        formatApiError(err, 'Could not send voice message. Please try again.')
+      );
+    } finally {
+      mediaRecorderRef.current = null;
+      stopVoiceMicStream();
+      setIsRecordingVoice(false);
+      setVoiceRecordSec(0);
+      setSendingVoiceNote(false);
+      setUploadingMediaType(null);
+      setUploadProgress(0);
     }
   };
 
@@ -1553,12 +2159,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     e.preventDefault();
     if (!loggedInCustomer || !activePeer) return;
     void unlockGgAudio();
-    if (!isActivePeerConnected) {
-      setChatError(
-        `Please wait until ${activePeer.name} accepts your connection request.`
-      );
-      return;
-    }
     const cleanText = messageInput.trim();
     if (!cleanText || sendingMessage) return;
 
@@ -1593,12 +2193,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !loggedInCustomer || !activePeer) return;
-    if (!isActivePeerConnected) {
-      setChatError(
-        `Connection approval is required before sending media to ${activePeer.name}.`
-      );
-      return;
-    }
 
     setChatError('');
     setUploadingMediaType(expectedType);
@@ -1829,13 +2423,59 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
       if (!q) return true;
       const peer = getPeerFromThread(t, myId, directoryById);
+      const qDigits = q.replace(/\D/g, '');
       return (
         peer.name.toLowerCase().includes(q) ||
         peer.id.toLowerCase().includes(q) ||
+        Boolean(peer.savedContactName?.toLowerCase().includes(q)) ||
+        Boolean(peer.email?.toLowerCase().includes(q)) ||
+        Boolean(qDigits.length >= 4 && peer.phoneTail && peer.phoneTail.includes(qDigits.slice(-4))) ||
         t.lastMessageText.toLowerCase().includes(q)
       );
     });
   }, [threads, chatFilter, searchText, myId, directoryById]);
+
+  const friendAndSyncedPeers = useMemo<CustomerChatPeer[]>(() => {
+    const map = new Map<string, CustomerChatPeer>();
+    for (const p of syncedContacts) {
+      if (p.id && p.id !== myId) map.set(p.id, p);
+    }
+    for (const p of connectedPeers) {
+      if (p.id && p.id !== myId) {
+        map.set(p.id, { ...(map.get(p.id) || {}), ...p });
+      }
+    }
+    const q = searchText.trim().toLowerCase();
+    const list = Array.from(map.values());
+    if (!q) return list;
+    return list.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        Boolean(p.savedContactName?.toLowerCase().includes(q)) ||
+        Boolean(p.email?.toLowerCase().includes(q))
+    );
+  }, [syncedContacts, connectedPeers, myId, searchText]);
+
+  const chatTabSearchResults = useMemo<CustomerChatPeer[]>(() => {
+    const q = searchText.trim();
+    if (!q) return [];
+    const threadPeerIds = new Set(
+      filteredThreads.map((t) =>
+        t.participantAId === myId ? t.participantBId : t.participantAId
+      )
+    );
+    const map = new Map<string, CustomerChatPeer>();
+    for (const p of friendAndSyncedPeers) {
+      if (!threadPeerIds.has(p.id)) map.set(p.id, p);
+    }
+    for (const p of directoryPeers) {
+      if (!threadPeerIds.has(p.id)) {
+        map.set(p.id, { ...(map.get(p.id) || {}), ...p });
+      }
+    }
+    return Array.from(map.values());
+  }, [searchText, filteredThreads, myId, friendAndSyncedPeers, directoryPeers]);
 
   const filteredCalls = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -2198,190 +2838,213 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         ? 'text-base sm:text-[17px]'
         : 'text-[13.5px] sm:text-sm';
 
+  const renderDirectPeerRow = (
+    peer: CustomerChatPeer,
+    keyPrefix: string
+  ) => (
+    <button
+      key={`${keyPrefix}-${peer.id}`}
+      type="button"
+      onClick={() => void handleOpenDirectChat(peer)}
+      className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F8FAFC] active:bg-[#F1F5F9] transition-colors cursor-pointer"
+    >
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <CustomerAvatar
+          photoDataUrl={peer.profilePhotoDataUrl}
+          name={peer.savedContactName || peer.name}
+          size={42}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs sm:text-sm font-bold text-[#111b21] truncate">
+              {peer.name}
+            </span>
+            {peer.savedContactName && peer.savedContactName !== peer.name && (
+              <span className="text-[10px] font-semibold text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] rounded-md px-1.5 py-0.5 truncate shrink-0">
+                {peer.savedContactName}
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-[#667781] truncate">
+            {[
+              peer.email,
+              peer.city && peer.state
+                ? `${peer.city}, ${peer.state}`
+                : peer.city || peer.state,
+              !userPrefs.hidePhoneTail && peer.phoneTail
+                ? `••••${peer.phoneTail}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' · ') || 'Registered GG MESSAGE User'}
+          </div>
+          <div className="text-[10px] font-mono-num text-[#0F4C5C] truncate">
+            ID: {peer.id}
+          </div>
+        </div>
+      </div>
+
+      <span className="inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 py-1.5 text-[11px] font-bold text-white shrink-0">
+        <MessageSquare className="w-3 h-3" />
+        <span>Chat</span>
+      </span>
+    </button>
+  );
+
   const renderDirectoryList = (variant: string) => (
     <div className="divide-y divide-[#F1F5F9]">
-      {incomingConnectionRequests.length > 0 && (
-        <div className="p-3 bg-[#F0FDFA] space-y-2">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
-            Incoming Requests ({incomingConnectionRequests.length})
-          </div>
-          <div className="space-y-2">
-            {incomingConnectionRequests.map((req) => {
-              const requesterPeer: CustomerChatPeer =
-                directoryById.get(req.requesterId) || {
-                  id: req.requesterId,
-                  name: req.requesterName,
-                  profilePhotoDataUrl: req.requesterAvatar,
-                };
-              const isBusy = connectionBusyPeerId === req.requesterId;
-              return (
-                <div
-                  key={`${variant}-req-${req.id}`}
-                  className="rounded-xl border border-[#D1D5DB] bg-white p-2.5 flex items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <CustomerAvatar
-                      photoDataUrl={requesterPeer.profilePhotoDataUrl}
-                      name={requesterPeer.name}
-                      size={36}
-                    />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-[#111b21] truncate">
-                        {requesterPeer.name}
-                      </div>
-                      <div className="text-[10px] font-mono-num text-[#667781] truncate">
-                        ID: {requesterPeer.id}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void handleRespondConnection(
-                          req,
-                          'accepted',
-                          requesterPeer
-                        )
-                      }
-                      className="rounded-lg bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                    >
-                      {isBusy ? '...' : 'Accept'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void handleRespondConnection(req, 'rejected')
-                      }
-                      className="rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
-                    >
-                      Decline
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {directoryLoading && directoryPeers.length === 0 ? (
-        <div className="p-6 text-center text-xs text-[#667781]">
-          Finding registered customers...
-        </div>
-      ) : directoryPeers.length === 0 ? (
-        <div className="p-6 text-center space-y-2">
-          <Users className="w-9 h-9 text-[#94A3B8] mx-auto" />
-          <div className="text-xs font-bold text-[#111b21]">
-            No matching customers found
-          </div>
-          <p className="text-[11px] text-[#667781]">
-            Try searching with a customer's full name, customer ID, city, or phone number.
-          </p>
-        </div>
-      ) : (
-        directoryPeers.map((peer) => {
-          const conn = connectionsByPeerId.get(peer.id);
-          const isBusy = connectionBusyPeerId === peer.id;
-          const isConnected = conn?.status === 'accepted';
-          const isIncomingPending =
-            conn?.status === 'pending' && conn.receiverId === myId;
-          const isOutgoingPending =
-            conn?.status === 'pending' && conn.requesterId === myId;
-
-          return (
-            <div
-              key={`${variant}-peer-${peer.id}`}
-              className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-[#F8FAFC] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <CustomerAvatar
-                  photoDataUrl={peer.profilePhotoDataUrl}
-                  name={peer.name}
-                  size={42}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs sm:text-sm font-bold text-[#111b21] truncate">
-                    {peer.name}
-                  </div>
-                  <div className="text-[11px] text-[#667781] truncate">
-                    {[
-                      peer.city && peer.state
-                        ? `${peer.city}, ${peer.state}`
-                        : peer.city || peer.state,
-                      !userPrefs.hidePhoneTail && peer.phoneTail
-                        ? `••••${peer.phoneTail}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || 'Registered Customer'}
-                  </div>
-                  <div className="text-[10px] font-mono-num text-[#0F4C5C] truncate">
-                    ID: {peer.id}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {isConnected ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleSelectConnectedPeer(peer)}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 text-[11px] font-bold text-[#047857] hover:bg-[#D1FAE5] cursor-pointer"
-                  >
-                    <Check className="w-3 h-3" />
-                    <span>Chat</span>
-                  </button>
-                ) : isIncomingPending && conn ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void handleRespondConnection(conn, 'accepted', peer)
-                      }
-                      className="rounded-xl bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                    >
-                      {isBusy ? '...' : 'Accept'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void handleRespondConnection(conn, 'rejected')
-                      }
-                      className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2 py-1.5 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] disabled:opacity-50 cursor-pointer"
-                    >
-                      Decline
-                    </button>
-                  </>
-                ) : isOutgoingPending ? (
-                  <span className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] font-semibold text-[#54656f]">
-                    <Clock className="w-3 h-3" />
-                    <span>Sent</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleSendConnectionRequest(peer)}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
-                  >
-                    {isBusy ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <UserPlus className="w-3 h-3" />
-                    )}
-                    <span>Connect</span>
-                  </button>
-                )}
-              </div>
+      {/* Automatic Phone Contact Sync Panel */}
+      <div className="p-3.5 bg-[#F8FAFC] space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-[#111b21] flex items-center gap-1.5">
+              <Contact className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+              <span>Phone Contacts on GG MESSAGE</span>
             </div>
-          );
-        })
+            <p className="text-[11px] text-[#667781] mt-0.5">
+              Match saved mobile numbers (+91 / 10-digit) to start chatting directly.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={syncingContacts}
+              onClick={() => void handleSyncDeviceContacts()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+            >
+              {syncingContacts ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <UserPlus className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isContactPickerSupported ? 'Sync Phone Contacts' : 'Sync Contacts'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowContactFallback((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#D1D5DB] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#111b21] hover:bg-[#F3F4F6] cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#0F4C5C]" />
+              <span>{showContactFallback ? 'Hide Import' : 'Import / Paste'}</span>
+            </button>
+          </div>
+        </div>
+
+        <input
+          ref={contactFileInputRef}
+          type="file"
+          accept=".vcf,.csv,text/vcard,text/csv,text/plain"
+          onChange={(e) => void handleContactFileImport(e)}
+          className="sr-only"
+        />
+
+        {showContactFallback && (
+          <div className="rounded-xl border border-[#E5E7EB] bg-white p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#374151]">
+                Import phone contacts (.VCF or .CSV) or enter mobile numbers:
+              </span>
+              <button
+                type="button"
+                disabled={syncingContacts}
+                onClick={() => contactFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F4C5C]/30 bg-[#F0FDFA] px-2.5 py-1.5 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Choose .VCF / .CSV</span>
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => void handleManualPhoneSync(e)}
+              className="flex flex-col sm:flex-row gap-2"
+            >
+              <input
+                type="text"
+                value={manualPhonesInput}
+                onChange={(e) => setManualPhonesInput(e.target.value)}
+                placeholder="Paste numbers (e.g. 9876543210, +91 9123456789)"
+                className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-[#F9FAFB] px-3 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={syncingContacts || !manualPhonesInput.trim()}
+                className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                Find Accounts
+              </button>
+            </form>
+          </div>
+        )}
+
+        {(contactSyncNotice || contactSyncError) && (
+          <div
+            className={`rounded-xl border px-3 py-2 text-[11px] font-semibold flex items-center justify-between gap-2 ${
+              contactSyncError
+                ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+                : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+            }`}
+          >
+            <span>{contactSyncError || contactSyncNotice}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setContactSyncError('');
+                setContactSyncNotice('');
+              }}
+              aria-label="Dismiss contact sync message"
+              className="cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Synced Phone Contacts & Friends (Direct Chat on 1-Tap) */}
+      {friendAndSyncedPeers.length > 0 && (
+        <div>
+          <div className="px-3.5 py-2 bg-[#F0FDFA] text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+            Friends &amp; Synced Contacts ({friendAndSyncedPeers.length})
+          </div>
+          <div className="divide-y divide-[#F1F5F9]">
+            {friendAndSyncedPeers.map((peer) =>
+              renderDirectPeerRow(peer, `${variant}-friend`)
+            )}
+          </div>
+        </div>
       )}
+
+      {/* Universal Search / Registered Directory (Direct Chat on 1-Tap) */}
+      <div>
+        <div className="px-3.5 py-2 bg-white text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
+          {searchText.trim()
+            ? `Search Results (${directoryPeers.length})`
+            : `All Registered Customers (${directoryPeers.length})`}
+        </div>
+        {directoryLoading && directoryPeers.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#667781]">
+            Finding registered customers...
+          </div>
+        ) : directoryPeers.length === 0 ? (
+          <div className="p-6 text-center space-y-2">
+            <Users className="w-9 h-9 text-[#94A3B8] mx-auto" />
+            <div className="text-xs font-bold text-[#111b21]">
+              No matching customers found
+            </div>
+            <p className="text-[11px] text-[#667781]">
+              Search by mobile number (+91 or 10 digits), Gmail/email, full name, or customer ID.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#F1F5F9]">
+            {directoryPeers.map((peer) =>
+              renderDirectPeerRow(peer, `${variant}-dir`)
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 
@@ -2558,8 +3221,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             }
             onClientUpdated={onClientUpdated}
             onOpenPeerChat={(peer) => {
-              setInboxSubView('main');
-              void handleSelectConnectedPeer(peer);
+              void handleOpenDirectChat(peer);
             }}
             onStartPeerCall={(peer, mode) =>
               void startOutgoingCall(mode, peer)
@@ -2617,7 +3279,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   autoFocus
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="Search by Name, Customer ID, or City..."
+                  placeholder="Search by phone (+91/10-digit), Gmail, name, or ID..."
                   className="w-full rounded-full border border-[#D1D5DB] bg-white pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
                 />
                 {searchText && (
@@ -2702,8 +3364,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         bottomTab === 'calls'
                           ? 'Search calls or customer name...'
                           : bottomTab === 'updates'
-                            ? 'Search requests or customers...'
-                            : 'Search chats, customers, or ID...'
+                            ? 'Search by phone, Gmail, name, or ID...'
+                            : 'Search by phone, Gmail, name, or ID...'
                       }
                       className="w-full rounded-full border border-[#E5E7EB] bg-[#F3F4F6] pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
                     />
@@ -2751,11 +3413,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       </button>
                     </div>
 
-                    {threadsLoading && filteredThreads.length === 0 ? (
+                    {threadsLoading && filteredThreads.length === 0 && !searchText.trim() ? (
                       <div className="p-8 text-center text-xs text-[#667781]">
                         Loading conversations...
                       </div>
-                    ) : filteredThreads.length === 0 ? (
+                    ) : filteredThreads.length === 0 && !searchText.trim() ? (
                       <div className="p-8 text-center space-y-3">
                         <MessageSquare className="w-10 h-10 text-[#94A3B8] mx-auto" />
                         <div className="text-sm font-bold text-[#111b21]">
@@ -2764,7 +3426,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             : 'No conversations yet'}
                         </div>
                         <p className="text-xs text-[#667781] max-w-xs mx-auto">
-                          Tap the floating New Chat button below to search registered shoppers and send a connection request.
+                          Search by phone number, Gmail, or name above, or tap New Chat to pick from your synced contacts and start chatting immediately.
                         </p>
                         <button
                           type="button"
@@ -2786,8 +3448,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           const isSelected = activeThreadId === thread.id;
                           const unread =
                             Number(thread.unreadCountByUser?.[myId]) || 0;
-                          const conn = connectionsByPeerId.get(peer.id);
-                          const isConnected = conn?.status === 'accepted';
                           return (
                             <button
                               key={thread.id}
@@ -2806,13 +3466,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             >
                               <CustomerAvatar
                                 photoDataUrl={peer.profilePhotoDataUrl}
-                                name={peer.name}
+                                name={peer.savedContactName || peer.name}
                                 size={48}
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-sm font-bold text-[#111b21] truncate">
-                                    {peer.name}
+                                    {peer.savedContactName || peer.name}
                                   </span>
                                   <span
                                     className={`text-[11px] font-mono-num shrink-0 ${
@@ -2832,20 +3492,39 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   <span className="text-xs text-[#54656f] truncate">
                                     {thread.lastMessageText || 'Say hello...'}
                                   </span>
-                                  {unread > 0 ? (
+                                  {unread > 0 && (
                                     <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
                                       {unread}
                                     </span>
-                                  ) : !isConnected ? (
-                                    <span className="text-[10px] font-semibold text-[#92400E] shrink-0">
-                                      Pending
-                                    </span>
-                                  ) : null}
+                                  )}
                                 </div>
                               </div>
                             </button>
                           );
                         })}
+
+                        {searchText.trim() && (
+                          <div>
+                            <div className="px-3.5 py-2 bg-[#F0FDFA] text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+                              {directoryLoading && chatTabSearchResults.length === 0
+                                ? 'Searching registered users...'
+                                : `Matching Profiles (${chatTabSearchResults.length})`}
+                            </div>
+                            {chatTabSearchResults.length === 0 && !directoryLoading ? (
+                              filteredThreads.length === 0 && (
+                                <div className="p-6 text-center text-xs text-[#667781]">
+                                  No customer matched &ldquo;{searchText.trim()}&rdquo;. Check phone digits, Gmail, or name.
+                                </div>
+                              )
+                            ) : (
+                              <div className="divide-y divide-[#F1F5F9]">
+                                {chatTabSearchResults.map((peer) =>
+                                  renderDirectPeerRow(peer, 'chats-search')
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -3293,10 +3972,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 </button>
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
-                {connectedPeers.length === 0 ? (
+                {friendAndSyncedPeers.length === 0 ? (
                   <div className="p-6 text-center space-y-3">
                     <p className="text-xs text-[#667781]">
-                      Connect with a customer first before sending photos or videos.
+                      Sync phone contacts or search a customer first to send captured photos or videos.
                     </p>
                     <button
                       type="button"
@@ -3310,7 +3989,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     </button>
                   </div>
                 ) : (
-                  connectedPeers.map((peer) => (
+                  friendAndSyncedPeers.map((peer) => (
                     <button
                       key={`cam-send-${peer.id}`}
                       type="button"
@@ -3321,12 +4000,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         <CustomerAvatar
                           photoDataUrl={peer.profilePhotoDataUrl}
-                          name={peer.name}
+                          name={peer.savedContactName || peer.name}
                           size={40}
                         />
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-[#111b21] truncate">
-                            {peer.name}
+                            {peer.savedContactName || peer.name}
                           </div>
                           <div className="text-[11px] font-mono-num text-[#667781] truncate">
                             ID: {peer.id}
@@ -3368,7 +4047,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               notifPermission={notifPermission}
               starredMessages={starredMessages}
               callHistory={callHistory}
-              connectedPeers={connectedPeers}
+              connectedPeers={friendAndSyncedPeers}
               threads={threads}
               onClose={() => setFeaturePanelKey(null)}
               onUpdatePrefs={handleUpdateUserPrefs}
@@ -3377,8 +4056,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               onOpenProfile={() => setInboxSubView('profile')}
               onOpenDirectory={() => setInboxSubView('new-chat')}
               onOpenPeerChat={(peer) => {
-                setInboxSubView('main');
-                void handleSelectConnectedPeer(peer);
+                void handleOpenDirectChat(peer);
               }}
               onUnstarMessage={handleUnstarMessage}
               onOpenStoreOrders={onOpenProfile}
@@ -3518,12 +4196,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     <div className="text-[11px] font-mono-num text-teal-100/90 truncate mt-0.5">
                       ID: {activePeer.id}
                       {activePeer.city ? ` · ${activePeer.city}` : ''}
-                      {' · '}
-                      {isActivePeerConnected
-                        ? 'Connected'
-                        : activePeerConnection?.status === 'pending'
-                          ? 'Request pending'
-                          : 'Not connected'}
+                      {activePeer.email ? ` · ${activePeer.email}` : ''}
                     </div>
                   </div>
                 </div>
@@ -3554,12 +4227,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void startOutgoingCall('audio')}
-                    disabled={callPhase !== 'idle' || !isActivePeerConnected}
-                    title={
-                      isActivePeerConnected
-                        ? 'Audio Call'
-                        : 'Accept connection request first to call'
-                    }
+                    disabled={callPhase !== 'idle'}
+                    title="Audio Call"
                     aria-label="Audio Call"
                     className="inline-flex items-center justify-center w-10 h-10 rounded-full text-white hover:bg-white/15 active:bg-white/25 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
@@ -3568,12 +4237,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void startOutgoingCall('video')}
-                    disabled={callPhase !== 'idle' || !isActivePeerConnected}
-                    title={
-                      isActivePeerConnected
-                        ? 'Video Call'
-                        : 'Accept connection request first to call'
-                    }
+                    disabled={callPhase !== 'idle'}
+                    title="Video Call"
                     aria-label="Video Call"
                     className="inline-flex items-center justify-center w-10 h-10 rounded-full text-white hover:bg-white/15 active:bg-white/25 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
@@ -3616,14 +4281,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     <div className="rounded-2xl bg-white/95 border border-black/5 px-5 py-4 max-w-xs space-y-2 shadow-xs">
                       <MessageSquare className="w-8 h-8 text-[#0F4C5C] mx-auto" />
                       <div className="text-sm font-bold text-[#111b21]">
-                        {isActivePeerConnected
-                          ? `Connected with ${activePeer.name}`
-                          : `Connect with ${activePeer.name}`}
+                        Chat with {activePeer.name}
                       </div>
                       <p className="text-xs text-[#54656f]">
-                        {isActivePeerConnected
-                          ? 'Send a message, share compressed photos or videos, or start a voice/video call.'
-                          : 'Once your connection request is accepted, you can message and call each other anytime.'}
+                        Send a text message, record a voice note, share compressed photos or videos, or start an audio/video call.
                       </p>
                     </div>
                   </div>
@@ -3657,9 +4318,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       );
                     }
 
+                    const isVoiceMessage =
+                      msg.type === 'audio' ||
+                      (msg.type === 'video' && msg.callMode === 'audio');
                     const mediaIsVideo =
-                      msg.type === 'video' ||
-                      isVideoUrl(msg.mediaUrl, msg.mediaType);
+                      !isVoiceMessage &&
+                      (msg.type === 'video' ||
+                        isVideoUrl(msg.mediaUrl, msg.mediaType));
 
                     return (
                       <div
@@ -3679,7 +4344,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               : 'bg-white text-[#111b21] border border-black/5 rounded-tl-xs'
                           }`}
                         >
-                          {msg.mediaUrl && (
+                          {msg.mediaUrl && isVoiceMessage ? (
+                            <GgVoiceMessageBubble
+                              messageId={msg.id}
+                              url={msg.mediaUrl}
+                              durationSec={msg.callDurationSec}
+                              isMine={isMine}
+                            />
+                          ) : msg.mediaUrl ? (
                             <div className="bg-black/5">
                               {mediaIsVideo ? (
                                 <video
@@ -3715,9 +4387,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 </button>
                               )}
                             </div>
-                          )}
+                          ) : null}
                           <div className="px-3 py-2 space-y-0.5">
-                            {msg.text && (
+                            {msg.text && !isVoiceMessage && (
                               <div
                                 className={`${chatTextSizeClass} leading-relaxed whitespace-pre-wrap break-words`}
                               >
@@ -3766,90 +4438,59 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <div className="flex items-center gap-2">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>
-                      Uploading{' '}
-                      {uploadingMediaType === 'video' ? 'video' : 'photo'}...
+                      {sendingVoiceNote
+                        ? 'Sending voice note...'
+                        : `Uploading ${
+                            uploadingMediaType === 'video' ? 'video' : 'photo'
+                          }...`}
                     </span>
                   </div>
                   <span className="font-mono-num">{uploadProgress}%</span>
                 </div>
               )}
 
-              {/* Bottom Composer Bar (Fixed Above Keyboard / Safe Area) */}
-              {!isActivePeerConnected ? (
-                <div className="shrink-0 z-20 px-3 sm:px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#d1d7db] bg-[#f0f2f5] flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-full bg-white border border-[#d1d7db] text-[#0F4C5C] flex items-center justify-center shrink-0">
-                      <Lock className="w-4 h-4" />
+              {/* Bottom Composer Bar (Always Unlocked Direct Messaging + Voice Note Recorder) */}
+              {isRecordingVoice || sendingVoiceNote ? (
+                <div className="shrink-0 z-20 px-2.5 sm:px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-[#d1d7db] bg-[#f0f2f5] flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={sendingVoiceNote}
+                    onClick={cancelVoiceRecording}
+                    aria-label="Cancel voice recording"
+                    title="Cancel"
+                    className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-white border border-[#FECDD3] text-[#BE123C] hover:bg-[#FFF1F2] disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+
+                  <div className="flex-1 min-w-0 rounded-full border border-[#d1d7db] bg-white px-4 py-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                      <span className="text-xs font-semibold text-[#111b21] truncate">
+                        {sendingVoiceNote
+                          ? 'Uploading voice note...'
+                          : 'Recording voice message...'}
+                      </span>
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-[#111b21]">
-                        {activePeerConnection?.status === 'pending'
-                          ? activePeerConnection.receiverId === myId
-                            ? `${activePeer.name} wants to connect with you`
-                            : `Connection request sent to ${activePeer.name}`
-                          : `Connection required to chat or call ${activePeer.name}`}
-                      </div>
-                      <div className="text-[11px] text-[#54656f]">
-                        {activePeerConnection?.status === 'pending'
-                          ? activePeerConnection.receiverId === myId
-                            ? 'Accept to unlock real-time chat, media sharing, and voice/video calls.'
-                            : 'Messaging and calling unlock automatically once they accept.'
-                          : 'Send a connection request first before sending messages or starting a call.'}
-                      </div>
-                    </div>
+                    <span className="text-xs font-mono-num font-bold text-[#0F4C5C] shrink-0">
+                      {formatDurationClock(voiceRecordSec)}
+                    </span>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {activePeerConnection?.status === 'pending' &&
-                    activePeerConnection.receiverId === myId ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={connectionBusyPeerId === activePeer.id}
-                          onClick={() =>
-                            void handleRespondConnection(
-                              activePeerConnection,
-                              'accepted',
-                              activePeer
-                            )
-                          }
-                          className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                        >
-                          Accept Request
-                        </button>
-                        <button
-                          type="button"
-                          disabled={connectionBusyPeerId === activePeer.id}
-                          onClick={() =>
-                            void handleRespondConnection(
-                              activePeerConnection,
-                              'rejected'
-                            )
-                          }
-                          className="rounded-xl border border-[#FECDD3] bg-white px-3 py-2 text-xs font-bold text-[#BE123C] hover:bg-[#FFF1F2] disabled:opacity-50 cursor-pointer"
-                        >
-                          Decline
-                        </button>
-                      </>
-                    ) : activePeerConnection?.status === 'pending' ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#d1d7db] bg-white px-3.5 py-2 text-xs font-bold text-[#0F4C5C]">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>Request Sent</span>
-                      </span>
+                  <button
+                    type="button"
+                    disabled={sendingVoiceNote}
+                    onClick={() => void sendVoiceRecording()}
+                    aria-label="Send voice message"
+                    title="Send voice message"
+                    className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                  >
+                    {sendingVoiceNote ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <button
-                        type="button"
-                        disabled={connectionBusyPeerId === activePeer.id}
-                        onClick={() =>
-                          void handleSendConnectionRequest(activePeer)
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Connect</span>
-                      </button>
+                      <Send className="w-4 h-4" />
                     )}
-                  </div>
+                  </button>
                 </div>
               ) : (
                 <form
@@ -3906,19 +4547,32 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     className="flex-1 min-w-0 rounded-full border border-[#d1d7db] bg-white px-4 py-2.5 text-sm text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
                   />
 
-                  <button
-                    type="submit"
-                    disabled={sendingMessage || !messageInput.trim()}
-                    aria-label="Send message"
-                    title="Send"
-                    className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
-                  >
-                    {sendingMessage ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Send className="w-4 h-4" />
-                    )}
-                  </button>
+                  {messageInput.trim() ? (
+                    <button
+                      type="submit"
+                      disabled={sendingMessage}
+                      aria-label="Send message"
+                      title="Send"
+                      className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                    >
+                      {sendingMessage ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(uploadingMediaType) || sendingMessage}
+                      onClick={() => void startVoiceRecording()}
+                      aria-label="Record voice message"
+                      title="Record voice message"
+                      className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                    >
+                      <Mic className="w-4 h-4" />
+                    </button>
+                  )}
                 </form>
               )}
             </div>

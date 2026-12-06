@@ -951,6 +951,8 @@ export interface CustomerChatPeer {
   city?: string;
   state?: string;
   phoneTail?: string;
+  email?: string;
+  savedContactName?: string;
 }
 
 export type GgConnectionStatus = 'pending' | 'accepted' | 'rejected';
@@ -970,7 +972,7 @@ export interface GgConnectionRecord {
   updatedAt: string;
 }
 
-export type GgChatMessageType = 'text' | 'image' | 'video' | 'call';
+export type GgChatMessageType = 'text' | 'image' | 'video' | 'audio' | 'call';
 
 export interface GgChatThread {
   id: string;
