@@ -4,7 +4,7 @@
  * are never served stale or corrupted with an HTML fallback.
  */
 
-const CACHE_NAME = 'glamour-galleria-shell-v4';
+const CACHE_NAME = 'glamour-galleria-shell-v5';
 const SHELL_URLS = [
   '/manifest.json',
   '/manifest-admin.json',
@@ -180,5 +180,24 @@ self.addEventListener('fetch', (event) => {
 
       return cachedResponse || networkFetch;
     })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if ('focus' in client) {
+            return client.focus();
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow('/');
+        }
+        return undefined;
+      })
   );
 });

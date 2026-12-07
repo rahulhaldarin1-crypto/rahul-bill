@@ -80,6 +80,7 @@ import {
 import {
   calculateSellerBoostFee,
   clampBoostPercentage,
+  isProductBoostActive,
 } from './smartDiscovery';
 import {
   encryptRunningPassword,
@@ -98,7 +99,9 @@ import {
   DEFAULT_ADMIN_UPI_ID,
   DEFAULT_HIGHLIGHT_CONFIG,
   DEFAULT_SETTINGS,
+  deriveDefaultGgHandle,
   formatDateDDMMYYYY,
+  formatGgHandle,
   formatPhoneWithPlus91,
   generateNextInvoiceNumber,
   generateProductNumber,
@@ -2681,6 +2684,7 @@ export const firestoreService = {
     clientId: string,
     payload: {
       name: string;
+      ggHandle?: string;
       whatsapp?: string;
       address?: string;
       city?: string;
@@ -2709,10 +2713,19 @@ export const firestoreService = {
         : isGuestAccount && payload.whatsapp !== undefined
           ? ''
           : existing.whatsapp || existing.mobile;
+      const nextHandle =
+        payload.ggHandle !== undefined
+          ? formatGgHandle(payload.ggHandle, nameCheck.cleaned, clientId)
+          : deriveDefaultGgHandle({
+              id: clientId,
+              name: nameCheck.cleaned,
+              ggHandle: existing.ggHandle,
+            });
       const now = new Date().toISOString();
       const updated: Client = stripUndefinedDeep({
         ...existing,
         name: nameCheck.cleaned,
+        ggHandle: nextHandle,
         whatsapp: formattedWhatsapp,
         address:
           payload.address !== undefined
@@ -8731,8 +8744,14 @@ export const firestoreService = {
           .filter(Boolean);
 
         if (rawQ) {
+          const handleStr = deriveDefaultGgHandle({
+            id: cid,
+            name,
+            ggHandle: data.ggHandle,
+          }).toLowerCase();
           const idMatch = cid.toLowerCase().includes(rawQ);
           const nameMatch = name.toLowerCase().includes(rawQ);
+          const handleMatch = handleStr.includes(rawQ);
           const cityMatch = Boolean(city && city.toLowerCase().includes(rawQ));
           const emailMatch = searchableEmails.some((em) => em.includes(rawQ));
           const phoneMatch =
@@ -8746,6 +8765,7 @@ export const firestoreService = {
           if (
             !idMatch &&
             !nameMatch &&
+            !handleMatch &&
             !cityMatch &&
             !emailMatch &&
             !phoneMatch
@@ -8758,8 +8778,14 @@ export const firestoreService = {
         results.push({
           id: cid,
           name,
+          ggHandle: deriveDefaultGgHandle({
+            id: cid,
+            name,
+            ggHandle: data.ggHandle,
+          }),
           profilePhotoDataUrl:
             String(data.profilePhotoDataUrl || '').trim() || undefined,
+          address: String(data.address || '').trim() || undefined,
           city,
           state,
           phoneTail,
@@ -8832,9 +8858,15 @@ export const firestoreService = {
         matchedMap.set(cid, {
           id: cid,
           name,
+          ggHandle: deriveDefaultGgHandle({
+            id: cid,
+            name,
+            ggHandle: data.ggHandle,
+          }),
           savedContactName: matchedSavedName,
           profilePhotoDataUrl:
             String(data.profilePhotoDataUrl || '').trim() || undefined,
+          address: String(data.address || '').trim() || undefined,
           city: String(data.city || '').trim() || undefined,
           state: String(data.state || '').trim() || undefined,
           phoneTail:
@@ -8878,6 +8910,183 @@ export const firestoreService = {
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
     }
+  },
+
+  async findGgMessagePeerByHandleOrId(
+    excludeClientId: string,
+    rawInput: string
+  ): Promise<CustomerChatPeer | null> {
+    const cleanExclude = String(excludeClientId || '').trim();
+    const raw = String(rawInput || '').trim();
+    if (!raw) return null;
+
+    let candidateId = '';
+    let candidateHandle = '';
+
+    // 1. Try JSON payload
+    if (raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as { id?: string; handle?: string };
+        if (parsed.id) candidateId = String(parsed.id).trim();
+        if (parsed.handle) candidateHandle = String(parsed.handle).trim().toLowerCase();
+      } catch {
+        // ignore invalid json
+      }
+    }
+
+    // 2. Try URL (?gg_chat=<id>&handle=<handle>)
+    if (!candidateId && !candidateHandle && /^https?:\/\//i.test(raw)) {
+      try {
+        const url = new URL(raw);
+        candidateId = String(url.searchParams.get('gg_chat') || url.searchParams.get('id') || '').trim();
+        candidateHandle = String(url.searchParams.get('handle') || '').trim().toLowerCase();
+      } catch {
+        // ignore invalid url
+      }
+    }
+
+    // 3. Fallback plain ID or @handle.top
+    if (!candidateId && !candidateHandle) {
+      if (raw.startsWith('@') || raw.toLowerCase().endsWith('.top')) {
+        candidateHandle = formatGgHandle(raw).toLowerCase();
+      } else {
+        candidateId = raw;
+      }
+    }
+
+    const toPeer = (d: Client, docId: string): CustomerChatPeer => {
+      const cid = String(d.id || docId || '').trim();
+      const digitsList = collectClientPhoneDigitsList(d);
+      const firstDigits = digitsList[0] || '';
+      return {
+        id: cid,
+        name: String(d.name || 'Customer').trim(),
+        ggHandle: deriveDefaultGgHandle({
+          id: cid,
+          name: d.name,
+          ggHandle: d.ggHandle,
+        }),
+        profilePhotoDataUrl:
+          String(d.profilePhotoDataUrl || '').trim() || undefined,
+        address: String(d.address || '').trim() || undefined,
+        city: String(d.city || '').trim() || undefined,
+        state: String(d.state || '').trim() || undefined,
+        phoneTail: firstDigits.length >= 4 ? firstDigits.slice(-4) : undefined,
+        email: resolveClientDisplayEmail(d),
+      };
+    };
+
+    if (candidateId && candidateId !== cleanExclude) {
+      try {
+        const snap = await getDoc(doc(db, CLIENTS_COL, candidateId));
+        if (snap.exists()) {
+          return toPeer(snap.data() as Client, snap.id);
+        }
+      } catch {
+        // fallback to search
+      }
+    }
+
+    if (candidateHandle) {
+      try {
+        const exactSnap = await getDocs(
+          query(
+            collection(db, CLIENTS_COL),
+            where('ggHandle', '==', candidateHandle),
+            limit(5)
+          )
+        );
+        for (const d of exactSnap.docs) {
+          const data = d.data() as Client;
+          if ((data.id || d.id) !== cleanExclude) {
+            return toPeer(data, d.id);
+          }
+        }
+      } catch {
+        // fallback to peer search
+      }
+    }
+
+    const matches = await this.searchGgMessagePeers(
+      cleanExclude,
+      candidateHandle || candidateId || raw
+    );
+    return matches[0] || null;
+  },
+
+  async fetchBoostedProducts(): Promise<Product[]> {
+    try {
+      const snap = await getDocs(
+        query(collection(db, PRODUCTS_COL), where('boosted', '==', true), limit(100))
+      );
+      const normalized = snap.docs
+        .map((d) =>
+          normalizeStorefrontProduct(d.data() as Record<string, unknown>, d.id)
+        )
+        .filter(
+          (p) =>
+            isProductBoostActive(p) &&
+            p.sellerApprovalStatus !== 'rejected'
+        )
+        .sort((a, b) => {
+          const pctDiff =
+            (Number(b.boostPercentage) || 0) - (Number(a.boostPercentage) || 0);
+          if (pctDiff !== 0) return pctDiff;
+          const lvlDiff =
+            (Number(b.boostLevel) || 0) - (Number(a.boostLevel) || 0);
+          if (lvlDiff !== 0) return lvlDiff;
+          return coerceIsoString(b.updatedAt).localeCompare(
+            coerceIsoString(a.updatedAt)
+          );
+        });
+      return normalized;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, PRODUCTS_COL);
+    }
+  },
+
+  async submitGgPeerReport(payload: {
+    reporter: Client;
+    peer: CustomerChatPeer;
+    reason: string;
+  }): Promise<void> {
+    const cleanReason = String(payload.reason || '').trim().slice(0, 600);
+    if (!cleanReason) {
+      throw new Error('Please enter a reason for reporting this contact.');
+    }
+    const nowIso = new Date().toISOString();
+    const reportChatId = `report-${payload.reporter.id}-${payload.peer.id}`.slice(0, 120);
+    const ref = doc(db, SUPPORT_CHATS_COL, reportChatId);
+    const existingSnap = await getDoc(ref).catch(() => null);
+    const prevMessages: SupportChatMessage[] =
+      existingSnap && existingSnap.exists()
+        ? ((existingSnap.data() as SupportChatThread).messages || [])
+        : [];
+    const newEntry: SupportChatMessage = {
+      id: `rep-${Date.now()}`,
+      senderRole: 'customer',
+      senderName: payload.reporter.name || 'Customer',
+      text: `[GG MESSAGE Safety Report against ${payload.peer.name} (${payload.peer.id})]: ${cleanReason}`,
+      createdAt: nowIso,
+    };
+    const nextThread: SupportChatThread = stripUndefinedDeep({
+      id: reportChatId,
+      clientId: payload.reporter.id,
+      customerName: payload.reporter.name || 'Customer',
+      customerPhone: payload.reporter.mobile || payload.reporter.id,
+      normalizedPhone: payload.reporter.normalizedPhone || payload.reporter.id,
+      lastMessage: newEntry.text.slice(0, 300),
+      lastSenderRole: 'customer',
+      unreadForAdmin: 1,
+      unreadForCustomer: 0,
+      messages: [...prevMessages.slice(-40), newEntry],
+      createdAt:
+        existingSnap && existingSnap.exists()
+          ? (existingSnap.data() as SupportChatThread).createdAt || nowIso
+          : nowIso,
+      updatedAt: nowIso,
+    });
+    await setDoc(ref, nextThread);
   },
 
   subscribeGgConnections(

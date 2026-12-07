@@ -9,6 +9,7 @@
   "orientation": "portrait-primary",
   "background_color": "#FFFFFF",
   "theme_color": "#0F4C5C",
+  "prefer_related_applications": false,
   "categories": ["social", "communication"],
   "icons": [
     {

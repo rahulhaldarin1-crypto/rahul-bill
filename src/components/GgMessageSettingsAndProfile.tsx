@@ -20,22 +20,23 @@ import {
   KeyRound,
   Laptop,
   ListFilter,
+  Loader2,
   Lock,
   LogOut,
-  Megaphone,
   MessageSquare,
   Palette,
   Phone,
   PhoneIncoming,
   PhoneMissed,
-  PlusCircle,
   QrCode,
+  ScanLine,
   Search,
   Share2,
   Shield,
   Sparkles,
   Star,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
@@ -44,6 +45,8 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
+import jsQR from 'jsqr';
 import {
   Client,
   CustomerChatPeer,
@@ -55,7 +58,9 @@ import {
 import { api, formatApiError } from '../utils/api';
 import {
   dataUrlToFile,
+  deriveDefaultGgHandle,
   formatDateDDMMYYYY,
+  formatGgHandle,
   resizeImageFileToDataUrl,
   stripPlus91Prefix,
 } from '../utils/calculations';
@@ -65,18 +70,20 @@ import {
   requestGgNotificationPermission,
   unlockGgAudio,
 } from '../utils/ggRingtone';
+import { requestUserMediaStream } from '../utils/mediaPermissions';
 import { CustomerAvatar } from './CustomerAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type GgOverflowMenuAction =
-  | 'advertise'
+  | 'theme'
   | 'new-group'
   | 'communities'
   | 'lists'
   | 'linked-devices'
   | 'starred'
   | 'events'
-  | 'settings';
+  | 'settings'
+  | 'logout';
 
 export type GgSettingsSectionId =
   | 'payments'
@@ -96,6 +103,21 @@ export type GgSettingsSectionId =
   | 'help'
   | 'invite';
 
+export type GgAppThemePreset =
+  | 'classic'
+  | 'teal'
+  | 'rose'
+  | 'lavender'
+  | 'midnight'
+  | 'custom';
+
+export type GgChatThemePreset = 'classic' | 'pearl' | 'slate' | 'mint' | 'night';
+
+export interface GgChatThreadThemeConfig {
+  preset?: GgChatThemePreset;
+  imageUrl?: string;
+}
+
 export interface GgMessageUserPrefs {
   wallpaper: 'classic' | 'pearl' | 'slate';
   textSize: 'compact' | 'default' | 'large';
@@ -103,6 +125,12 @@ export interface GgMessageUserPrefs {
   hidePhoneTail: boolean;
   highContrastCalls: boolean;
   language: 'en' | 'bn' | 'hi';
+  appThemePreset: GgAppThemePreset;
+  appThemeImageUrl?: string;
+  chatThemesByThread: Record<string, GgChatThreadThemeConfig>;
+  mutedPeerIds: string[];
+  blockedPeerIds: string[];
+  clearedAtByThread: Record<string, string>;
 }
 
 export const DEFAULT_GG_USER_PREFS: GgMessageUserPrefs = {
@@ -112,6 +140,12 @@ export const DEFAULT_GG_USER_PREFS: GgMessageUserPrefs = {
   hidePhoneTail: false,
   highContrastCalls: false,
   language: 'en',
+  appThemePreset: 'classic',
+  appThemeImageUrl: '',
+  chatThemesByThread: {},
+  mutedPeerIds: [],
+  blockedPeerIds: [],
+  clearedAtByThread: {},
 };
 
 export interface GgStarredMessageItem {
@@ -124,25 +158,45 @@ export interface GgStarredMessageItem {
   createdAt: string;
 }
 
-const PREFS_STORAGE_KEY = 'gg_message_user_prefs_v1';
+const LEGACY_PREFS_STORAGE_KEY = 'gg_message_user_prefs_v1';
 
-export function readGgUserPrefs(): GgMessageUserPrefs {
+function getPrefsStorageKey(userId?: string): string {
+  const cleanId = String(userId || '').trim();
+  return cleanId ? `gg_message_user_prefs_v2_${cleanId}` : LEGACY_PREFS_STORAGE_KEY;
+}
+
+export function readGgUserPrefs(userId?: string): GgMessageUserPrefs {
   try {
-    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    const key = getPrefsStorageKey(userId);
+    const raw =
+      window.localStorage.getItem(key) ||
+      (userId ? window.localStorage.getItem(LEGACY_PREFS_STORAGE_KEY) : null);
     if (!raw) return DEFAULT_GG_USER_PREFS;
     const parsed = JSON.parse(raw) as Partial<GgMessageUserPrefs>;
     return {
       ...DEFAULT_GG_USER_PREFS,
       ...parsed,
+      chatThemesByThread:
+        parsed.chatThemesByThread && typeof parsed.chatThemesByThread === 'object'
+          ? parsed.chatThemesByThread
+          : {},
+      mutedPeerIds: Array.isArray(parsed.mutedPeerIds) ? parsed.mutedPeerIds : [],
+      blockedPeerIds: Array.isArray(parsed.blockedPeerIds)
+        ? parsed.blockedPeerIds
+        : [],
+      clearedAtByThread:
+        parsed.clearedAtByThread && typeof parsed.clearedAtByThread === 'object'
+          ? parsed.clearedAtByThread
+          : {},
     };
   } catch {
     return DEFAULT_GG_USER_PREFS;
   }
 }
 
-export function writeGgUserPrefs(prefs: GgMessageUserPrefs): void {
+export function writeGgUserPrefs(prefs: GgMessageUserPrefs, userId?: string): void {
   try {
-    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    window.localStorage.setItem(getPrefsStorageKey(userId), JSON.stringify(prefs));
   } catch {
     // ignore storage quota errors
   }
@@ -160,8 +214,9 @@ const OVERFLOW_ITEMS: Array<{
   id: GgOverflowMenuAction;
   label: string;
   icon: React.FC<{ className?: string }>;
+  danger?: boolean;
 }> = [
-  { id: 'advertise', label: 'Advertise', icon: Megaphone },
+  { id: 'theme', label: 'Theme', icon: Palette },
   { id: 'new-group', label: 'New group', icon: Users },
   { id: 'communities', label: 'Communities', icon: Globe },
   { id: 'lists', label: 'Lists', icon: ListFilter },
@@ -169,6 +224,7 @@ const OVERFLOW_ITEMS: Array<{
   { id: 'starred', label: 'Starred', icon: Star },
   { id: 'events', label: 'Events', icon: CalendarDays },
   { id: 'settings', label: 'Settings', icon: Shield },
+  { id: 'logout', label: 'Logout / Sign Out', icon: LogOut, danger: true },
 ];
 
 export const GgOverflowMenu: React.FC<GgOverflowMenuProps> = ({
@@ -202,9 +258,17 @@ export const GgOverflowMenu: React.FC<GgOverflowMenuProps> = ({
                 onClose();
                 onSelect(item.id);
               }}
-              className="w-full min-h-[44px] px-4 py-2.5 flex items-center gap-3 text-left text-sm font-medium text-[#111b21] hover:bg-[#F3F4F6] active:bg-[#E5E7EB] transition-colors cursor-pointer"
+              className={`w-full min-h-[44px] px-4 py-2.5 flex items-center gap-3 text-left text-sm font-medium transition-colors cursor-pointer ${
+                item.danger
+                  ? 'text-[#BE123C] border-t border-[#F1F5F9] mt-1 pt-2.5 hover:bg-[#FFF1F2]'
+                  : 'text-[#111b21] hover:bg-[#F3F4F6] active:bg-[#E5E7EB]'
+              }`}
             >
-              <Icon className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+              <Icon
+                className={`w-4 h-4 shrink-0 ${
+                  item.danger ? 'text-[#BE123C]' : 'text-[#0F4C5C]'
+                }`}
+              />
               <span className="truncate">{item.label}</span>
             </button>
           );
@@ -214,57 +278,253 @@ export const GgOverflowMenu: React.FC<GgOverflowMenuProps> = ({
   );
 };
 
-/* ---------------- CUSTOMER QR / ID SHARE MODAL ---------------- */
+/* ---------------- SHORT LINK QR MODAL (MY CODE + SCAN CODE) ---------------- */
 
 interface GgQrCardModalProps {
   open: boolean;
+  initialTab?: 'my-code' | 'scan-code';
   customer: Client;
   messengerUrl: string;
   onClose: () => void;
+  onOpenPeer?: (peer: CustomerChatPeer) => void;
   onShareFeedback?: (msg: string) => void;
 }
 
 export const GgQrCardModal: React.FC<GgQrCardModalProps> = ({
   open,
+  initialTab = 'my-code',
   customer,
   messengerUrl,
   onClose,
+  onOpenPeer,
   onShareFeedback,
 }) => {
+  const [activeTab, setActiveTab] = useState<'my-code' | 'scan-code'>(initialTab);
   const [copiedId, setCopiedId] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
 
-  // Deterministic visual QR matrix seeded from customer.id (pure SVG, zero external API)
-  const qrCells = useMemo(() => {
-    const seed = String(customer.id || 'gg-customer');
-    const size = 21;
-    const cells: Array<{ r: number; c: number }> = [];
-    const inFinder = (r: number, c: number) =>
-      (r < 7 && c < 7) ||
-      (r < 7 && c >= size - 7) ||
-      (r >= size - 7 && c < 7);
+  // Live QR Scanner state
+  const scanVideoRef = useRef<HTMLVideoElement | null>(null);
+  const scanCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scanStreamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+  const qrImageInputRef = useRef<HTMLInputElement | null>(null);
+  const [scanActive, setScanActive] = useState(false);
+  const [scanError, setScanError] = useState('');
+  const [resolvingCode, setResolvingCode] = useState(false);
+  const [manualCodeInput, setManualCodeInput] = useState('');
 
-    let hash = 2166136261;
-    for (let i = 0; i < seed.length; i += 1) {
-      hash ^= seed.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
+  const handle = useMemo(() => deriveDefaultGgHandle(customer), [customer]);
+  const shortLinkUrl = useMemo(() => {
+    const base = String(messengerUrl || 'https://message.glamourgalleria.top').replace(
+      /\/+$/,
+      ''
+    );
+    return `${base}/?gg_chat=${encodeURIComponent(customer.id)}&handle=${encodeURIComponent(
+      handle
+    )}`;
+  }, [messengerUrl, customer.id, handle]);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+      setScanError('');
+      setManualCodeInput('');
     }
+  }, [open, initialTab]);
 
-    for (let r = 0; r < size; r += 1) {
-      for (let c = 0; c < size; c += 1) {
-        if (inFinder(r, c)) {
-          const lr = r >= size - 7 ? r - (size - 7) : r;
-          const lc = c >= size - 7 ? c - (size - 7) : c;
-          const onOuter = lr === 0 || lr === 6 || lc === 0 || lc === 6;
-          const onInner = lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4;
-          if (onOuter || onInner) cells.push({ r, c });
-        } else {
-          const mix = Math.imul(hash ^ (r * 31 + c * 17), 2654435761) >>> 0;
-          if (mix % 5 < 2) cells.push({ r, c });
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void QRCode.toDataURL(shortLinkUrl, {
+      width: 280,
+      margin: 2,
+      color: { dark: '#0F4C5C', light: '#FFFFFF' },
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, shortLinkUrl]);
+
+  const stopCameraScanner = () => {
+    if (scanTimerRef.current !== null) {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (scanStreamRef.current) {
+      for (const track of scanStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
         }
       }
+      scanStreamRef.current = null;
     }
-    return cells;
-  }, [customer.id]);
+    if (scanVideoRef.current) {
+      scanVideoRef.current.srcObject = null;
+    }
+    setScanActive(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopCameraScanner();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'scan-code') {
+      stopCameraScanner();
+    }
+  }, [open, activeTab]);
+
+  const handleResolvedRawPayload = async (rawPayload: string) => {
+    const clean = String(rawPayload || '').trim();
+    if (!clean || resolvingCode) return;
+    stopCameraScanner();
+    setScanError('');
+    setResolvingCode(true);
+    try {
+      const peer = await api.findGgMessagePeerByHandleOrId(customer.id, clean);
+      if (!peer) {
+        setScanError(
+          `No registered GG MESSAGE profile matched "${clean.slice(0, 60)}". Check the QR code, @handle.top, or ID and retry.`
+        );
+        return;
+      }
+      onShareFeedback?.(`Connected to ${peer.name} (${formatGgHandle(peer.ggHandle, peer.name, peer.id)})`);
+      onClose();
+      onOpenPeer?.(peer);
+    } catch (err) {
+      setScanError(formatApiError(err, 'Could not resolve this QR code or handle.'));
+    } finally {
+      setResolvingCode(false);
+    }
+  };
+
+  const startCameraScanner = async () => {
+    stopCameraScanner();
+    setScanError('');
+    try {
+      const stream = await requestUserMediaStream('camera', {
+        facingMode: 'environment',
+      });
+      scanStreamRef.current = stream;
+      setScanActive(true);
+      window.requestAnimationFrame(() => {
+        if (scanVideoRef.current) {
+          scanVideoRef.current.srcObject = stream;
+          void scanVideoRef.current.play().catch(() => undefined);
+        }
+      });
+
+      const DetectorCtor = (
+        window as unknown as {
+          BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+            detect: (src: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
+          };
+        }
+      ).BarcodeDetector;
+      const detector = DetectorCtor
+        ? new DetectorCtor({ formats: ['qr_code'] })
+        : null;
+
+      scanTimerRef.current = window.setInterval(() => {
+        const video = scanVideoRef.current;
+        const canvas = scanCanvasRef.current;
+        if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0) {
+          return;
+        }
+
+        const runDetect = async () => {
+          if (detector) {
+            try {
+              const found = await detector.detect(video);
+              const val = found?.[0]?.rawValue?.trim();
+              if (val) {
+                void handleResolvedRawPayload(val);
+                return;
+              }
+            } catch {
+              // fall back to jsQR below
+            }
+          }
+
+          const w = Math.min(640, video.videoWidth);
+          const h = Math.round((video.videoHeight * w) / video.videoWidth);
+          if (w <= 0 || h <= 0) return;
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return;
+          ctx.drawImage(video, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const decoded = jsQR(imgData.data, w, h, {
+            inversionAttempts: 'dontInvert',
+          });
+          if (decoded?.data) {
+            void handleResolvedRawPayload(decoded.data);
+          }
+        };
+
+        void runDetect();
+      }, 240);
+    } catch (err) {
+      stopCameraScanner();
+      setScanError(
+        formatApiError(err, 'Camera access failed. Check camera permissions or upload a QR photo.')
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (open && activeTab === 'scan-code' && !scanStreamRef.current && !resolvingCode) {
+      void startCameraScanner();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, activeTab]);
+
+  const handleQrImageSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setScanError('');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = scanCanvasRef.current || document.createElement('canvas');
+        const maxSide = 900;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height, 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h);
+        const decoded = jsQR(data.data, w, h, { inversionAttempts: 'attemptBoth' });
+        if (decoded?.data) {
+          void handleResolvedRawPayload(decoded.data);
+        } else {
+          setScanError('No valid QR code detected in the selected image.');
+        }
+      };
+      img.onerror = () => setScanError('Could not read the selected image.');
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  };
 
   if (!open) return null;
 
@@ -279,19 +539,30 @@ export const GgQrCardModal: React.FC<GgQrCardModalProps> = ({
     }
   };
 
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shortLinkUrl);
+      setCopiedLink(true);
+      onShareFeedback?.('Short QR link copied.');
+      window.setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      onShareFeedback?.(shortLinkUrl);
+    }
+  };
+
   const handleShareCard = async () => {
-    const shareText = `Connect with me on GG MESSAGE (${messengerUrl}). Search my Customer ID: ${customer.id}`;
+    const shareText = `Chat & call with me on GG MESSAGE as ${handle} (ID: ${customer.id}): ${shortLinkUrl}`;
     try {
       if (navigator.share) {
         await navigator.share({
-          title: 'GG MESSAGE Contact Card',
+          title: 'GG MESSAGE Short Link QR',
           text: shareText,
-          url: messengerUrl,
+          url: shortLinkUrl,
         });
         return;
       }
       await navigator.clipboard.writeText(shareText);
-      onShareFeedback?.('Invite card text copied to clipboard.');
+      onShareFeedback?.('Short link invite copied to clipboard.');
     } catch {
       // cancelled share
     }
@@ -301,90 +572,223 @@ export const GgQrCardModal: React.FC<GgQrCardModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Customer QR Code"
-      onClick={onClose}
-      className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      aria-label="Short link QR"
+      onClick={() => {
+        stopCameraScanner();
+        onClose();
+      }}
+      className="fixed inset-0 z-[10010] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm rounded-3xl border border-[#E5E7EB] bg-white p-6 shadow-2xl space-y-5 text-center"
+        className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
       >
-        <div className="flex items-center justify-between gap-2">
+        {/* Top Bar */}
+        <div className="px-5 pt-4 pb-3 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
           <div className="text-left">
-            <h3 className="text-base font-bold text-[#111b21]">GG MESSAGE QR Card</h3>
-            <p className="text-xs text-[#667781]">Share your ID so friends can connect</p>
+            <h3 className="text-base font-bold text-[#111b21]">Short link QR</h3>
+            <p className="text-[11px] text-[#667781]">
+              Share your {handle} link or scan another profile
+            </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
-            aria-label="Close QR card"
+            onClick={() => {
+              stopCameraScanner();
+              onClose();
+            }}
+            aria-label="Close Short link QR"
             className="w-10 h-10 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex flex-col items-center gap-3 rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-5">
-          <CustomerAvatar
-            photoDataUrl={customer.profilePhotoDataUrl}
-            name={customer.name}
-            size={56}
-          />
-          <div>
-            <div className="text-sm font-bold text-[#111b21]">{customer.name}</div>
-            <div className="text-xs font-mono-num text-[#0F4C5C] mt-0.5">
-              ID: {customer.id}
-            </div>
-          </div>
-
-          <div className="p-3 rounded-2xl bg-white border border-[#E5E7EB] shadow-xs">
-            <svg
-              viewBox="0 0 21 21"
-              className="w-40 h-40 text-[#0F4C5C]"
-              aria-hidden="true"
-            >
-              <rect width="21" height="21" fill="#ffffff" />
-              {qrCells.map((cell) => (
-                <rect
-                  key={`${cell.r}-${cell.c}`}
-                  x={cell.c}
-                  y={cell.r}
-                  width="0.92"
-                  height="0.92"
-                  rx="0.15"
-                  fill="currentColor"
-                />
-              ))}
-            </svg>
-          </div>
+        {/* MY CODE / SCAN CODE Tabs */}
+        <div className="grid grid-cols-2 border-b border-[#E5E7EB] bg-[#F8FAFC]">
+          <button
+            type="button"
+            onClick={() => setActiveTab('my-code')}
+            className={`py-3 text-xs font-bold tracking-wide uppercase border-b-2 transition-colors cursor-pointer ${
+              activeTab === 'my-code'
+                ? 'border-[#0F4C5C] text-[#0F4C5C] bg-white'
+                : 'border-transparent text-[#667781] hover:text-[#111b21]'
+            }`}
+          >
+            MY CODE
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('scan-code')}
+            className={`py-3 text-xs font-bold tracking-wide uppercase border-b-2 transition-colors cursor-pointer ${
+              activeTab === 'scan-code'
+                ? 'border-[#0F4C5C] text-[#0F4C5C] bg-white'
+                : 'border-transparent text-[#667781] hover:text-[#111b21]'
+            }`}
+          >
+            SCAN CODE
+          </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => void handleCopyId()}
-            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#D1D5DB] bg-white px-4 py-2 text-xs font-bold text-[#111b21] hover:bg-[#F9FAFB] cursor-pointer"
-          >
-            {copiedId ? (
-              <>
-                <Check className="w-4 h-4 text-[#0F4C5C]" />
-                <span>Copied ID</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4" />
-                <span>Copy ID</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleShareCard()}
-            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
-          >
-            <Share2 className="w-4 h-4" />
-            <span>Share</span>
-          </button>
+        {/* Tab Body */}
+        <div className="p-5 overflow-y-auto space-y-4 text-center">
+          {activeTab === 'my-code' ? (
+            <>
+              <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-5">
+                <CustomerAvatar
+                  photoDataUrl={customer.profilePhotoDataUrl}
+                  name={customer.name}
+                  size={56}
+                />
+                <div className="min-w-0 max-w-full">
+                  <div className="text-sm font-bold text-[#111b21] truncate">
+                    {customer.name}
+                  </div>
+                  <div className="text-xs font-bold text-[#0F4C5C] truncate mt-0.5">
+                    {handle}
+                  </div>
+                  <div className="text-[11px] font-mono-num text-[#667781] truncate mt-0.5">
+                    ID: {customer.id}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-white border border-[#E5E7EB] shadow-xs mt-1">
+                  {qrDataUrl ? (
+                    <img
+                      src={qrDataUrl}
+                      alt={`QR code for ${handle}`}
+                      className="w-44 h-44 object-contain block"
+                    />
+                  ) : (
+                    <div className="w-44 h-44 flex items-center justify-center">
+                      <Loader2 className="w-6 h-6 animate-spin text-[#0F4C5C]" />
+                    </div>
+                  )}
+                </div>
+
+                <div className="w-full rounded-xl bg-white border border-[#E5E7EB] px-3 py-2 text-[10px] font-mono-num text-[#54656f] break-all">
+                  {shortLinkUrl}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyId()}
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1 rounded-xl border border-[#D1D5DB] bg-white px-2.5 py-2 text-[11px] font-bold text-[#111b21] hover:bg-[#F9FAFB] cursor-pointer"
+                >
+                  {copiedId ? (
+                    <Check className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedId ? 'ID Copied' : 'Copy ID'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLink()}
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1 rounded-xl border border-[#D1D5DB] bg-white px-2.5 py-2 text-[11px] font-bold text-[#111b21] hover:bg-[#F9FAFB] cursor-pointer"
+                >
+                  {copiedLink ? (
+                    <Check className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedLink ? 'Link Copied' : 'Copy Link'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleShareCard()}
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1 rounded-xl bg-[#0F4C5C] px-2.5 py-2 text-[11px] font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3.5">
+              <div className="relative mx-auto w-full aspect-square max-w-[260px] rounded-2xl overflow-hidden bg-[#0B1120] border border-[#E5E7EB] flex items-center justify-center">
+                <video
+                  ref={scanVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
+                />
+                <canvas ref={scanCanvasRef} className="hidden" />
+                {!scanActive && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-[#0B1120]/90 p-4 text-white">
+                    <ScanLine className="w-9 h-9 text-teal-300" />
+                    <p className="text-xs text-slate-300">
+                      {resolvingCode
+                        ? 'Looking up profile...'
+                        : 'Camera paused. Tap Start Camera or upload a QR photo.'}
+                    </p>
+                    {!resolvingCode && (
+                      <button
+                        type="button"
+                        onClick={() => void startCameraScanner()}
+                        className="rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                      >
+                        Start Camera
+                      </button>
+                    )}
+                  </div>
+                )}
+                {scanActive && (
+                  <div className="pointer-events-none absolute inset-6 rounded-2xl border-2 border-teal-400/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]" />
+                )}
+              </div>
+
+              {scanError && (
+                <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3 py-2 text-[11px] font-semibold text-[#BE123C] text-left">
+                  {scanError}
+                </div>
+              )}
+
+              <input
+                ref={qrImageInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleQrImageSelected}
+                className="sr-only"
+              />
+
+              <button
+                type="button"
+                disabled={resolvingCode}
+                onClick={() => qrImageInputRef.current?.click()}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-4 py-2 text-xs font-bold text-[#111b21] hover:bg-[#F1F5F9] cursor-pointer"
+              >
+                <Upload className="w-4 h-4 text-[#0F4C5C]" />
+                <span>Scan QR from Gallery Photo</span>
+              </button>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleResolvedRawPayload(manualCodeInput);
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={manualCodeInput}
+                  onChange={(e) => setManualCodeInput(e.target.value)}
+                  placeholder="Or paste @handle.top, ID, or QR link"
+                  className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={resolvingCode || !manualCodeInput.trim()}
+                  className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  Open
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -403,7 +807,7 @@ interface GgSettingsScreenProps {
   onBack: () => void;
   onOpenCustomerProfile: () => void;
   onOpenQrCard: () => void;
-  onOpenNewContact: () => void;
+  onOpenQrScanner: () => void;
   onSelectSection: (section: GgSettingsSectionId) => void;
 }
 
@@ -417,11 +821,12 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
   onBack,
   onOpenCustomerProfile,
   onOpenQrCard,
-  onOpenNewContact,
+  onOpenQrScanner,
   onSelectSection,
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
+  const handle = useMemo(() => deriveDefaultGgHandle(customer), [customer]);
 
   const settingsRows: Array<{
     id: GgSettingsSectionId;
@@ -626,14 +1031,14 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
               <div className="text-base font-bold text-[#111b21] truncate group-hover:text-[#0F4C5C] transition-colors">
                 {customer.name}
               </div>
-              <div className="text-xs font-mono-num text-[#0F4C5C] truncate mt-0.5">
-                ID: {customer.id}
+              <div className="text-xs font-semibold text-[#0F4C5C] truncate mt-0.5">
+                {handle} · <span className="font-mono-num">ID: {customer.id}</span>
               </div>
               <div className="text-xs text-[#667781] truncate mt-0.5">
                 {[customer.city, customer.mobile].filter(Boolean).join(' · ') ||
                   (customer.isGuest || customer.authProvider === 'guest'
-                    ? 'Guest profile · Tap to edit name & photo'
-                    : 'Tap to view & manage profile')}
+                    ? 'Guest profile · Tap to edit name, handle & photo'
+                    : 'Tap to view & edit profile details')}
               </div>
             </div>
           </button>
@@ -642,20 +1047,20 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
             <button
               type="button"
               onClick={onOpenQrCard}
-              aria-label="Show Customer QR Code"
-              title="Show Customer QR Code"
+              aria-label="Short link QR (MY CODE)"
+              title="Short link QR (MY CODE)"
               className="w-11 h-11 rounded-full hover:bg-[#F0FDFA] flex items-center justify-center text-[#0F4C5C] cursor-pointer"
             >
               <QrCode className="w-5 h-5" />
             </button>
             <button
               type="button"
-              onClick={onOpenNewContact}
-              aria-label="Add or find contact"
-              title="Find customers"
+              onClick={onOpenQrScanner}
+              aria-label="Scan QR Code"
+              title="Scan QR Code"
               className="w-11 h-11 rounded-full hover:bg-[#F0FDFA] flex items-center justify-center text-[#0F4C5C] cursor-pointer"
             >
-              <PlusCircle className="w-5 h-5" />
+              <ScanLine className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -701,47 +1106,26 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
   );
 };
 
-/* ---------------- SCREEN 4: CUSTOMER PROFILE VIEW (BY customerId) ---------------- */
+/* ---------------- REUSABLE PROFILE EDITOR CARD + FORM (Profile Screen & Tools Tab) ---------------- */
 
-interface GgCustomerProfileScreenProps {
+interface GgProfileEditorFormProps {
   customer: Client;
-  connectedPeers: CustomerChatPeer[];
-  incomingRequests: GgConnectionRecord[];
-  directoryById: Map<string, CustomerChatPeer>;
-  busyPeerId: string | null;
-  onBack: () => void;
   onClientUpdated?: (updated: Client) => void;
-  onOpenPeerChat: (peer: CustomerChatPeer) => void;
-  onStartPeerCall: (peer: CustomerChatPeer, mode: GgCallMode) => void;
-  onRespondConnection: (
-    conn: GgConnectionRecord,
-    decision: 'accepted' | 'rejected',
-    peer?: CustomerChatPeer
-  ) => void;
-  onOpenDirectory: () => void;
   onOpenQrCard: () => void;
+  onOpenQrScanner?: () => void;
   onOpenStoreOrders?: () => void;
-  onSignOut?: () => void;
 }
 
-export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = ({
+export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
   customer,
-  connectedPeers,
-  incomingRequests,
-  directoryById,
-  busyPeerId,
-  onBack,
   onClientUpdated,
-  onOpenPeerChat,
-  onStartPeerCall,
-  onRespondConnection,
-  onOpenDirectory,
   onOpenQrCard,
+  onOpenQrScanner,
   onOpenStoreOrders,
-  onSignOut,
 }) => {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [nameDraft, setNameDraft] = useState(customer.name || '');
+  const [handleDraft, setHandleDraft] = useState(() => deriveDefaultGgHandle(customer));
   const [whatsappDraft, setWhatsappDraft] = useState(() =>
     stripPlus91Prefix(customer.whatsapp || customer.mobile || '')
   );
@@ -758,14 +1142,17 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
 
   useEffect(() => {
     setNameDraft(customer.name || '');
+    setHandleDraft(deriveDefaultGgHandle(customer));
     setWhatsappDraft(stripPlus91Prefix(customer.whatsapp || customer.mobile || ''));
     setAddressDraft(customer.address || '');
     setCityDraft(customer.city || '');
     setStateDraft(customer.state || '');
     setPinDraft(customer.pinCode || '');
   }, [
+    customer,
     customer.id,
     customer.name,
+    customer.ggHandle,
     customer.whatsapp,
     customer.mobile,
     customer.address,
@@ -834,16 +1221,19 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
     setProfileNotice('');
     setSavingProfile(true);
     try {
+      const formattedHandle = formatGgHandle(handleDraft, nameDraft, customer.id);
       const updated = await api.updateCustomerDisplayProfile(customer.id, {
         name: nameDraft,
+        ggHandle: formattedHandle,
         whatsapp: whatsappDraft,
         address: addressDraft,
         city: cityDraft,
         state: stateDraft,
         pinCode: pinDraft,
       });
+      setHandleDraft(formattedHandle);
       onClientUpdated?.(updated);
-      setProfileNotice('Profile details saved to Firestore.');
+      setProfileNotice('Profile details saved.');
     } catch (err) {
       setProfileError(formatApiError(err, 'Could not save profile changes.'));
     } finally {
@@ -861,6 +1251,303 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
     }
   };
 
+  const currentHandle = deriveDefaultGgHandle(customer);
+
+  return (
+    <div className="space-y-4">
+      {/* Identity & Avatar Card */}
+      <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="relative shrink-0">
+            <CustomerAvatar
+              photoDataUrl={customer.profilePhotoDataUrl}
+              name={customer.name}
+              size={68}
+            />
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handleAvatarSelected(e)}
+              className="sr-only"
+            />
+            <button
+              type="button"
+              disabled={photoUploading}
+              onClick={() => avatarInputRef.current?.click()}
+              aria-label="Upload profile photo"
+              title="Change photo"
+              className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0F4C5C] text-white border-2 border-white flex items-center justify-center shadow-sm hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="text-base sm:text-lg font-bold text-[#111b21] truncate">
+              {customer.name}
+            </h3>
+            <div className="text-xs font-bold text-[#0F4C5C] truncate">
+              {currentHandle}
+            </div>
+            <div className="text-[11px] font-mono-num text-[#667781] truncate">
+              ID: {customer.id}
+            </div>
+            <div className="text-[11px] text-[#667781] truncate">
+              {[customer.mobile, customer.email].filter(Boolean).join(' · ') ||
+                (customer.isGuest || customer.authProvider === 'guest'
+                  ? 'Guest account · Edit your name, handle or photo'
+                  : '')}
+            </div>
+            {customer.profilePhotoDataUrl && (
+              <button
+                type="button"
+                disabled={photoUploading}
+                onClick={() => void handleRemoveAvatar()}
+                className="text-[11px] font-semibold text-[#BE123C] hover:underline cursor-pointer"
+              >
+                Remove photo
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenQrCard}
+            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3 py-2 text-xs font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] cursor-pointer"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>MY CODE</span>
+          </button>
+          {onOpenQrScanner && (
+            <button
+              type="button"
+              onClick={onOpenQrScanner}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3 py-2 text-xs font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] cursor-pointer"
+            >
+              <ScanLine className="w-4 h-4" />
+              <span>SCAN CODE</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleCopyCustomerId()}
+            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-xs font-bold text-[#111b21] hover:bg-[#F1F5F9] cursor-pointer"
+          >
+            {copiedId ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                <span>Copied ID</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy ID</span>
+              </>
+            )}
+          </button>
+          {onOpenStoreOrders && (
+            <button
+              type="button"
+              onClick={onOpenStoreOrders}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>Orders &amp; Bills</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {(profileNotice || profileError) && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-2 ${
+            profileError
+              ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+              : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{profileError || profileNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setProfileError('');
+              setProfileNotice('');
+            }}
+            className="cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Editable Customer Details */}
+      <form
+        onSubmit={(e) => void handleSaveProfile(e)}
+        className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5 space-y-3.5"
+      >
+        <div>
+          <h4 className="text-sm font-bold text-[#111b21]">Profile Details</h4>
+          <p className="text-xs text-[#667781]">
+            Edit your display name, unique .top handle, and contact address
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Display Name
+            </label>
+            <input
+              type="text"
+              required
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Handle (.top)
+            </label>
+            <input
+              type="text"
+              value={handleDraft}
+              onChange={(e) => setHandleDraft(e.target.value)}
+              onBlur={() =>
+                setHandleDraft(formatGgHandle(handleDraft, nameDraft, customer.id))
+              }
+              placeholder="@username.top"
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0F4C5C] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              WhatsApp / Contact Number
+            </label>
+            <input
+              type="tel"
+              value={whatsappDraft}
+              onChange={(e) => setWhatsappDraft(e.target.value)}
+              placeholder="10-digit mobile number"
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              City
+            </label>
+            <input
+              type="text"
+              value={cityDraft}
+              onChange={(e) => setCityDraft(e.target.value)}
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Address
+            </label>
+            <input
+              type="text"
+              value={addressDraft}
+              onChange={(e) => setAddressDraft(e.target.value)}
+              placeholder="Street, area, landmark"
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              State
+            </label>
+            <input
+              type="text"
+              value={stateDraft}
+              onChange={(e) => setStateDraft(e.target.value)}
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              PIN Code
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={pinDraft}
+              onChange={(e) => setPinDraft(e.target.value)}
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#0F4C5C] px-5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+          >
+            <Check className="w-4 h-4" />
+            <span>{savingProfile ? 'Saving...' : 'Save Profile Changes'}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+/* ---------------- SCREEN 4: CUSTOMER PROFILE VIEW (BY customerId) ---------------- */
+
+interface GgCustomerProfileScreenProps {
+  customer: Client;
+  connectedPeers: CustomerChatPeer[];
+  incomingRequests: GgConnectionRecord[];
+  directoryById: Map<string, CustomerChatPeer>;
+  busyPeerId: string | null;
+  onBack: () => void;
+  onClientUpdated?: (updated: Client) => void;
+  onOpenPeerChat: (peer: CustomerChatPeer) => void;
+  onStartPeerCall: (peer: CustomerChatPeer, mode: GgCallMode) => void;
+  onRespondConnection: (
+    conn: GgConnectionRecord,
+    decision: 'accepted' | 'rejected',
+    peer?: CustomerChatPeer
+  ) => void;
+  onOpenDirectory: () => void;
+  onOpenQrCard: () => void;
+  onOpenQrScanner?: () => void;
+  onOpenStoreOrders?: () => void;
+  onSignOut?: () => void;
+}
+
+export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = ({
+  customer,
+  connectedPeers,
+  incomingRequests,
+  directoryById,
+  busyPeerId,
+  onBack,
+  onClientUpdated,
+  onOpenPeerChat,
+  onStartPeerCall,
+  onRespondConnection,
+  onOpenDirectory,
+  onOpenQrCard,
+  onOpenQrScanner,
+  onOpenStoreOrders,
+  onSignOut,
+}) => {
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[#F8FAFC] overflow-hidden">
       <header className="shrink-0 h-14 px-2 sm:px-4 border-b border-[#E5E7EB] bg-white flex items-center justify-between gap-2">
@@ -883,231 +1570,22 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
         <button
           type="button"
           onClick={onOpenQrCard}
-          aria-label="Customer QR Card"
+          aria-label="Short link QR"
           className="inline-flex items-center gap-1.5 rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-xs font-semibold text-[#0F4C5C] hover:bg-[#F0FDFA] cursor-pointer shrink-0"
         >
           <QrCode className="w-4 h-4" />
-          <span>QR Card</span>
+          <span>Short link QR</span>
         </button>
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-5">
-        {/* Identity & Avatar Card */}
-        <section className="rounded-2xl border border-[#E5E7EB] bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            <div className="relative shrink-0">
-              <CustomerAvatar
-                photoDataUrl={customer.profilePhotoDataUrl}
-                name={customer.name}
-                size={72}
-              />
-              <input
-                ref={avatarInputRef}
-                type="file"
-                accept="image/*"
-                onChange={(e) => void handleAvatarSelected(e)}
-                className="sr-only"
-              />
-              <button
-                type="button"
-                disabled={photoUploading}
-                onClick={() => avatarInputRef.current?.click()}
-                aria-label="Upload profile photo"
-                title="Change photo"
-                className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0F4C5C] text-white border-2 border-white flex items-center justify-center shadow-sm hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
-              >
-                <Camera className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="min-w-0 space-y-1">
-              <h3 className="text-lg font-bold text-[#111b21] truncate">
-                {customer.name}
-              </h3>
-              <div className="text-xs font-mono-num text-[#0F4C5C] truncate">
-                Customer ID: {customer.id}
-              </div>
-              <div className="text-xs text-[#667781] truncate">
-                {[customer.mobile, customer.email].filter(Boolean).join(' · ') ||
-                  (customer.isGuest || customer.authProvider === 'guest'
-                    ? 'Guest account · Edit your display name or photo anytime'
-                    : '')}
-              </div>
-              {customer.profilePhotoDataUrl && (
-                <button
-                  type="button"
-                  disabled={photoUploading}
-                  onClick={() => void handleRemoveAvatar()}
-                  className="text-[11px] font-semibold text-[#BE123C] hover:underline cursor-pointer"
-                >
-                  Remove photo
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleCopyCustomerId()}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3.5 py-2 text-xs font-bold text-[#111b21] hover:bg-[#F1F5F9] cursor-pointer"
-            >
-              {copiedId ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-[#0F4C5C]" />
-                  <span>Copied ID</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy ID</span>
-                </>
-              )}
-            </button>
-            {onOpenStoreOrders && (
-              <button
-                type="button"
-                onClick={onOpenStoreOrders}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
-              >
-                <Briefcase className="w-3.5 h-3.5" />
-                <span>Orders &amp; Bills</span>
-              </button>
-            )}
-          </div>
-        </section>
-
-        {(profileNotice || profileError) && (
-          <div
-            className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-2 ${
-              profileError
-                ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
-                : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
-            }`}
-          >
-            <span className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{profileError || profileNotice}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setProfileError('');
-                setProfileNotice('');
-              }}
-              className="cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Editable Customer Details (synced to clients/{customerId}) */}
-        <form
-          onSubmit={(e) => void handleSaveProfile(e)}
-          className="rounded-2xl border border-[#E5E7EB] bg-white p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h4 className="text-sm font-bold text-[#111b21]">
-                Profile Details
-              </h4>
-              <p className="text-xs text-[#667781]">
-                Synced directly to your Glamour Galleria customer account ({customer.id})
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-[#374151] mb-1">
-                Display Name
-              </label>
-              <input
-                type="text"
-                required
-                value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
-                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#374151] mb-1">
-                WhatsApp / Contact Number
-              </label>
-              <input
-                type="tel"
-                value={whatsappDraft}
-                onChange={(e) => setWhatsappDraft(e.target.value)}
-                placeholder="10-digit mobile number"
-                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-[#374151] mb-1">
-                Address
-              </label>
-              <input
-                type="text"
-                value={addressDraft}
-                onChange={(e) => setAddressDraft(e.target.value)}
-                placeholder="Street, area, landmark"
-                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#374151] mb-1">
-                City
-              </label>
-              <input
-                type="text"
-                value={cityDraft}
-                onChange={(e) => setCityDraft(e.target.value)}
-                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#374151] mb-1">
-                  State
-                </label>
-                <input
-                  type="text"
-                  value={stateDraft}
-                  onChange={(e) => setStateDraft(e.target.value)}
-                  className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#374151] mb-1">
-                  PIN Code
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={pinDraft}
-                  onChange={(e) => setPinDraft(e.target.value)}
-                  className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={savingProfile}
-              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#0F4C5C] px-5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
-            >
-              <Check className="w-4 h-4" />
-              <span>{savingProfile ? 'Saving...' : 'Save Profile Changes'}</span>
-            </button>
-          </div>
-        </form>
+        <GgProfileEditorForm
+          customer={customer}
+          onClientUpdated={onClientUpdated}
+          onOpenQrCard={onOpenQrCard}
+          onOpenQrScanner={onOpenQrScanner}
+          onOpenStoreOrders={onOpenStoreOrders}
+        />
 
         {/* Connected Contacts & Pending Requests */}
         <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden">
@@ -1314,11 +1792,17 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
   onSignOut,
 }) => {
   const [notice, setNotice] = useState('');
+  const [themeUploading, setThemeUploading] = useState(false);
+  const [themeError, setThemeError] = useState('');
+  const themeBgInputRef = useRef<HTMLInputElement | null>(null);
 
-  if (!panelKey || panelKey === 'settings') return null;
+  if (!panelKey || panelKey === 'settings' || panelKey === 'logout') return null;
 
-  const titleMap: Record<Exclude<GgFeaturePanelKey, null | 'settings'>, string> = {
-    advertise: 'Advertise & Promote',
+  const titleMap: Record<
+    Exclude<GgFeaturePanelKey, null | 'settings' | 'logout'>,
+    string
+  > = {
+    theme: 'Personal Theme & Background',
     'new-group': 'New Chat & Broadcast',
     communities: 'Shopper Communities',
     lists: 'Contact Lists',
@@ -1346,6 +1830,45 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
       setNotice(`${label} copied.`);
     } catch {
       setNotice(text);
+    }
+  };
+
+  const handleThemeImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setThemeError('');
+    setThemeUploading(true);
+    try {
+      const compressedDataUrl = await resizeImageFileToDataUrl(file, 1200, {
+        quality: 0.86,
+      });
+      const compressedFile = dataUrlToFile(
+        compressedDataUrl,
+        `gg-theme-${Date.now()}.jpg`
+      );
+      const record = await uploadMediaToCloudinary(compressedFile, {
+        role: 'customer',
+        appSource: 'glamour-galleria',
+        folder: 'glamour-galleria/gg-message/themes',
+        relatedEntityType: 'gg_chat',
+        relatedEntityId: customer.id,
+        uploadedByUid: customer.id,
+        allowedTypes: ['image'],
+      });
+      onUpdatePrefs({
+        appThemePreset: 'custom',
+        appThemeImageUrl: record.secureUrl,
+      });
+      setNotice('Personal theme wallpaper updated on your account.');
+    } catch (err) {
+      setThemeError(
+        formatApiError(err, 'Could not upload custom theme wallpaper.')
+      );
+    } finally {
+      setThemeUploading(false);
     }
   };
 
@@ -1388,7 +1911,121 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
             </div>
           )}
 
-          {(panelKey === 'advertise' || panelKey === 'social' || panelKey === 'invite') && (
+          {themeError && (
+            <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-semibold text-[#BE123C]">
+              {themeError}
+            </div>
+          )}
+
+          {panelKey === 'theme' && (
+            <div className="space-y-4">
+              <p className="text-xs text-[#54656f] leading-relaxed">
+                Customize your GG MESSAGE inbox and screen background. Changes are strictly saved for your own account view only.
+              </p>
+
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-[#111b21]">
+                  Color Theme Presets
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'classic', label: 'Classic White', swatch: 'bg-white border-[#D1D5DB]' },
+                      { id: 'teal', label: 'Teal Mist', swatch: 'bg-[#CCFBF1] border-[#0F4C5C]/40' },
+                      { id: 'rose', label: 'Rose Quartz', swatch: 'bg-[#FCE7F3] border-[#BE185D]/30' },
+                      { id: 'lavender', label: 'Lavender', swatch: 'bg-[#F3E8FF] border-[#7E22CE]/30' },
+                      { id: 'midnight', label: 'Midnight Slate', swatch: 'bg-[#0F172A] border-[#334155]' },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        onUpdatePrefs({ appThemePreset: preset.id });
+                        setNotice(`Applied ${preset.label} theme.`);
+                      }}
+                      className={`p-3 rounded-2xl border flex items-center gap-2.5 text-left cursor-pointer transition-colors ${
+                        prefs.appThemePreset === preset.id
+                          ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                          : 'border-[#E5E7EB] bg-white text-[#111b21] hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <span className={`w-5 h-5 rounded-full border shrink-0 ${preset.swatch}`} />
+                      <span className="text-xs font-bold truncate">{preset.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-[#111b21]">
+                      Custom Background Photo
+                    </div>
+                    <div className="text-[11px] text-[#667781]">
+                      Compressed (~80–100KB) via Cloudinary for crisp loading
+                    </div>
+                  </div>
+                </div>
+
+                {prefs.appThemeImageUrl && (
+                  <div className="relative h-28 rounded-xl overflow-hidden border border-[#E5E7EB]">
+                    <img
+                      src={prefs.appThemeImageUrl}
+                      alt="Custom theme wallpaper"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
+
+                <input
+                  ref={themeBgInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleThemeImageUpload(e)}
+                  className="sr-only"
+                />
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={themeUploading}
+                    onClick={() => themeBgInputRef.current?.click()}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+                  >
+                    {themeUploading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4" />
+                    )}
+                    <span>
+                      {themeUploading ? 'Uploading...' : 'Upload Background Photo'}
+                    </span>
+                  </button>
+
+                  {prefs.appThemeImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdatePrefs({
+                          appThemePreset: 'classic',
+                          appThemeImageUrl: '',
+                        });
+                        setNotice('Custom background removed.');
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-bold text-[#BE123C] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove Background</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {(panelKey === 'social' || panelKey === 'invite') && (
             <div className="space-y-3">
               <p className="text-xs text-[#54656f] leading-relaxed">
                 Share Glamour Galleria and GG MESSAGE with friends, shoppers, or on Facebook &amp; Instagram.
@@ -1405,14 +2042,16 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
                     type="button"
                     onClick={() =>
                       void handleCopyLink(
-                        `Chat & call with me on GG MESSAGE (${messengerUrl}). Search Customer ID: ${customer.id}`,
+                        `Chat & call with me on GG MESSAGE (${messengerUrl}). Handle: ${deriveDefaultGgHandle(
+                          customer
+                        )} (ID: ${customer.id})`,
                         'Invite message'
                       )
                     }
                     className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Invite Link &amp; ID</span>
+                    <span>Copy Invite Link &amp; Handle</span>
                   </button>
                   <a
                     href={storefrontUrl}

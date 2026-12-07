@@ -408,16 +408,32 @@ export function showGgIncomingCallNotification(
     }
 
     const callLabel = call.mode === 'video' ? 'Video Call' : 'Audio Call';
-    const notif = new window.Notification(
-      `Incoming GG MESSAGE ${callLabel}`,
-      {
-        body: `${call.callerName || 'Customer'} is calling you. Click to answer.`,
-        icon: call.callerAvatar || '/gg-message-logo.png',
-        badge: '/gg-message-logo.png',
-        tag: 'gg-incoming-call',
-        requireInteraction: true,
-      }
-    );
+    const title = `Incoming GG MESSAGE ${callLabel}`;
+    const options: NotificationOptions & { renotify?: boolean; vibrate?: number[] } = {
+      body: `${call.callerName || 'Customer'} is calling you. Tap to answer.`,
+      icon: call.callerAvatar || '/gg-message-logo.png',
+      badge: '/gg-message-192x192.png',
+      tag: 'gg-incoming-call',
+      requireInteraction: true,
+      renotify: true,
+      vibrate: [280, 120, 280],
+      data: { callId: call.id },
+    };
+
+    // Prefer ServiceWorkerRegistration.showNotification (required on Android Chrome / WebAPK)
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg && typeof reg.showNotification === 'function') {
+            return reg.showNotification(title, options);
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
+
+    const notif = new window.Notification(title, options);
 
     notif.onclick = () => {
       try {
@@ -446,6 +462,29 @@ export function showGgIncomingCallNotification(
 }
 
 export function closeGgIncomingCallNotification(callId?: string): void {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker
+      .getRegistration()
+      .then((reg) =>
+        reg?.getNotifications
+          ? reg.getNotifications({ tag: 'gg-incoming-call' })
+          : []
+      )
+      .then((list) => {
+        for (const n of list || []) {
+          try {
+            const notifCallId = (n.data as { callId?: string } | undefined)?.callId;
+            if (!callId || !notifCallId || notifCallId === callId) {
+              n.close();
+            }
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => undefined);
+  }
+
   if (callId) {
     const notif = activeCallNotifications.get(callId);
     if (notif) {

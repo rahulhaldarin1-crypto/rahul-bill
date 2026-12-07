@@ -9,6 +9,7 @@
   "orientation": "portrait-primary",
   "background_color": "#FDF9FC",
   "theme_color": "#7E22CE",
+  "prefer_related_applications": false,
   "categories": ["shopping", "lifestyle", "fashion"],
   "icons": [
     {

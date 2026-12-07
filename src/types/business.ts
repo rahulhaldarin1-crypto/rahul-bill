@@ -337,6 +337,9 @@ export interface Client {
   pinCode: string;
   detectedCountry?: string;
   profilePhotoDataUrl?: string;
+  ggHandle?: string;
+  ggBlockedPeerIds?: string[];
+  ggMutedPeerIds?: string[];
   passwordHash?: string;
   passwordSalt?: string;
   runningPasswordEnc?: string;
@@ -948,7 +951,9 @@ export interface SentMailRecord {
 export interface CustomerChatPeer {
   id: string;
   name: string;
+  ggHandle?: string;
   profilePhotoDataUrl?: string;
+  address?: string;
   city?: string;
   state?: string;
   phoneTail?: string;

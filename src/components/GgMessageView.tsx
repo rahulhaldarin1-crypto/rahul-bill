@@ -2,23 +2,30 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Ban,
   Bell,
+  BellOff,
   Camera,
   Check,
+  ChevronRight,
   Contact,
   Copy,
+  Download,
+  ExternalLink,
+  Flag,
   Image as ImageIcon,
   Laptop,
+  Link2,
   Loader2,
   LogOut,
   Maximize2,
-  Megaphone,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   MicOff,
   Minimize2,
   MoreVertical,
+  Palette,
   Pause,
   Phone,
   PhoneCall,
@@ -28,9 +35,11 @@ import {
   Play,
   QrCode,
   RefreshCw,
+  ScanLine,
   Search,
   Send,
   Settings,
+  ShoppingBag,
   Sparkles,
   Star,
   SwitchCamera,
@@ -57,10 +66,14 @@ import {
   GgChatThread,
   GgConnectionRecord,
   MediaResourceType,
+  Product,
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
 import {
+  deriveDefaultGgHandle,
+  formatCurrency,
   formatDateDDMMYYYY,
+  formatGgHandle,
   resizeImageFileToDataUrl,
 } from '../utils/calculations';
 import {
@@ -84,14 +97,19 @@ import {
   stopGgIncomingRingtone,
   unlockGgAudio,
 } from '../utils/ggRingtone';
+import { requestUserMediaStream } from '../utils/mediaPermissions';
+import { isProductBoostActive } from '../utils/smartDiscovery';
 import { CustomerAvatar } from './CustomerAvatar';
 import {
+  GgAppThemePreset,
+  GgChatThemePreset,
   GgCustomerProfileScreen,
   GgFeaturePanelKey,
   GgFeaturePanelModal,
   GgMessageUserPrefs,
   GgOverflowMenu,
   GgOverflowMenuAction,
+  GgProfileEditorForm,
   GgQrCardModal,
   GgSettingsScreen,
   GgSettingsSectionId,
@@ -146,6 +164,8 @@ interface GgMessageViewProps {
   onContinueAsGuest?: () => Promise<void> | void;
   standaloneMode?: boolean;
   storefrontUrl?: string;
+  allProducts?: Product[];
+  onOpenStoreProduct?: (product: Product) => void;
   onOpenProfile?: () => void;
   onClientUpdated?: (updated: Client) => void;
   onSignOut?: () => void;
@@ -183,35 +203,6 @@ function formatDurationClock(totalSec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function mapMediaPermissionError(err: unknown, mode: GgCallMode): string {
-  const name =
-    err && typeof err === 'object' && 'name' in err
-      ? String((err as { name?: unknown }).name || '')
-      : '';
-  const msg = err instanceof Error ? err.message : String(err || '');
-  if (
-    name === 'NotAllowedError' ||
-    name === 'PermissionDeniedError' ||
-    msg.toLowerCase().includes('permission')
-  ) {
-    return mode === 'video'
-      ? 'Camera & microphone permission was denied. Please allow camera and microphone access in your browser settings and try again.'
-      : 'Microphone permission was denied. Please allow microphone access in your browser settings and try again.';
-  }
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-    return mode === 'video'
-      ? 'No camera or microphone was detected on this device.'
-      : 'No microphone was detected on this device.';
-  }
-  if (name === 'NotReadableError' || name === 'TrackStartError') {
-    return 'Your camera or microphone is currently being used by another app or tab.';
-  }
-  if (name === 'OverconstrainedError') {
-    return 'Requested camera resolution is not supported on this device.';
-  }
-  return msg || 'Could not access microphone or camera for calling.';
-}
-
 function getPeerFromThread(
   thread: GgChatThread,
   myId: string,
@@ -226,6 +217,7 @@ function getPeerFromThread(
       fromDir?.name ||
       (isParticipantA ? thread.participantBName : thread.participantAName) ||
       'Customer',
+    ggHandle: fromDir?.ggHandle,
     profilePhotoDataUrl:
       fromDir?.profilePhotoDataUrl ||
       (isParticipantA ? thread.participantBAvatar : thread.participantAAvatar),
@@ -440,6 +432,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   onContinueAsGuest,
   standaloneMode = false,
   storefrontUrl = 'https://glamourgalleria.top',
+  allProducts = [],
+  onOpenStoreProduct,
   onOpenProfile,
   onClientUpdated,
   onSignOut,
@@ -451,10 +445,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [chatFilter, setChatFilter] = useState<'all' | 'unread'>('all');
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrModalTab, setQrModalTab] = useState<'my-code' | 'scan-code'>('my-code');
   const [featurePanelKey, setFeaturePanelKey] =
     useState<GgFeaturePanelKey>(null);
   const [userPrefs, setUserPrefs] = useState<GgMessageUserPrefs>(() =>
-    readGgUserPrefs()
+    readGgUserPrefs(loggedInCustomer?.id)
   );
   const [starredMessages, setStarredMessages] = useState<
     GgStarredMessageItem[]
@@ -463,6 +458,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [knownPeersMap, setKnownPeersMap] = useState<
     Record<string, CustomerChatPeer>
   >({});
+
+  // Boosted Updates Feed
+  const [remoteBoostedProducts, setRemoteBoostedProducts] = useState<Product[]>([]);
+  const [boostedLoading, setBoostedLoading] = useState(false);
+
+  // Active Chat Header Menu & Action Modals
+  const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const [chatMenuMoreOpen, setChatMenuMoreOpen] = useState(false);
+  const [contactProfileOpen, setContactProfileOpen] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatMediaDrawerOpen, setChatMediaDrawerOpen] = useState(false);
+  const [chatThemeModalOpen, setChatThemeModalOpen] = useState(false);
+  const [chatThemeUploading, setChatThemeUploading] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [chatToast, setChatToast] = useState('');
 
   const [threads, setThreads] = useState<GgChatThread[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
@@ -473,7 +486,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     null
   );
   const [searchText, setSearchText] = useState('');
-  const [copiedOwnId, setCopiedOwnId] = useState(false);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [activePeerOverride, setActivePeerOverride] =
@@ -545,6 +557,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const chatThemeInputRef = useRef<HTMLInputElement | null>(null);
   const cameraQuickInputRef = useRef<HTMLInputElement | null>(null);
   const contactFileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesScrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -552,6 +565,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const prevThreadsUnreadRef = useRef<Map<string, number>>(new Map());
   const activeMessagesInitializedRef = useRef(false);
   const seenActiveMessageIdsRef = useRef<Set<string>>(new Set());
+  const lastCallAttemptRef = useRef<{ mode: GgCallMode; peer: CustomerChatPeer } | null>(null);
+  const handledDeepLinkRef = useRef(false);
 
   // Voice Note MediaRecorder Refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -690,10 +705,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     if (activeCall || callPhase !== 'idle') return null;
     return (
       incomingCalls.find(
-        (c) => c.status === 'ringing' && !dismissedCallIds.includes(c.id)
+        (c) =>
+          c.status === 'ringing' &&
+          !dismissedCallIds.includes(c.id) &&
+          !userPrefs.blockedPeerIds.includes(c.callerId)
       ) || null
     );
-  }, [incomingCalls, activeCall, callPhase, dismissedCallIds]);
+  }, [incomingCalls, activeCall, callPhase, dismissedCallIds, userPrefs.blockedPeerIds]);
 
   // Audible incoming call ringtone coordination
   useEffect(() => {
@@ -732,6 +750,40 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     },
     [myId]
   );
+
+  // Reload strictly per-user preferences whenever logged-in user changes
+  useEffect(() => {
+    setUserPrefs(readGgUserPrefs(myId || undefined));
+  }, [myId]);
+
+  useEffect(() => {
+    if (!chatToast) return;
+    const timer = window.setTimeout(() => setChatToast(''), 2800);
+    return () => window.clearTimeout(timer);
+  }, [chatToast]);
+
+  // Load boosted products for Updates tab (works on both storefront & message.glamourgalleria.top)
+  const loadBoostedUpdates = useCallback(async () => {
+    setBoostedLoading(true);
+    try {
+      const list = await api.fetchBoostedProducts();
+      setRemoteBoostedProducts(list);
+    } catch {
+      // Keep storefront allProducts fallback if direct query fails
+    } finally {
+      setBoostedLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBoostedUpdates();
+  }, [loadBoostedUpdates]);
+
+  useEffect(() => {
+    if (bottomTab === 'updates') {
+      void loadBoostedUpdates();
+    }
+  }, [bottomTab, loadBoostedUpdates]);
 
   // Load initial customer directory & synced phone contacts once signed in
   useEffect(() => {
@@ -830,7 +882,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               Number(t.unreadCountByUser?.[myId]) || 0
             );
             const prevUnread = prevThreadsUnreadRef.current.get(t.id) ?? 0;
+            const peerIdForThread =
+              t.participantAId === myId ? t.participantBId : t.participantAId;
+            const peerMutedOrBlocked =
+              userPrefs.mutedPeerIds.includes(peerIdForThread) ||
+              userPrefs.blockedPeerIds.includes(peerIdForThread);
             if (
+              !peerMutedOrBlocked &&
               nextUnread > prevUnread &&
               t.id !== activeThreadIdRef.current
             ) {
@@ -851,7 +909,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     );
     return () => unsub();
-  }, [myId]);
+  }, [myId, userPrefs.mutedPeerIds, userPrefs.blockedPeerIds]);
 
   // Real-time messages subscription for selected thread (plays chime on new incoming message)
   useEffect(() => {
@@ -876,7 +934,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           for (const m of nextMessages) {
             if (!seenActiveMessageIdsRef.current.has(m.id)) {
               seenActiveMessageIdsRef.current.add(m.id);
-              if (m.senderId !== myId && m.type !== 'call') {
+              const senderSilenced =
+                userPrefs.mutedPeerIds.includes(m.senderId) ||
+                userPrefs.blockedPeerIds.includes(m.senderId);
+              if (!senderSilenced && m.senderId !== myId && m.type !== 'call') {
                 incomingArrived = true;
               }
             }
@@ -895,7 +956,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     );
     void api.markGgChatThreadRead(activeThreadId, myId);
     return () => unsub();
-  }, [activeThreadId, myId]);
+  }, [activeThreadId, myId, userPrefs.mutedPeerIds, userPrefs.blockedPeerIds]);
 
   // Clear unread counter when new messages arrive in active thread
   useEffect(() => {
@@ -1208,36 +1269,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   }, []);
 
   const acquireLocalMedia = useCallback(async (mode: GgCallMode) => {
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function'
-    ) {
-      throw new Error(
-        'Audio and video calling require a secure HTTPS browser with microphone/camera support.'
-      );
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video:
-          mode === 'video'
-            ? {
-                facingMode: 'user',
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              }
-            : false,
-      });
-      return stream;
-    } catch (err) {
-      throw new Error(mapMediaPermissionError(err, mode));
-    }
+    return requestUserMediaStream(mode);
   }, []);
 
   const setupPeerConnection = useCallback(
@@ -1410,6 +1442,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const targetPeer = explicitPeer || activePeer;
     if (!loggedInCustomer || !targetPeer) return;
     if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
+    if (userPrefs.blockedPeerIds.includes(targetPeer.id)) {
+      setCallError(`${targetPeer.name} is blocked. Unblock them to place a call.`);
+      return;
+    }
+
+    lastCallAttemptRef.current = { mode, peer: targetPeer };
 
     if (explicitPeer) {
       setActivePeerOverride(explicitPeer);
@@ -1430,6 +1468,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     callRoleRef.current = 'caller';
 
     try {
+      // CRITICAL: capture media synchronously on the tap/click gesture BEFORE any Firestore I/O
+      const localStream = await acquireLocalMedia(mode);
+      localStreamRef.current = localStream;
+
       const matchingThread =
         (activeThread &&
           (activeThread.participantAId === targetPeer.id ||
@@ -1446,7 +1488,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setActiveThreadId(matchingThread.id);
       const thread = matchingThread;
 
-      const localStream = await acquireLocalMedia(mode);
       const callIdRef = { id: '' };
       const pc = setupPeerConnection(localStream, 'caller', callIdRef);
 
@@ -1522,6 +1563,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         return;
       }
 
+      lastCallAttemptRef.current = {
+        mode: incoming.mode,
+        peer: {
+          id: incoming.callerId,
+          name: incoming.callerName,
+          profilePhotoDataUrl: incoming.callerAvatar,
+        },
+      };
+
       const defaultLoudspeaker = incoming.mode === 'video';
       isLoudspeakerRef.current = defaultLoudspeaker;
       setIsLoudspeaker(defaultLoudspeaker);
@@ -1540,7 +1590,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       });
 
       try {
+        // CRITICAL: capture media synchronously on the click/tap gesture first
         const localStream = await acquireLocalMedia(incoming.mode);
+        localStreamRef.current = localStream;
+
         const callIdRef = { id: incoming.id };
         const pc = setupPeerConnection(localStream, 'callee', callIdRef);
 
@@ -1990,13 +2043,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      const stream = await requestUserMediaStream('audio');
 
       const candidateTypes = [
         'audio/webm;codecs=opus',
@@ -2045,7 +2092,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     } catch (err) {
       stopVoiceMicStream();
       setIsRecordingVoice(false);
-      setChatError(mapMediaPermissionError(err, 'audio'));
+      setChatError(formatApiError(err, 'Could not record voice note.'));
     }
   };
 
@@ -2268,27 +2315,52 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   };
 
-  const handleCopyOwnId = async () => {
-    if (!loggedInCustomer?.id) return;
-    try {
-      await navigator.clipboard.writeText(loggedInCustomer.id);
-      setCopiedOwnId(true);
-      window.setTimeout(() => setCopiedOwnId(false), 2000);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
   const handleUpdateUserPrefs = useCallback(
     (patch: Partial<GgMessageUserPrefs>) => {
       setUserPrefs((prev) => {
         const next = { ...prev, ...patch };
-        writeGgUserPrefs(next);
+        writeGgUserPrefs(next, myId || undefined);
         return next;
       });
     },
-    []
+    [myId]
   );
+
+  // Open chat directly when visiting via ?gg_chat=<id>&handle=<handle>
+  useEffect(() => {
+    if (!myId || handledDeepLinkRef.current || typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const ggChatParam = (
+      params.get('gg_chat') ||
+      params.get('handle') ||
+      ''
+    ).trim();
+    if (!ggChatParam) return;
+    handledDeepLinkRef.current = true;
+    void api
+      .findGgMessagePeerByHandleOrId(myId, ggChatParam)
+      .then((peer) => {
+        if (peer) {
+          setActivePeerOverride(peer);
+          setInboxSubView('main');
+          void api
+            .getOrCreateGgChatThread(
+              {
+                id: myId,
+                name: loggedInCustomer?.name || 'Customer',
+                profilePhotoDataUrl: loggedInCustomer?.profilePhotoDataUrl,
+              },
+              peer
+            )
+            .then((th) => setActiveThreadId(th.id))
+            .catch(() => undefined);
+          setChatToast(`Opened chat with ${peer.name}`);
+        }
+      })
+      .catch(() => undefined);
+  }, [myId, loggedInCustomer?.name, loggedInCustomer?.profilePhotoDataUrl]);
 
   const persistStarred = useCallback(
     (items: GgStarredMessageItem[]) => {
@@ -2410,12 +2482,45 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setInboxSubView('settings');
       return;
     }
+    if (action === 'logout') {
+      onSignOut?.();
+      return;
+    }
     setFeaturePanelKey(action);
   };
 
   const handleSelectSettingsSection = (section: GgSettingsSectionId) => {
     setFeaturePanelKey(section);
   };
+
+  const boostedUpdatesFeed = useMemo<Product[]>(() => {
+    const merged = new Map<string, Product>();
+    for (const p of remoteBoostedProducts) {
+      if (isProductBoostActive(p)) merged.set(p.id, p);
+    }
+    for (const p of allProducts) {
+      if (isProductBoostActive(p) && p.sellerApprovalStatus !== 'rejected') {
+        merged.set(p.id, p);
+      }
+    }
+    const list = Array.from(merged.values()).sort((a, b) => {
+      const pctDiff = (Number(b.boostPercentage) || 0) - (Number(a.boostPercentage) || 0);
+      if (pctDiff !== 0) return pctDiff;
+      const lvlDiff = (Number(b.boostLevel) || 0) - (Number(a.boostLevel) || 0);
+      if (lvlDiff !== 0) return lvlDiff;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+    const q = searchText.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        String(p.category || '').toLowerCase().includes(q) ||
+        String(p.subCategory || '').toLowerCase().includes(q) ||
+        String(p.sellerName || '').toLowerCase().includes(q) ||
+        String(p.productNumber || '').toLowerCase().includes(q)
+    );
+  }, [remoteBoostedProducts, allProducts, searchText]);
 
   const filteredThreads = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -2430,6 +2535,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       return (
         peer.name.toLowerCase().includes(q) ||
         peer.id.toLowerCase().includes(q) ||
+        Boolean(peer.ggHandle?.toLowerCase().includes(q)) ||
         Boolean(peer.savedContactName?.toLowerCase().includes(q)) ||
         Boolean(peer.email?.toLowerCase().includes(q)) ||
         Boolean(qDigits.length >= 4 && peer.phoneTail && peer.phoneTail.includes(qDigits.slice(-4))) ||
@@ -2455,6 +2561,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.id.toLowerCase().includes(q) ||
+        Boolean(p.ggHandle?.toLowerCase().includes(q)) ||
         Boolean(p.savedContactName?.toLowerCase().includes(q)) ||
         Boolean(p.email?.toLowerCase().includes(q))
     );
@@ -2834,12 +2941,245 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         ? 'bg-[#e2e8f0]'
         : 'bg-[#efeae2]';
 
+  const activeThreadTheme = activeThreadId
+    ? userPrefs.chatThemesByThread[activeThreadId]
+    : undefined;
+
+  const effectiveChatBgClass =
+    activeThreadTheme?.preset === 'pearl'
+      ? 'bg-[#FDF9FC]'
+      : activeThreadTheme?.preset === 'slate'
+        ? 'bg-[#e2e8f0]'
+        : activeThreadTheme?.preset === 'mint'
+          ? 'bg-[#ecfdf5]'
+          : activeThreadTheme?.preset === 'night'
+            ? 'bg-[#0f172a]'
+            : chatWallpaperClass;
+
+  const inboxHeaderThemeClass =
+    userPrefs.appThemePreset === 'midnight'
+      ? 'bg-[#0F172A] text-white border-[#1E293B]'
+      : userPrefs.appThemePreset === 'teal'
+        ? 'bg-[#F0FDFA] border-[#CCFBF1]'
+        : userPrefs.appThemePreset === 'rose'
+          ? 'bg-[#FFF1F2] border-[#FECDD3]'
+          : userPrefs.appThemePreset === 'lavender'
+            ? 'bg-[#FAF5FF] border-[#E9D5FF]'
+            : userPrefs.appThemePreset === 'custom' && userPrefs.appThemeImageUrl
+              ? 'bg-white/85 backdrop-blur-xs border-[#E5E7EB]'
+              : 'bg-white border-[#E5E7EB]';
+
+  const inboxShellSurfaceClass =
+    userPrefs.appThemePreset === 'teal'
+      ? 'bg-[#F0FDFA]'
+      : userPrefs.appThemePreset === 'rose'
+        ? 'bg-[#FFF1F2]'
+        : userPrefs.appThemePreset === 'lavender'
+          ? 'bg-[#FAF5FF]'
+          : userPrefs.appThemePreset === 'midnight'
+            ? 'bg-[#F1F5F9]'
+            : 'bg-white';
+
   const chatTextSizeClass =
     userPrefs.textSize === 'compact'
       ? 'text-xs sm:text-[13px]'
       : userPrefs.textSize === 'large'
         ? 'text-base sm:text-[17px]'
         : 'text-[13.5px] sm:text-sm';
+
+  const isPeerMuted = Boolean(
+    activePeer && userPrefs.mutedPeerIds.includes(activePeer.id)
+  );
+  const isPeerBlocked = Boolean(
+    activePeer && userPrefs.blockedPeerIds.includes(activePeer.id)
+  );
+  const activeClearedAtIso = activeThreadId
+    ? userPrefs.clearedAtByThread[activeThreadId] || ''
+    : '';
+
+  const threadMessagesAfterClear = useMemo(() => {
+    if (!activeClearedAtIso) return messages;
+    return messages.filter((m) => m.createdAt > activeClearedAtIso);
+  }, [messages, activeClearedAtIso]);
+
+  const visibleChatMessages = useMemo(() => {
+    const q = chatSearchQuery.trim().toLowerCase();
+    if (!q || !chatSearchOpen) return threadMessagesAfterClear;
+    return threadMessagesAfterClear.filter((m) =>
+      String(m.text || '').toLowerCase().includes(q)
+    );
+  }, [threadMessagesAfterClear, chatSearchOpen, chatSearchQuery]);
+
+  const sharedChatMedia = useMemo(
+    () =>
+      threadMessagesAfterClear.filter(
+        (m) =>
+          Boolean(m.mediaUrl) &&
+          m.type !== 'audio' &&
+          !(m.type === 'video' && m.callMode === 'audio')
+      ),
+    [threadMessagesAfterClear]
+  );
+
+  const sharedChatAudio = useMemo(
+    () =>
+      threadMessagesAfterClear.filter(
+        (m) =>
+          Boolean(m.mediaUrl) &&
+          (m.type === 'audio' || (m.type === 'video' && m.callMode === 'audio'))
+      ),
+    [threadMessagesAfterClear]
+  );
+
+  const sharedChatLinks = useMemo(() => {
+    const urlRegex = /(https?:\/\/[^\s]+)/gi;
+    const links: Array<{ id: string; url: string; createdAt: string }> = [];
+    for (const m of threadMessagesAfterClear) {
+      const matches = String(m.text || '').match(urlRegex) || [];
+      for (const url of matches) {
+        links.push({ id: `${m.id}-${links.length}`, url, createdAt: m.createdAt });
+      }
+    }
+    return links;
+  }, [threadMessagesAfterClear]);
+
+  const handleToggleMutePeer = () => {
+    if (!activePeer) return;
+    const already = userPrefs.mutedPeerIds.includes(activePeer.id);
+    const nextMuted = already
+      ? userPrefs.mutedPeerIds.filter((id) => id !== activePeer.id)
+      : [...userPrefs.mutedPeerIds, activePeer.id];
+    handleUpdateUserPrefs({ mutedPeerIds: nextMuted });
+    setChatToast(
+      already
+        ? `Unmuted notifications for ${activePeer.name}.`
+        : `Muted notifications for ${activePeer.name}.`
+    );
+  };
+
+  const handleToggleBlockPeer = () => {
+    if (!activePeer) return;
+    const already = userPrefs.blockedPeerIds.includes(activePeer.id);
+    const nextBlocked = already
+      ? userPrefs.blockedPeerIds.filter((id) => id !== activePeer.id)
+      : [...userPrefs.blockedPeerIds, activePeer.id];
+    handleUpdateUserPrefs({ blockedPeerIds: nextBlocked });
+    setChatToast(
+      already
+        ? `Unblocked ${activePeer.name}.`
+        : `Blocked ${activePeer.name}. Calls and alerts from this contact are muted.`
+    );
+  };
+
+  const handleClearActiveChat = () => {
+    if (!activeThreadId) return;
+    handleUpdateUserPrefs({
+      clearedAtByThread: {
+        ...userPrefs.clearedAtByThread,
+        [activeThreadId]: new Date().toISOString(),
+      },
+    });
+    setChatToast('Chat cleared from your view.');
+  };
+
+  const handleExportActiveChat = () => {
+    if (!activePeer) return;
+    const lines = threadMessagesAfterClear.map((m) => {
+      const who = m.senderId === myId ? loggedInCustomer?.name || 'Me' : activePeer.name;
+      const body = [m.text, m.mediaUrl].filter(Boolean).join(' ');
+      return `[${formatChatTimestamp(m.createdAt)}] ${who}: ${body}`;
+    });
+    const content =
+      lines.length > 0
+        ? lines.join('\n')
+        : `GG MESSAGE chat with ${activePeer.name} (no visible messages)`;
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gg-chat-${activePeer.name.replace(/[^a-z0-9_-]/gi, '_')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setChatToast(`Exported chat with ${activePeer.name}.`);
+  };
+
+  const handleAddChatShortcut = async () => {
+    if (!activePeer) return;
+    const handle = formatGgHandle(activePeer.ggHandle, activePeer.name, activePeer.id);
+    const base = 'https://message.glamourgalleria.top';
+    const link = `${base}/?gg_chat=${encodeURIComponent(
+      activePeer.id
+    )}&handle=${encodeURIComponent(handle)}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setChatToast(`Direct chat shortcut copied for ${handle}.`);
+    } catch {
+      setChatToast(`Shortcut link: ${link}`);
+    }
+  };
+
+  const handleUploadChatThemePhoto = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeThreadId || !loggedInCustomer) return;
+    setChatThemeUploading(true);
+    try {
+      const compressedDataUrl = await resizeImageFileToDataUrl(file, 1200, {
+        quality: 0.86,
+      });
+      const compressedFile = dataUrlToFile(
+        compressedDataUrl,
+        `gg-chat-theme-${Date.now()}.jpg`
+      );
+      const record = await uploadMediaToCloudinary(compressedFile, {
+        role: 'customer',
+        appSource: 'glamour-galleria',
+        folder: 'glamour-galleria/gg-message/themes',
+        relatedEntityType: 'gg_chat',
+        relatedEntityId: activeThreadId,
+        uploadedByUid: loggedInCustomer.id,
+        allowedTypes: ['image'],
+      });
+      handleUpdateUserPrefs({
+        chatThemesByThread: {
+          ...userPrefs.chatThemesByThread,
+          [activeThreadId]: {
+            ...(userPrefs.chatThemesByThread[activeThreadId] || {}),
+            imageUrl: record.secureUrl,
+          },
+        },
+      });
+      setChatToast('Custom chat wallpaper updated for this conversation.');
+    } catch (err) {
+      setChatError(formatApiError(err, 'Could not upload chat wallpaper.'));
+    } finally {
+      setChatThemeUploading(false);
+    }
+  };
+
+  const handleSubmitPeerReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loggedInCustomer || !activePeer || reportBusy) return;
+    setReportBusy(true);
+    try {
+      await api.submitGgPeerReport({
+        reporter: loggedInCustomer,
+        peer: activePeer,
+        reason: reportReason.trim() || 'Inappropriate behavior or spam',
+      });
+      setReportModalOpen(false);
+      setReportReason('');
+      setChatToast(`Report submitted for ${activePeer.name}.`);
+    } catch (err) {
+      setChatError(formatApiError(err, 'Could not submit report right now.'));
+    } finally {
+      setReportBusy(false);
+    }
+  };
 
   const renderDirectPeerRow = (
     peer: CustomerChatPeer,
@@ -3062,115 +3402,75 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         className="sr-only"
       />
 
-      {/* Compact Top Utility Row */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-        {standaloneMode ? (
-          <a
-            href={storefrontUrl}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#374151] hover:border-[#0F4C5C] hover:text-[#0F4C5C] whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Glamour Galleria Shop</span>
-          </a>
-        ) : (
-          <button
-            type="button"
-            onClick={onBackToShop}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#374151] hover:border-[#0F4C5C] hover:text-[#0F4C5C] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Shop</span>
-          </button>
+      {/* Main GG MESSAGE Shell (Screen 1 Inbox / Screen 2 Menu / Screen 3 Settings / Screen 4 Profile) */}
+      <div
+        className={`relative flex-1 min-h-0 flex flex-col rounded-2xl sm:rounded-3xl border border-[#E5E7EB] shadow-sm overflow-hidden ${inboxShellSurfaceClass}`}
+      >
+        {userPrefs.appThemePreset === 'custom' && userPrefs.appThemeImageUrl && (
+          <>
+            <img
+              src={userPrefs.appThemeImageUrl}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-white/80 backdrop-blur-[2px] pointer-events-none"
+            />
+          </>
         )}
 
-        <div className="flex items-center gap-2">
-          {loggedInCustomer ? (
-            <div className="flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1">
-              <button
-                type="button"
-                onClick={() => setInboxSubView('profile')}
-                title="View Customer Profile"
-                className="flex items-center gap-2 min-w-0 text-left cursor-pointer hover:opacity-85"
-              >
-                <CustomerAvatar
-                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
-                  name={loggedInCustomer.name}
-                  size={24}
-                />
-                <div className="min-w-0 text-left">
-                  <div className="text-xs font-bold text-[#111b21] truncate max-w-[120px] sm:max-w-[160px]">
-                    {loggedInCustomer.name}
-                  </div>
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyOwnId}
-                title={`Copy ID: ${loggedInCustomer.id}`}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#F0FDFA] border border-[#CCFBF1] px-2 py-1 text-[10px] font-semibold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer shrink-0"
-              >
-                {copiedOwnId ? (
-                  <>
-                    <Check className="w-3 h-3" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" />
-                    <span>{loggedInCustomer.id}</span>
-                  </>
-                )}
-              </button>
-              {standaloneMode && onSignOut && (
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  title="Sign out"
-                  aria-label="Sign out"
-                  className="inline-flex items-center justify-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] p-1 text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer shrink-0"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 shrink-0">
-              {standaloneMode && <PWAInstallButton variant="header-chip" />}
-              <button
-                type="button"
-                onClick={onRequestSignIn}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#0c3e4b] whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Sign In</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Main GG MESSAGE Shell (Screen 1 Inbox / Screen 2 Menu / Screen 3 Settings / Screen 4 Profile) */}
-      <div className="flex-1 min-h-0 flex flex-col rounded-2xl sm:rounded-3xl border border-[#E5E7EB] bg-white shadow-sm overflow-hidden">
-        {(chatError || callError) && (
-          <div className="mx-3 sm:mx-5 mt-2.5 shrink-0 flex items-center justify-between gap-2 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-medium text-[#BE123C]">
-            <span>{callError || chatError}</span>
+        {chatToast && (
+          <div className="relative z-20 mx-3 sm:mx-5 mt-2.5 shrink-0 flex items-center justify-between gap-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2 text-xs font-semibold text-[#047857]">
+            <span className="truncate">{chatToast}</span>
             <button
               type="button"
-              onClick={() => {
-                setChatError('');
-                setCallError('');
-              }}
-              aria-label="Dismiss alert"
-              className="p-0.5 text-[#BE123C] hover:opacity-75 cursor-pointer"
+              onClick={() => setChatToast('')}
+              aria-label="Dismiss notice"
+              className="p-0.5 text-[#047857] hover:opacity-75 cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         )}
 
+        {(chatError || callError) && (
+          <div className="relative z-20 mx-3 sm:mx-5 mt-2.5 shrink-0 flex items-center justify-between gap-2 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-xs font-medium text-[#BE123C]">
+            <span className="flex-1 min-w-0">{callError || chatError}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {callError && lastCallAttemptRef.current && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const attempt = lastCallAttemptRef.current;
+                    if (!attempt) return;
+                    setCallError('');
+                    void startOutgoingCall(attempt.mode, attempt.peer);
+                  }}
+                  className="rounded-lg bg-[#BE123C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9F1239] cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setChatError('');
+                  setCallError('');
+                }}
+                aria-label="Dismiss alert"
+                className="p-0.5 text-[#BE123C] hover:opacity-75 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {!loggedInCustomer ? (
           /* Guest Gate */
-          <div className="flex-1 min-h-0 overflow-y-auto p-6 sm:p-12 flex flex-col items-center justify-center text-center space-y-4">
+          <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-6 sm:p-12 flex flex-col items-center justify-center text-center space-y-4">
             <img
               src="/gg-message-logo.png"
               alt="GG MESSAGE"
@@ -3223,6 +3523,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   </span>
                 </button>
               )}
+              {standaloneMode && (
+                <a
+                  href={storefrontUrl}
+                  className="inline-flex items-center gap-1.5 pt-1 text-xs font-semibold text-[#0F4C5C] hover:underline"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Visit Glamour Galleria Shop</span>
+                </a>
+              )}
             </div>
           </div>
         ) : inboxSubView === 'settings' ? (
@@ -3238,8 +3547,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               stepBackInsideGgMessage(() => setInboxSubView('main'))
             }
             onOpenCustomerProfile={() => setInboxSubView('profile')}
-            onOpenQrCard={() => setQrModalOpen(true)}
-            onOpenNewContact={() => setInboxSubView('new-chat')}
+            onOpenQrCard={() => {
+              setQrModalTab('my-code');
+              setQrModalOpen(true);
+            }}
+            onOpenQrScanner={() => {
+              setQrModalTab('scan-code');
+              setQrModalOpen(true);
+            }}
             onSelectSection={handleSelectSettingsSection}
           />
         ) : inboxSubView === 'profile' ? (
@@ -3265,7 +3580,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               void handleRespondConnection(conn, decision, peer)
             }
             onOpenDirectory={() => setInboxSubView('new-chat')}
-            onOpenQrCard={() => setQrModalOpen(true)}
+            onOpenQrCard={() => {
+              setQrModalTab('my-code');
+              setQrModalOpen(true);
+            }}
+            onOpenQrScanner={() => {
+              setQrModalTab('scan-code');
+              setQrModalOpen(true);
+            }}
             onOpenStoreOrders={onOpenProfile}
             onSignOut={onSignOut}
           />
@@ -3336,11 +3658,19 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           </div>
         ) : (
           /* SCREEN 1: WHATSAPP-STYLE INBOX & 4-TAB NAVIGATION */
-          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[390px_1fr] overflow-hidden">
+          <div className="relative z-10 flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[390px_1fr] overflow-hidden">
             {/* Screen 1 Left / Mobile Full-Screen Inbox */}
-            <section className="relative border-r border-[#E5E7EB] bg-white flex flex-col h-full min-h-0 overflow-hidden">
+            <section
+              className={`relative border-r border-[#E5E7EB] flex flex-col h-full min-h-0 overflow-hidden ${
+                userPrefs.appThemePreset === 'custom' && userPrefs.appThemeImageUrl
+                  ? 'bg-white/75'
+                  : 'bg-transparent'
+              }`}
+            >
               {/* Screen 1 Top Header: Logo + Title + Camera Shortcut + ⋮ Menu */}
-              <header className="relative shrink-0 h-14 px-3.5 border-b border-[#E5E7EB] bg-white flex items-center justify-between gap-2">
+              <header
+                className={`relative shrink-0 h-14 px-3.5 border-b flex items-center justify-between gap-2 ${inboxHeaderThemeClass}`}
+              >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <img
                     src="/gg-message-logo.png"
@@ -3348,7 +3678,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     className="w-9 h-9 rounded-full object-cover border border-[#0F4C5C]/20 bg-white shrink-0"
                   />
                   <div className="min-w-0">
-                    <h1 className="text-lg font-bold tracking-tight text-[#0F4C5C] truncate leading-none">
+                    <h1
+                      className={`text-lg font-bold tracking-tight truncate leading-none ${
+                        userPrefs.appThemePreset === 'midnight'
+                          ? 'text-white'
+                          : 'text-[#0F4C5C]'
+                      }`}
+                    >
                       GG MESSAGE
                     </h1>
                   </div>
@@ -3361,7 +3697,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     onClick={() => cameraQuickInputRef.current?.click()}
                     aria-label="Camera media shortcut"
                     title="Send photo or video"
-                    className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#111b21] cursor-pointer"
+                    className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer ${
+                      userPrefs.appThemePreset === 'midnight'
+                        ? 'text-white hover:bg-white/15'
+                        : 'text-[#111b21] hover:bg-[#F3F4F6]'
+                    }`}
                   >
                     <Camera className="w-5 h-5" />
                   </button>
@@ -3372,7 +3712,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     aria-expanded={overflowMenuOpen}
                     aria-haspopup="menu"
                     title="Menu"
-                    className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#111b21] cursor-pointer"
+                    className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer ${
+                      userPrefs.appThemePreset === 'midnight'
+                        ? 'text-white hover:bg-white/15'
+                        : 'text-[#111b21] hover:bg-[#F3F4F6]'
+                    }`}
                   >
                     <MoreVertical className="w-5 h-5" />
                   </button>
@@ -3388,7 +3732,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
               {/* Search Bar (Chats / Calls / Updates) */}
               {bottomTab !== 'tools' && (
-                <div className="shrink-0 px-3.5 py-2.5 bg-white border-b border-[#F1F5F9]">
+                <div className="shrink-0 px-3.5 py-2.5 bg-white/90 border-b border-[#F1F5F9]">
                   <div className="relative">
                     <Search className="w-4 h-4 text-[#667781] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
@@ -3399,7 +3743,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         bottomTab === 'calls'
                           ? 'Search calls or customer name...'
                           : bottomTab === 'updates'
-                            ? 'Search by phone, Gmail, name, or ID...'
+                            ? 'Search boosted products...'
                             : 'Search by phone, Gmail, name, or ID...'
                       }
                       className="w-full rounded-full border border-[#E5E7EB] bg-[#F3F4F6] pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
@@ -3708,53 +4052,196 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 )}
 
                 {bottomTab === 'updates' && (
-                  <div className="divide-y divide-[#F1F5F9]">
-                    {renderDirectoryList('updates')}
+                  <div className="p-3.5 space-y-3 pb-20">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-bold text-[#111b21] flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-[#0F4C5C]" />
+                          <span>Store Updates</span>
+                        </h2>
+                        <p className="text-[11px] text-[#667781]">
+                          Active boosted products from Glamour Galleria
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void loadBoostedUpdates()}
+                        disabled={boostedLoading}
+                        aria-label="Refresh boosted updates"
+                        className="w-9 h-9 rounded-full border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] flex items-center justify-center text-[#0F4C5C] cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 ${boostedLoading ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                    </div>
+
+                    {boostedLoading && boostedUpdatesFeed.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-[#667781] flex flex-col items-center gap-2">
+                        <Loader2 className="w-5 h-5 animate-spin text-[#0F4C5C]" />
+                        <span>Loading boosted store updates...</span>
+                      </div>
+                    ) : boostedUpdatesFeed.length === 0 ? (
+                      <div className="rounded-2xl border border-[#E5E7EB] bg-white p-7 text-center space-y-2.5">
+                        <ShoppingBag className="w-9 h-9 text-[#94A3B8] mx-auto" />
+                        <div className="text-sm font-bold text-[#111b21]">
+                          No boosted product updates right now
+                        </div>
+                        <p className="text-xs text-[#667781]">
+                          Visit the Glamour Galleria store to explore all latest arrivals and offers.
+                        </p>
+                        {standaloneMode ? (
+                          <a
+                            href={storefrontUrl}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Open Glamour Galleria</span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={onBackToShop}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                          >
+                            <ShoppingBag className="w-3.5 h-3.5" />
+                            <span>Browse Store</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-3">
+                        {boostedUpdatesFeed.map((prod) => {
+                          const thumb =
+                            (Array.isArray(prod.imageDataUrls) &&
+                              prod.imageDataUrls[0]) ||
+                            prod.imageDataUrl ||
+                            '';
+                          const boostPct = Math.round(
+                            Number(prod.boostPercentage) || 0
+                          );
+                          const hasDiscount =
+                            Number(prod.originalPrice) >
+                            Number(prod.sellingPrice);
+                          return (
+                            <article
+                              key={`boosted-upd-${prod.id}`}
+                              className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs flex flex-col"
+                            >
+                              {thumb && (
+                                <div className="relative h-44 bg-[#F8FAFC] overflow-hidden">
+                                  <img
+                                    src={getOptimizedMediaUrl(thumb, 'image')}
+                                    alt={prod.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                  <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-lg bg-[#0F4C5C] px-2.5 py-1 text-[10px] font-bold text-white shadow-sm">
+                                    <Sparkles className="w-3 h-3" />
+                                    <span>
+                                      {boostPct > 0
+                                        ? `+${boostPct}% Boosted`
+                                        : 'Boosted Update'}
+                                    </span>
+                                  </span>
+                                </div>
+                              )}
+                              <div className="p-3.5 space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="text-[11px] font-semibold text-[#0F4C5C] truncate">
+                                      {[prod.category, prod.subCategory, prod.sellerName]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </div>
+                                    <h3 className="text-sm font-bold text-[#111b21] line-clamp-2 mt-0.5">
+                                      {prod.name}
+                                    </h3>
+                                  </div>
+                                  {!thumb && (
+                                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F0FDFA] border border-[#CCFBF1] px-2 py-0.5 text-[10px] font-bold text-[#0F4C5C] shrink-0">
+                                      {boostPct > 0 ? `+${boostPct}%` : 'Boosted'}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {prod.description && (
+                                  <p className="text-xs text-[#54656f] line-clamp-2">
+                                    {prod.description}
+                                  </p>
+                                )}
+
+                                <div className="pt-1 flex items-center justify-between gap-2">
+                                  <div className="flex items-baseline gap-2">
+                                    <span className="text-base font-bold font-mono-num text-[#111b21]">
+                                      {formatCurrency(Number(prod.sellingPrice) || 0)}
+                                    </span>
+                                    {hasDiscount && (
+                                      <span className="text-xs font-mono-num text-[#94A3B8] line-through">
+                                        {formatCurrency(Number(prod.originalPrice) || 0)}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (onOpenStoreProduct) {
+                                        onOpenStoreProduct(prod);
+                                        return;
+                                      }
+                                      const base = storefrontUrl.replace(/\/+$/, '');
+                                      window.location.assign(
+                                        `${base}/?product=${encodeURIComponent(
+                                          prod.productNumber || prod.id
+                                        )}`
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer shrink-0"
+                                  >
+                                    <ShoppingBag className="w-3.5 h-3.5" />
+                                    <span>View / Order</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {bottomTab === 'tools' && (
-                  <div className="p-4 space-y-4">
-                    {/* Profile Card */}
-                    <button
-                      type="button"
-                      onClick={() => setInboxSubView('profile')}
-                      className="w-full rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-4 flex items-center justify-between gap-3 text-left hover:border-[#0F4C5C] transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <CustomerAvatar
-                          photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
-                          name={loggedInCustomer.name}
-                          size={48}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-sm font-bold text-[#111b21] truncate">
-                            {loggedInCustomer.name}
-                          </div>
-                          <div className="text-xs font-mono-num text-[#0F4C5C] truncate">
-                            ID: {loggedInCustomer.id}
-                          </div>
-                          <div className="text-[11px] text-[#667781]">
-                            Manage profile, photo &amp; contacts
-                          </div>
-                        </div>
-                      </div>
-                      <QrCode className="w-5 h-5 text-[#0F4C5C] shrink-0" />
-                    </button>
+                  <div className="p-3.5 sm:p-4 space-y-4 pb-8">
+                    <GgProfileEditorForm
+                      key={`tools-editor-${loggedInCustomer.id}`}
+                      customer={loggedInCustomer}
+                      onClientUpdated={onClientUpdated}
+                      onOpenQrCard={() => {
+                        setQrModalTab('my-code');
+                        setQrModalOpen(true);
+                      }}
+                      onOpenQrScanner={() => {
+                        setQrModalTab('scan-code');
+                        setQrModalOpen(true);
+                      }}
+                      onOpenStoreOrders={onOpenProfile}
+                    />
 
-                    {/* Tools Grid */}
+                    {/* Quick Tools Grid */}
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
-                        onClick={() => setQrModalOpen(true)}
+                        onClick={() => setFeaturePanelKey('theme')}
                         className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
                       >
-                        <QrCode className="w-5 h-5 text-[#0F4C5C]" />
+                        <Palette className="w-5 h-5 text-[#0F4C5C]" />
                         <div className="text-xs font-bold text-[#111b21]">
-                          QR Card
+                          Personal Theme
                         </div>
                         <div className="text-[11px] text-[#667781]">
-                          Share Customer ID
+                          Customize background
                         </div>
                       </button>
 
@@ -3773,20 +4260,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         </div>
                         <div className="text-[11px] text-[#667781]">
                           Tap to {soundsMuted ? 'unmute' : 'mute'}
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setFeaturePanelKey('advertise')}
-                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
-                      >
-                        <Megaphone className="w-5 h-5 text-[#0F4C5C]" />
-                        <div className="text-xs font-bold text-[#111b21]">
-                          Advertise &amp; Invite
-                        </div>
-                        <div className="text-[11px] text-[#667781]">
-                          Share store link
                         </div>
                       </button>
 
@@ -3815,6 +4288,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         </div>
                         <div className="text-[11px] text-[#667781]">
                           Install app / sessions
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFeaturePanelKey('notifications')}
+                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                      >
+                        <Bell className="w-5 h-5 text-[#0F4C5C]" />
+                        <div className="text-xs font-bold text-[#111b21]">
+                          Notifications
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          Call &amp; message alerts
                         </div>
                       </button>
 
@@ -3886,7 +4373,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       id: 'updates',
                       label: 'Updates',
                       icon: Sparkles,
-                      badge: incomingConnectionRequests.length,
+                      badge: boostedUpdatesFeed.length,
                     },
                     { id: 'tools', label: 'Tools', icon: Wrench, badge: 0 },
                   ] as const
@@ -4068,9 +4555,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           <>
             <GgQrCardModal
               open={qrModalOpen}
+              initialTab={qrModalTab}
               customer={loggedInCustomer}
               messengerUrl="https://message.glamourgalleria.top"
               onClose={() => setQrModalOpen(false)}
+              onOpenPeer={(peer) => void handleOpenDirectChat(peer)}
+              onShareFeedback={(msg) => setChatToast(msg)}
             />
             <GgFeaturePanelModal
               panelKey={featurePanelKey}
@@ -4109,7 +4599,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           <div
             role="region"
             aria-label={`Chat with ${activePeer.name}`}
-            className={`fixed inset-0 z-[60] flex h-[100dvh] w-full overflow-hidden ${chatWallpaperClass}`}
+            className={`fixed inset-0 z-[60] flex h-[100dvh] w-full overflow-hidden ${effectiveChatBgClass}`}
           >
             {/* Desktop Left Inbox Sidebar (WhatsApp Web Split View) */}
             <aside className="hidden md:flex md:w-[340px] lg:w-[370px] h-full min-h-0 flex-col border-r border-[#d1d7db] bg-white shrink-0 overflow-hidden">
@@ -4165,6 +4655,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       onClick={() => {
                         void unlockGgAudio();
                         playGgMessageTapSound();
+                        setChatMenuOpen(false);
+                        setChatMenuMoreOpen(false);
+                        setContactProfileOpen(false);
+                        setChatSearchOpen(false);
+                        setChatSearchQuery('');
                         setActiveThreadId(thread.id);
                         setActivePeerOverride(peer);
                       }}
@@ -4200,15 +4695,35 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
             {/* Right / Mobile Full-Screen WhatsApp Locked Chat Column */}
             <div
-              className={`flex-1 min-w-0 flex flex-col h-[100dvh] overflow-hidden ${chatWallpaperClass}`}
+              className={`relative flex-1 min-w-0 flex flex-col h-[100dvh] overflow-hidden ${effectiveChatBgClass}`}
             >
+              {activeThreadTheme?.imageUrl && (
+                <>
+                  <img
+                    src={activeThreadTheme.imageUrl}
+                    alt=""
+                    aria-hidden="true"
+                    className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-black/15 pointer-events-none"
+                  />
+                </>
+              )}
+
               {/* Top Bar: Fixed Sticky WhatsApp Header */}
-              <header className="shrink-0 z-20 bg-[#0F4C5C] text-white px-2.5 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-2 shadow-sm border-b border-white/10">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
+              <header className="relative shrink-0 z-20 bg-[#0F4C5C] text-white px-2 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-1.5 shadow-sm border-b border-white/10">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() =>
                       stepBackInsideGgMessage(() => {
+                        setChatMenuOpen(false);
+                        setChatMenuMoreOpen(false);
+                        setContactProfileOpen(false);
+                        setChatSearchOpen(false);
+                        setChatSearchQuery('');
                         setActiveThreadId(null);
                         setActivePeerOverride(null);
                       })
@@ -4219,46 +4734,45 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   >
                     <ArrowLeft className="w-5 h-5" />
                   </button>
-                  <CustomerAvatar
-                    photoDataUrl={activePeer.profilePhotoDataUrl}
-                    name={activePeer.name}
-                    size={40}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm sm:text-[15px] font-bold text-white truncate leading-tight">
-                      {activePeer.name}
-                    </div>
-                    <div className="text-[11px] font-mono-num text-teal-100/90 truncate mt-0.5">
-                      ID: {activePeer.id}
-                      {activePeer.city ? ` · ${activePeer.city}` : ''}
-                      {activePeer.email ? ` · ${activePeer.email}` : ''}
-                    </div>
-                  </div>
-                </div>
 
-                {/* Sound Mute/Unmute + Audio & Video Call Icon Buttons */}
-                <div className="flex items-center gap-1 shrink-0">
+                  {/* Clickable Peer Profile Trigger -> Opens Contact Profile View */}
                   <button
                     type="button"
-                    onClick={handleToggleSoundsMuted}
-                    aria-label={soundsMuted ? 'Unmute sounds' : 'Mute sounds'}
-                    title={
-                      soundsMuted
-                        ? 'Sounds Muted (Tap to Unmute)'
-                        : 'Sounds On (Tap to Mute)'
-                    }
-                    className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors cursor-pointer ${
-                      soundsMuted
-                        ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500/35'
-                        : 'text-white/90 hover:bg-white/15 active:bg-white/25'
-                    }`}
+                    onClick={() => setContactProfileOpen(true)}
+                    className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-xl py-0.5 px-1 hover:bg-white/10 transition-colors cursor-pointer"
+                    title={`View ${activePeer.name} profile`}
                   >
-                    {soundsMuted ? (
-                      <VolumeX className="w-4 h-4" />
-                    ) : (
-                      <Volume2 className="w-4 h-4" />
-                    )}
+                    <CustomerAvatar
+                      photoDataUrl={activePeer.profilePhotoDataUrl}
+                      name={activePeer.name}
+                      size={40}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-sm sm:text-[15px] font-bold text-white truncate leading-tight">
+                          {activePeer.savedContactName || activePeer.name}
+                        </span>
+                        {isPeerMuted && (
+                          <BellOff className="w-3.5 h-3.5 text-teal-200 shrink-0" />
+                        )}
+                        {isPeerBlocked && (
+                          <Ban className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono-num text-teal-100/90 truncate mt-0.5">
+                        {formatGgHandle(
+                          activePeer.ggHandle,
+                          activePeer.name,
+                          activePeer.id
+                        )}
+                        {activePeer.city ? ` · ${activePeer.city}` : ''}
+                      </div>
+                    </div>
                   </button>
+                </div>
+
+                {/* Audio Call + Video Call + Three-Dot Chat Menu */}
+                <div className="relative flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => void startOutgoingCall('audio')}
@@ -4279,52 +4793,318 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   >
                     <Video className="w-5 h-5" />
                   </button>
-                </div>
-              </header>
-
-              {/* Inline Error Alert Banner */}
-              {(chatError || callError) && (
-                <div className="shrink-0 z-10 px-3 sm:px-4 py-2 bg-[#FFF1F2] border-b border-[#FECDD3] flex items-center justify-between gap-2 text-xs font-medium text-[#BE123C]">
-                  <span className="truncate">{callError || chatError}</span>
                   <button
                     type="button"
                     onClick={() => {
-                      setChatError('');
-                      setCallError('');
+                      setChatMenuMoreOpen(false);
+                      setChatMenuOpen((prev) => !prev);
                     }}
-                    aria-label="Dismiss alert"
-                    className="p-0.5 text-[#BE123C] hover:opacity-75 cursor-pointer shrink-0"
+                    aria-label="Chat options"
+                    aria-expanded={chatMenuOpen}
+                    aria-haspopup="menu"
+                    title="More chat options"
+                    className="inline-flex items-center justify-center w-10 h-10 rounded-full text-white hover:bg-white/15 active:bg-white/25 cursor-pointer transition-colors"
+                  >
+                    <MoreVertical className="w-5 h-5" />
+                  </button>
+
+                  {chatMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
+                        aria-hidden="true"
+                        onClick={() => {
+                          setChatMenuOpen(false);
+                          setChatMenuMoreOpen(false);
+                        }}
+                      />
+                      <div
+                        role="menu"
+                        aria-label="Conversation options"
+                        className="absolute right-0 top-12 z-40 w-60 rounded-2xl border border-[#E5E7EB] bg-white py-1.5 text-[#111b21] shadow-2xl"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setChatMenuOpen(false);
+                            setContactProfileOpen(true);
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-left text-xs font-semibold hover:bg-[#F3F4F6] cursor-pointer"
+                        >
+                          <UserCheck className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                          <span>View contact</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setChatMenuOpen(false);
+                            setChatSearchOpen((prev) => !prev);
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-left text-xs font-semibold hover:bg-[#F3F4F6] cursor-pointer"
+                        >
+                          <Search className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                          <span>Search</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setChatMenuOpen(false);
+                            setChatMediaDrawerOpen(true);
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-left text-xs font-semibold hover:bg-[#F3F4F6] cursor-pointer"
+                        >
+                          <ImageIcon className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                          <span>Media, links and docs</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setChatMenuOpen(false);
+                            handleToggleMutePeer();
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-left text-xs font-semibold hover:bg-[#F3F4F6] cursor-pointer"
+                        >
+                          {isPeerMuted ? (
+                            <Bell className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                          ) : (
+                            <BellOff className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                          )}
+                          <span>
+                            {isPeerMuted
+                              ? 'Unmute notifications'
+                              : 'Mute notifications'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setChatMenuOpen(false);
+                            setFeaturePanelKey('new-group');
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-left text-xs font-semibold hover:bg-[#F3F4F6] cursor-pointer"
+                        >
+                          <Users className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                          <span>New group</span>
+                        </button>
+
+                        <div className="border-t border-[#F1F5F9] mt-1 pt-1">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => setChatMenuMoreOpen((prev) => !prev)}
+                            className="w-full min-h-[42px] px-4 py-2 flex items-center justify-between gap-2 text-left text-xs font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] cursor-pointer"
+                          >
+                            <span>More</span>
+                            <ChevronRight
+                              className={`w-4 h-4 transition-transform ${
+                                chatMenuMoreOpen ? 'rotate-90' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {chatMenuMoreOpen && (
+                            <div className="bg-[#F8FAFC] border-t border-[#F1F5F9] py-1">
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setChatMenuOpen(false);
+                                  setChatMenuMoreOpen(false);
+                                  setChatThemeModalOpen(true);
+                                }}
+                                className="w-full min-h-[38px] px-5 py-1.5 flex items-center gap-2.5 text-left text-xs font-medium hover:bg-[#F1F5F9] cursor-pointer"
+                              >
+                                <Palette className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                                <span>Chat theme</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setChatMenuOpen(false);
+                                  setChatMenuMoreOpen(false);
+                                  setReportModalOpen(true);
+                                }}
+                                className="w-full min-h-[38px] px-5 py-1.5 flex items-center gap-2.5 text-left text-xs font-medium hover:bg-[#F1F5F9] cursor-pointer"
+                              >
+                                <Flag className="w-3.5 h-3.5 text-[#BE123C]" />
+                                <span>Report</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setChatMenuOpen(false);
+                                  setChatMenuMoreOpen(false);
+                                  handleToggleBlockPeer();
+                                }}
+                                className="w-full min-h-[38px] px-5 py-1.5 flex items-center gap-2.5 text-left text-xs font-medium hover:bg-[#F1F5F9] cursor-pointer"
+                              >
+                                <Ban className="w-3.5 h-3.5 text-[#BE123C]" />
+                                <span>{isPeerBlocked ? 'Unblock' : 'Block'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setChatMenuOpen(false);
+                                  setChatMenuMoreOpen(false);
+                                  handleClearActiveChat();
+                                }}
+                                className="w-full min-h-[38px] px-5 py-1.5 flex items-center gap-2.5 text-left text-xs font-medium hover:bg-[#F1F5F9] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-[#54656f]" />
+                                <span>Clear chat</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setChatMenuOpen(false);
+                                  setChatMenuMoreOpen(false);
+                                  handleExportActiveChat();
+                                }}
+                                className="w-full min-h-[38px] px-5 py-1.5 flex items-center gap-2.5 text-left text-xs font-medium hover:bg-[#F1F5F9] cursor-pointer"
+                              >
+                                <Download className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                                <span>Export chat</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setChatMenuOpen(false);
+                                  setChatMenuMoreOpen(false);
+                                  void handleAddChatShortcut();
+                                }}
+                                className="w-full min-h-[38px] px-5 py-1.5 flex items-center gap-2.5 text-left text-xs font-medium hover:bg-[#F1F5F9] cursor-pointer"
+                              >
+                                <Link2 className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                                <span>Add shortcut</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </header>
+
+              {/* In-Thread Search Bar */}
+              {chatSearchOpen && (
+                <div className="relative shrink-0 z-10 px-3 sm:px-4 py-2 bg-white border-b border-[#E5E7EB] flex items-center gap-2">
+                  <Search className="w-4 h-4 text-[#667781] shrink-0" />
+                  <input
+                    type="search"
+                    autoFocus
+                    value={chatSearchQuery}
+                    onChange={(e) => setChatSearchQuery(e.target.value)}
+                    placeholder="Search messages in this chat..."
+                    className="flex-1 min-w-0 text-xs text-[#111b21] placeholder:text-[#667781] focus:outline-none"
+                  />
+                  {chatSearchQuery && (
+                    <span className="text-[11px] font-mono-num text-[#0F4C5C] shrink-0">
+                      {visibleChatMessages.length} found
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatSearchOpen(false);
+                      setChatSearchQuery('');
+                    }}
+                    aria-label="Close message search"
+                    className="p-1 text-[#54656f] hover:text-[#111b21] cursor-pointer shrink-0"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               )}
 
+              {/* Toast Feedback */}
+              {chatToast && (
+                <div className="relative shrink-0 z-10 px-3 sm:px-4 py-2 bg-[#ECFDF5] border-b border-[#A7F3D0] flex items-center justify-between gap-2 text-xs font-semibold text-[#047857]">
+                  <span className="truncate">{chatToast}</span>
+                  <button
+                    type="button"
+                    onClick={() => setChatToast('')}
+                    aria-label="Dismiss notice"
+                    className="p-0.5 text-[#047857] hover:opacity-75 cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Inline Error Alert Banner */}
+              {(chatError || callError) && (
+                <div className="relative shrink-0 z-10 px-3 sm:px-4 py-2 bg-[#FFF1F2] border-b border-[#FECDD3] flex items-center justify-between gap-2 text-xs font-medium text-[#BE123C]">
+                  <span className="flex-1 min-w-0">{callError || chatError}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {callError && lastCallAttemptRef.current && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const attempt = lastCallAttemptRef.current;
+                          if (!attempt) return;
+                          setCallError('');
+                          void startOutgoingCall(attempt.mode, attempt.peer);
+                        }}
+                        className="rounded-lg bg-[#BE123C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9F1239] cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChatError('');
+                        setCallError('');
+                      }}
+                      aria-label="Dismiss alert"
+                      className="p-0.5 text-[#BE123C] hover:opacity-75 cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Middle Scrollable Message Feed (ONLY scrollable container) */}
               <div
                 ref={messagesScrollContainerRef}
-                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5 py-3 space-y-2"
+                className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5 py-3 space-y-2"
               >
-                {messagesLoading && messages.length === 0 ? (
+                {messagesLoading && visibleChatMessages.length === 0 ? (
                   <div className="h-full flex items-center justify-center">
                     <span className="rounded-xl bg-white/90 px-4 py-2 text-xs font-semibold text-[#0F4C5C] shadow-2xs">
                       Loading messages...
                     </span>
                   </div>
-                ) : messages.length === 0 ? (
+                ) : visibleChatMessages.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center p-6">
                     <div className="rounded-2xl bg-white/95 border border-black/5 px-5 py-4 max-w-xs space-y-2 shadow-xs">
                       <MessageSquare className="w-8 h-8 text-[#0F4C5C] mx-auto" />
                       <div className="text-sm font-bold text-[#111b21]">
-                        Chat with {activePeer.name}
+                        {chatSearchOpen && chatSearchQuery.trim()
+                          ? 'No matching messages'
+                          : `Chat with ${activePeer.name}`}
                       </div>
                       <p className="text-xs text-[#54656f]">
-                        Send a text message, record a voice note, share compressed photos or videos, or start an audio/video call.
+                        {chatSearchOpen && chatSearchQuery.trim()
+                          ? `Nothing matched "${chatSearchQuery.trim()}".`
+                          : 'Send a text message, record a voice note, share compressed photos or videos, or start an audio/video call.'}
                       </p>
                     </div>
                   </div>
                 ) : (
-                  messages.map((msg) => {
+                  visibleChatMessages.map((msg) => {
                     const isMine = msg.senderId === myId;
 
                     if (msg.type === 'call') {
@@ -4467,9 +5247,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 )}
               </div>
 
+              {isPeerBlocked && (
+                <div className="relative shrink-0 z-10 px-4 py-2 bg-[#FFF1F2] border-t border-[#FECDD3] flex items-center justify-between gap-2 text-xs text-[#BE123C]">
+                  <span className="truncate font-semibold">
+                    You blocked {activePeer.name}.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleToggleBlockPeer}
+                    className="rounded-lg border border-[#BE123C] bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer shrink-0"
+                  >
+                    Unblock
+                  </button>
+                </div>
+              )}
+
               {/* Upload Progress Indicator */}
               {uploadingMediaType && (
-                <div className="shrink-0 z-10 px-4 py-2 border-t border-[#bfe6b8] bg-[#e7fce3] flex items-center justify-between gap-3 text-xs font-semibold text-[#0F4C5C]">
+                <div className="relative shrink-0 z-10 px-4 py-2 border-t border-[#bfe6b8] bg-[#e7fce3] flex items-center justify-between gap-3 text-xs font-semibold text-[#0F4C5C]">
                   <div className="flex items-center gap-2">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>
@@ -4486,7 +5281,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
               {/* Bottom Composer Bar (Always Unlocked Direct Messaging + Voice Note Recorder) */}
               {isRecordingVoice || sendingVoiceNote ? (
-                <div className="shrink-0 z-20 px-2.5 sm:px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-[#d1d7db] bg-[#f0f2f5] flex items-center justify-between gap-2">
+                <div className="relative shrink-0 z-20 px-2.5 sm:px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-[#d1d7db] bg-[#f0f2f5] flex items-center justify-between gap-2">
                   <button
                     type="button"
                     disabled={sendingVoiceNote}
@@ -4530,7 +5325,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               ) : (
                 <form
                   onSubmit={handleSendTextMessage}
-                  className="shrink-0 z-20 px-2.5 sm:px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-[#d1d7db] bg-[#f0f2f5] flex items-center gap-1.5 sm:gap-2"
+                  className="relative shrink-0 z-20 px-2.5 sm:px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-[#d1d7db] bg-[#f0f2f5] flex items-center gap-1.5 sm:gap-2"
                 >
                   <input
                     ref={photoInputRef}
@@ -4609,6 +5404,469 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     </button>
                   )}
                 </form>
+              )}
+
+              {/* Contact Profile Overlay */}
+              {contactProfileOpen && (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Contact profile"
+                  onClick={() => setContactProfileOpen(false)}
+                  className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full sm:max-w-md max-h-[88dvh] rounded-t-3xl sm:rounded-3xl border border-[#E5E7EB] bg-white shadow-2xl flex flex-col overflow-hidden"
+                  >
+                    <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
+                      <h3 className="text-base font-bold text-[#111b21]">
+                        Contact Profile
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setContactProfileOpen(false)}
+                        className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                      <div className="flex flex-col items-center text-center space-y-2">
+                        <CustomerAvatar
+                          photoDataUrl={activePeer.profilePhotoDataUrl}
+                          name={activePeer.name}
+                          size={84}
+                        />
+                        <div>
+                          <div className="text-lg font-bold text-[#111b21]">
+                            {activePeer.savedContactName || activePeer.name}
+                          </div>
+                          <div className="text-xs font-bold text-[#0F4C5C]">
+                            {formatGgHandle(
+                              activePeer.ggHandle,
+                              activePeer.name,
+                              activePeer.id
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono-num text-[#667781] mt-0.5">
+                            ID: {activePeer.id}
+                          </div>
+                        </div>
+
+                        <div className="text-xs text-[#54656f] space-y-0.5">
+                          {(activePeer.city || activePeer.state) && (
+                            <div>
+                              {[activePeer.city, activePeer.state]
+                                .filter(Boolean)
+                                .join(', ')}
+                            </div>
+                          )}
+                          {activePeer.email && <div>{activePeer.email}</div>}
+                          {!userPrefs.hidePhoneTail && activePeer.phoneTail && (
+                            <div className="font-mono-num">
+                              Mobile ending ••••{activePeer.phoneTail}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContactProfileOpen(false);
+                            void startOutgoingCall('audio');
+                          }}
+                          className="min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#0c3e4b] cursor-pointer"
+                        >
+                          <Phone className="w-4 h-4" />
+                          <span>Audio Call</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContactProfileOpen(false);
+                            void startOutgoingCall('video');
+                          }}
+                          className="min-h-[44px] rounded-xl border border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#CCFBF1] cursor-pointer"
+                        >
+                          <Video className="w-4 h-4" />
+                          <span>Video Call</span>
+                        </button>
+                      </div>
+
+                      <div className="rounded-2xl border border-[#E5E7EB] divide-y divide-[#F1F5F9]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContactProfileOpen(false);
+                            setChatMediaDrawerOpen(true);
+                          }}
+                          className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-[#111b21] hover:bg-[#F8FAFC] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <ImageIcon className="w-4 h-4 text-[#0F4C5C]" />
+                            <span>Media, links and docs</span>
+                          </span>
+                          <span className="font-mono-num text-[#667781]">
+                            {sharedChatMedia.length +
+                              sharedChatLinks.length +
+                              sharedChatAudio.length}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleMutePeer}
+                          className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-[#111b21] hover:bg-[#F8FAFC] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            {isPeerMuted ? (
+                              <Bell className="w-4 h-4 text-[#0F4C5C]" />
+                            ) : (
+                              <BellOff className="w-4 h-4 text-[#0F4C5C]" />
+                            )}
+                            <span>
+                              {isPeerMuted
+                                ? 'Unmute notifications'
+                                : 'Mute notifications'}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleBlockPeer}
+                          className="w-full px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer"
+                        >
+                          <Ban className="w-4 h-4" />
+                          <span>
+                            {isPeerBlocked
+                              ? `Unblock ${activePeer.name}`
+                              : `Block ${activePeer.name}`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContactProfileOpen(false);
+                            setReportModalOpen(true);
+                          }}
+                          className="w-full px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer"
+                        >
+                          <Flag className="w-4 h-4" />
+                          <span>Report {activePeer.name}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Shared Media, Links & Audio Drawer */}
+              {chatMediaDrawerOpen && (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Media, links and docs"
+                  onClick={() => setChatMediaDrawerOpen(false)}
+                  className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full sm:max-w-lg max-h-[85dvh] rounded-t-3xl sm:rounded-3xl border border-[#E5E7EB] bg-white shadow-2xl flex flex-col overflow-hidden"
+                  >
+                    <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
+                      <h3 className="text-base font-bold text-[#111b21]">
+                        Media, links and docs
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setChatMediaDrawerOpen(false)}
+                        className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-4 space-y-5">
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-[#0F4C5C] uppercase tracking-wider">
+                          Photos &amp; Videos ({sharedChatMedia.length})
+                        </div>
+                        {sharedChatMedia.length === 0 ? (
+                          <div className="text-xs text-[#667781]">
+                            No photos or videos shared in this conversation yet.
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2">
+                            {sharedChatMedia.map((m) => {
+                              const vid =
+                                m.type === 'video' ||
+                                isVideoUrl(m.mediaUrl, m.mediaType);
+                              return vid ? (
+                                <video
+                                  key={`arch-${m.id}`}
+                                  src={m.mediaUrl}
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  className="w-full h-24 rounded-xl object-cover bg-black"
+                                />
+                              ) : (
+                                <button
+                                  key={`arch-${m.id}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxMedia({
+                                      url: m.mediaUrl || '',
+                                      type: 'image',
+                                    })
+                                  }
+                                  className="h-24 rounded-xl overflow-hidden border border-[#E5E7EB] cursor-pointer"
+                                >
+                                  <img
+                                    src={getOptimizedMediaUrl(m.mediaUrl, 'image')}
+                                    alt="Shared chat media"
+                                    className="w-full h-full object-cover"
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-[#0F4C5C] uppercase tracking-wider">
+                          Voice Messages ({sharedChatAudio.length})
+                        </div>
+                        {sharedChatAudio.length === 0 ? (
+                          <div className="text-xs text-[#667781]">
+                            No voice messages yet.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {sharedChatAudio.map((m) => (
+                              <div
+                                key={`aud-${m.id}`}
+                                className="rounded-xl border border-[#E5E7EB] p-2.5 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="truncate font-semibold">
+                                  {m.text || 'Voice note'}
+                                </span>
+                                <span className="font-mono-num text-[10px] text-[#667781] shrink-0">
+                                  {formatChatTimestamp(m.createdAt)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-[#0F4C5C] uppercase tracking-wider">
+                          Links ({sharedChatLinks.length})
+                        </div>
+                        {sharedChatLinks.length === 0 ? (
+                          <div className="text-xs text-[#667781]">
+                            No links shared in this conversation yet.
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {sharedChatLinks.map((lnk) => (
+                              <a
+                                key={lnk.id}
+                                href={lnk.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="block rounded-xl border border-[#E5E7EB] p-2.5 text-xs text-[#0F4C5C] font-semibold hover:bg-[#F0FDFA] break-all"
+                              >
+                                {lnk.url}
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Per-Thread Chat Theme Modal */}
+              {chatThemeModalOpen && activeThreadId && (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Chat theme"
+                  onClick={() => setChatThemeModalOpen(false)}
+                  className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#E5E7EB] bg-white shadow-2xl p-5 space-y-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-base font-bold text-[#111b21]">
+                          Chat Theme
+                        </h3>
+                        <p className="text-[11px] text-[#667781]">
+                          Personal wallpaper for this conversation only
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setChatThemeModalOpen(false)}
+                        className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'classic', label: 'Classic', swatch: 'bg-[#efeae2]' },
+                          { id: 'pearl', label: 'Pearl', swatch: 'bg-[#FDF9FC]' },
+                          { id: 'mint', label: 'Mint', swatch: 'bg-[#ecfdf5]' },
+                          { id: 'slate', label: 'Slate', swatch: 'bg-[#e2e8f0]' },
+                          { id: 'night', label: 'Night', swatch: 'bg-[#0f172a]' },
+                        ] as Array<{ id: GgChatThemePreset; label: string; swatch: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            handleUpdateUserPrefs({
+                              chatThemesByThread: {
+                                ...userPrefs.chatThemesByThread,
+                                [activeThreadId]: {
+                                  ...(userPrefs.chatThemesByThread[activeThreadId] || {}),
+                                  preset: opt.id,
+                                },
+                              },
+                            });
+                            setChatToast(`Applied ${opt.label} chat theme.`);
+                          }}
+                          className={`p-2.5 rounded-xl border flex items-center gap-2 text-xs font-bold cursor-pointer ${
+                            (activeThreadTheme?.preset || 'classic') === opt.id
+                              ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                              : 'border-[#E5E7EB] bg-white text-[#111b21]'
+                          }`}
+                        >
+                          <span className={`w-4 h-4 rounded-full border border-black/10 ${opt.swatch}`} />
+                          <span>{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <input
+                      ref={chatThemeInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleUploadChatThemePhoto(e)}
+                      className="sr-only"
+                    />
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={chatThemeUploading}
+                        onClick={() => chatThemeInputRef.current?.click()}
+                        className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+                      >
+                        {chatThemeUploading ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Upload className="w-4 h-4" />
+                        )}
+                        <span>
+                          {chatThemeUploading
+                            ? 'Uploading (~80KB)...'
+                            : 'Upload Custom Wallpaper'}
+                        </span>
+                      </button>
+                      {activeThreadTheme?.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleUpdateUserPrefs({
+                              chatThemesByThread: {
+                                ...userPrefs.chatThemesByThread,
+                                [activeThreadId]: {
+                                  ...(userPrefs.chatThemesByThread[activeThreadId] || {}),
+                                  imageUrl: '',
+                                },
+                              },
+                            });
+                            setChatToast('Removed custom wallpaper.');
+                          }}
+                          className="min-h-[42px] inline-flex items-center justify-center gap-1 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3 py-2 text-xs font-bold text-[#BE123C] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Report Peer Modal */}
+              {reportModalOpen && (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Report ${activePeer.name}`}
+                  onClick={() => setReportModalOpen(false)}
+                  className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+                >
+                  <form
+                    onClick={(e) => e.stopPropagation()}
+                    onSubmit={(e) => void handleSubmitPeerReport(e)}
+                    className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#E5E7EB] bg-white shadow-2xl p-5 space-y-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-base font-bold text-[#111b21]">
+                        Report {activePeer.name}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setReportModalOpen(false)}
+                        className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+                    <p className="text-xs text-[#54656f]">
+                      Describe the issue so Glamour Galleria moderation can review this account.
+                    </p>
+                    <textarea
+                      required
+                      rows={3}
+                      value={reportReason}
+                      onChange={(e) => setReportReason(e.target.value)}
+                      placeholder="Spam, unwanted calls, harassment, or suspicious link..."
+                      className="w-full rounded-xl border border-[#D1D5DB] bg-white p-3 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReportModalOpen(false)}
+                        className="rounded-xl border border-[#D1D5DB] px-4 py-2 text-xs font-bold text-[#54656f] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={reportBusy || !reportReason.trim()}
+                        className="rounded-xl bg-[#BE123C] px-4 py-2 text-xs font-bold text-white hover:bg-[#9F1239] disabled:opacity-50 cursor-pointer"
+                      >
+                        {reportBusy ? 'Submitting...' : 'Submit Report'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
               )}
             </div>
           </div>,

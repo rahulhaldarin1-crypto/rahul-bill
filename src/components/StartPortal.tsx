@@ -5463,6 +5463,55 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             onConsumeAutoAcceptCall={() => setPendingAcceptCallId(null)}
             standaloneMode={standaloneMessengerOnly}
             storefrontUrl={MAIN_STOREFRONT_ORIGIN}
+            allProducts={products}
+            onOpenStoreProduct={(prod) => {
+              if (standaloneMessengerOnly) {
+                window.location.assign(
+                  `${MAIN_STOREFRONT_ORIGIN}/?product=${encodeURIComponent(
+                    prod.productNumber || prod.id
+                  )}`
+                );
+                return;
+              }
+              const matched = shoppingItems.find(
+                (s) => s.catalogProductId === prod.id || s.id === `cat-${prod.id}`
+              );
+              const gallery =
+                Array.isArray(prod.imageDataUrls) && prod.imageDataUrls.length > 0
+                  ? prod.imageDataUrls.filter(Boolean)
+                  : prod.imageDataUrl
+                    ? [prod.imageDataUrl]
+                    : [];
+              const targetItem: PublicShopProduct = matched || {
+                id: `cat-${prod.id}`,
+                catalogProductId: prod.id,
+                productNumber: prod.productNumber,
+                name: String(prod.name || 'Product'),
+                audience: prod.audience,
+                category: prod.category || PRODUCT_CATEGORIES[0],
+                subCategory: prod.subCategory,
+                price: Number(prod.sellingPrice) || 0,
+                originalPrice: prod.originalPrice,
+                highlighted: isProductHighlightActive(prod),
+                highlightPlacement: prod.highlightPlacement,
+                boosted: isProductBoostActive(prod),
+                boostPercentage: prod.boostPercentage,
+                boostLevel: prod.boostLevel,
+                boostExpiresAt: prod.boostExpiresAt,
+                size: prod.size,
+                color: prod.color,
+                isGold: Boolean(prod.isGold),
+                stockQty: prod.stockQty,
+                imageDataUrl: gallery[0] || '',
+                imageDataUrls: gallery,
+                videoUrl: prod.videoUrl,
+                description: prod.description,
+                sellerId: prod.sellerId,
+                sellerName: prod.sellerName,
+              };
+              setPortalView('shop');
+              openProductDetail(targetItem);
+            }}
             onClientUpdated={onCustomerUpdated}
             onOpenProfile={
               loggedInCustomer ? () => handleOpenAccount('orders') : undefined

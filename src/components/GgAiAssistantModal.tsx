@@ -579,9 +579,30 @@ export function GgAiAssistantModal<T extends GgVoiceProductItem>({
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           continuousVoiceRef.current = false;
           setContinuousVoiceMode(false);
-          setMicError(
-            'Microphone permission was denied. Please allow mic access or type below.'
-          );
+          if (navigator.permissions?.query) {
+            void navigator.permissions
+              .query({ name: 'microphone' as PermissionName })
+              .then((st) => {
+                if (st.state === 'granted') {
+                  setMicError(
+                    'Microphone permission is allowed, but speech recognition was blocked by another app or OS voice setting. Close other audio apps or type below.'
+                  );
+                } else {
+                  setMicError(
+                    'Microphone permission is blocked. Allow Microphone in your browser site settings or type below.'
+                  );
+                }
+              })
+              .catch(() => {
+                setMicError(
+                  'Microphone access is blocked. Allow mic access in browser settings or type below.'
+                );
+              });
+          } else {
+            setMicError(
+              'Microphone access is blocked. Allow mic access in browser settings or type below.'
+            );
+          }
         } else if (code === 'language-not-supported') {
           continuousVoiceRef.current = false;
           setContinuousVoiceMode(false);

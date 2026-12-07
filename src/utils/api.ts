@@ -7,6 +7,7 @@ import {
   Client,
   CloudinaryMediaRecord,
   CustomerCartItem,
+  CustomerChatPeer,
   CustomerEngagementProfile,
   CustomerOrder,
   CustomerOrderItem,
@@ -154,6 +155,7 @@ export const api = {
     clientId: string,
     payload: {
       name: string;
+      ggHandle?: string;
       whatsapp?: string;
       address?: string;
       city?: string;
@@ -1091,6 +1093,22 @@ export const api = {
 
   searchGgMessagePeers(excludeClientId: string, searchQuery = '') {
     return firestoreService.searchGgMessagePeers(excludeClientId, searchQuery);
+  },
+
+  findGgMessagePeerByHandleOrId(excludeClientId: string, rawInput: string) {
+    return firestoreService.findGgMessagePeerByHandleOrId(excludeClientId, rawInput);
+  },
+
+  fetchBoostedProducts() {
+    return firestoreService.fetchBoostedProducts();
+  },
+
+  submitGgPeerReport(payload: {
+    reporter: Client;
+    peer: CustomerChatPeer;
+    reason: string;
+  }) {
+    return firestoreService.submitGgPeerReport(payload);
   },
 
   matchGgMessageContactsByPhones(

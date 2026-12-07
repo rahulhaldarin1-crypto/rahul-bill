@@ -2382,3 +2382,68 @@ export function dataUrlToFile(dataUrl: string, fileName: string): File {
   return new File([bytes], fileName, { type: mime });
 }
 
+export function formatGgHandle(
+  raw?: string | null,
+  fallbackName?: string,
+  fallbackId?: string
+): string {
+  let base = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '');
+
+  if (base.endsWith('.top')) {
+    base = base.slice(0, -4);
+  }
+
+  let slug = base
+    .replace(/[^a-z0-9._]+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '')
+    .replace(/_{2,}/g, '_')
+    .slice(0, 32);
+
+  if (!slug || slug.length < 2) {
+    const fromName = String(fallbackName || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 18);
+    const idSuffix = String(fallbackId || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(-4);
+    slug = [fromName || 'gg_user', idSuffix].filter(Boolean).join('_');
+  }
+
+  return `@${slug}.top`;
+}
+
+export function deriveDefaultGgHandle(customer?: {
+  id?: string;
+  name?: string;
+  ggHandle?: string;
+} | null): string {
+  if (!customer) return '@gg_user.top';
+  if (customer.ggHandle && String(customer.ggHandle).trim()) {
+    return formatGgHandle(customer.ggHandle, customer.name, customer.id);
+  }
+  const cleanName = String(customer.name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 18);
+  const idTail = String(customer.id || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(-4);
+  const slug = cleanName
+    ? idTail && cleanName.length < 5
+      ? `${cleanName}_${idTail}`
+      : cleanName
+    : `gg_user_${idTail || '01'}`;
+  return `@${slug}.top`;
+}
+
+
