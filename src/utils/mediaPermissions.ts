@@ -1,3 +1,5 @@
+import { isNativeCapacitorApp } from './appMode';
+
 export type MediaRequestKind = 'audio' | 'video' | 'camera';
 
 export interface MediaPermissionStates {
@@ -71,8 +73,11 @@ export function mapDetailedMediaError(
       typeof window !== 'undefined' &&
       (window.matchMedia?.('(display-mode: standalone)').matches ||
         (navigator as Navigator & { standalone?: boolean }).standalone === true);
+    const isNativeApk = isNativeCapacitorApp();
     const isInIframe =
-      typeof window !== 'undefined' && window.self !== window.top;
+      !isNativeApk &&
+      typeof window !== 'undefined' &&
+      window.self !== window.top;
 
     const relevantGranted =
       kind === 'audio'
@@ -86,8 +91,12 @@ export function mapDetailedMediaError(
         code: 'granted-blocked',
         message:
           kind === 'audio'
-            ? 'Microphone is allowed in the browser, but the device or Android/OS app permission blocked it. Check Phone Settings > Apps > Chrome > Permissions > Microphone, close other call apps, and tap Retry.'
-            : 'Camera and microphone are allowed in the browser, but the device or Android/OS app permission blocked activation. Check Phone Settings > Apps > Chrome > Permissions, close other camera/call apps, and tap Retry.',
+            ? isNativeApk
+              ? 'Microphone access was blocked by the device or another active call app. Check Phone Settings > Apps > GG MESSAGE > Permissions > Microphone and tap Retry.'
+              : 'Microphone is allowed in the browser, but the device or Android/OS app permission blocked it. Check Phone Settings > Apps > Chrome > Permissions > Microphone, close other call apps, and tap Retry.'
+            : isNativeApk
+              ? 'Camera and microphone access were blocked by the device or another active app. Check Phone Settings > Apps > GG MESSAGE > Permissions and tap Retry.'
+              : 'Camera and microphone are allowed in the browser, but the device or Android/OS app permission blocked activation. Check Phone Settings > Apps > Chrome > Permissions, close other camera/call apps, and tap Retry.',
       };
     }
 
@@ -104,9 +113,11 @@ export function mapDetailedMediaError(
       };
     }
 
-    const pwaHint = isStandalonePwa
-      ? 'Open Chrome > ⋮ > Settings > Site settings (and Phone Settings > Apps > Chrome > Permissions), allow access, then tap Retry.'
-      : 'Tap the tune/lock icon in your browser address bar (or Chrome Settings > Site settings) and Phone App Permissions, allow access, and tap Retry.';
+    const pwaHint = isNativeApk
+      ? 'Open Phone Settings > Apps > GG MESSAGE > Permissions, allow Microphone & Camera, then tap Retry.'
+      : isStandalonePwa
+        ? 'Open Chrome > ⋮ > Settings > Site settings (and Phone Settings > Apps > Chrome > Permissions), allow access, then tap Retry.'
+        : 'Tap the tune/lock icon in your browser address bar (or Chrome Settings > Site settings) and Phone App Permissions, allow access, and tap Retry.';
 
     if (kind === 'video') {
       if (micState === 'granted' && camState !== 'granted') {
@@ -269,4 +280,38 @@ export async function requestUserMediaStream(
       mapDetailedMediaError(primaryErr, kind, permStates).message
     );
   }
+}
+
+export function formatCallFailureMessage(
+  err: unknown,
+  fallbackMessage: string
+): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+
+  // Preserve already-classified media permission & device errors verbatim
+  if (
+    lower.includes('permission') ||
+    lower.includes('microphone') ||
+    lower.includes('camera') ||
+    lower.includes('currently busy') ||
+    lower.includes('no working') ||
+    lower.includes('https')
+  ) {
+    return raw;
+  }
+
+  if (
+    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    lower.includes('network') ||
+    lower.includes('offline') ||
+    lower.includes('unavailable') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('timeout') ||
+    lower.includes('ice')
+  ) {
+    return 'Network connection error while connecting the call. Check your internet connection and tap Retry.';
+  }
+
+  return raw || fallbackMessage;
 }

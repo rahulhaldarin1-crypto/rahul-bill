@@ -97,7 +97,16 @@ import {
   stopGgIncomingRingtone,
   unlockGgAudio,
 } from '../utils/ggRingtone';
-import { requestUserMediaStream } from '../utils/mediaPermissions';
+import {
+  formatCallFailureMessage,
+  requestUserMediaStream,
+} from '../utils/mediaPermissions';
+import {
+  isAndroidNativeBridgeAvailable,
+  requestNativeContacts,
+  resetNativeAudioRoute,
+  setNativeAudioRoute,
+} from '../utils/nativeAndroidBridge';
 import { isProductBoostActive } from '../utils/smartDiscovery';
 import { CustomerAvatar } from './CustomerAvatar';
 import {
@@ -1005,6 +1014,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     audioEl.muted = false;
     audioEl.volume = 1.0;
 
+    setNativeAudioRoute(wantLoudspeaker);
+
     if (audioEl.srcObject && audioEl.paused) {
       void audioEl.play().catch(() => undefined);
     }
@@ -1156,6 +1167,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setAudioRouteNote('Earpiece');
     setHasRemoteVideo(false);
     setCallElapsedSec(0);
+    resetNativeAudioRoute();
   }, []);
 
   // Ensure calls tear down on unmount or page leave
@@ -1540,7 +1552,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }, 45_000);
     } catch (err) {
       cleanupCallResources();
-      setCallError(formatApiError(err, 'Could not start call.'));
+      setCallError(formatCallFailureMessage(err, 'Could not start call.'));
     }
   };
 
@@ -1633,7 +1645,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         attachCallListeners(incoming.id, 'caller', pc);
       } catch (err) {
         cleanupCallResources();
-        setCallError(formatApiError(err, 'Could not connect call.'));
+        setCallError(formatCallFailureMessage(err, 'Could not connect call.'));
       }
     },
     [
@@ -1888,6 +1900,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   );
 
   const isContactPickerSupported = useMemo(() => {
+    if (isAndroidNativeBridgeAvailable()) return true;
     if (typeof navigator === 'undefined') return false;
     const nav = navigator as Navigator & {
       contacts?: {
@@ -1915,6 +1928,28 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     };
 
     if (!nav.contacts || typeof nav.contacts.select !== 'function') {
+      if (isAndroidNativeBridgeAvailable()) {
+        try {
+          const nativePicked = await requestNativeContacts();
+          if (nativePicked && nativePicked.length > 0) {
+            await matchAndSavePhoneEntries(nativePicked);
+            return;
+          }
+          if (nativePicked && nativePicked.length === 0) {
+            setContactSyncNotice('No saved phone numbers were found on this device.');
+            return;
+          }
+        } catch (err) {
+          setShowContactFallback(true);
+          setContactSyncError(
+            formatApiError(
+              err,
+              'Contacts permission denied or unavailable — use .VCF / manual number sync below.'
+            )
+          );
+          return;
+        }
+      }
       setShowContactFallback(true);
       setContactSyncNotice(
         'Direct Contact Picker is not available in this browser — import a .VCF/.CSV file or enter numbers below.'

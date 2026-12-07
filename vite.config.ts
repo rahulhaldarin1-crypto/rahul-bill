@@ -24,21 +24,36 @@ export default defineConfig(({mode}) => {
       react(),
       tailwindcss(),
       {
-        name: 'admin-pwa-manifest-html',
+        name: 'app-mode-pwa-manifest-html',
         transformIndexHtml(html: string): string {
-          if (rawAppMode !== 'admin') {
-            return html;
+          if (rawAppMode === 'admin') {
+            return html
+              .replace('href="/manifest.json"', 'href="/manifest-admin.json"')
+              .replace(
+                '<meta name="apple-mobile-web-app-title" content="Glamour" />',
+                '<meta name="apple-mobile-web-app-title" content="GG Admin" />'
+              )
+              .replace(
+                '<title>Glamour Galleria - Online Shopping</title>',
+                '<title>GG Admin Panel - Glamour Galleria</title>'
+              );
           }
-          return html
-            .replace('href="/manifest.json"', 'href="/manifest-admin.json"')
-            .replace(
-              '<meta name="apple-mobile-web-app-title" content="Glamour" />',
-              '<meta name="apple-mobile-web-app-title" content="GG Admin" />'
-            )
-            .replace(
-              '<title>Glamour Galleria - Online Shopping</title>',
-              '<title>GG Admin Panel - Glamour Galleria</title>'
-            );
+          if (rawAppMode === 'message' || rawAppMode === 'gg-message') {
+            return html
+              .replace('href="/manifest.json"', 'href="/manifest-message.json"')
+              .replace('href="/apple-touch-icon.png"', 'href="/gg-message-apple-touch-icon.png"')
+              .replace('href="/pwa-192x192.png"', 'href="/gg-message-192x192.png"')
+              .replace('<meta name="theme-color" content="#7E22CE" />', '<meta name="theme-color" content="#0F4C5C" />')
+              .replace(
+                '<meta name="apple-mobile-web-app-title" content="Glamour" />',
+                '<meta name="apple-mobile-web-app-title" content="GG MESSAGE" />'
+              )
+              .replace(
+                '<title>Glamour Galleria - Online Shopping</title>',
+                '<title>GG MESSAGE - Glamour Galleria</title>'
+              );
+          }
+          return html;
         },
       },
       // Copies src/assets into dist/ so root-relative URLs like

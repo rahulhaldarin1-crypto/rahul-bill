@@ -100,7 +100,7 @@
       "has": [
         {
           "type": "host",
-          "value": "^message\\..+"
+          "value": "^(?:message|ge)\\..+"
         }
       ],
       "dest": "/api/product-page"
@@ -110,7 +110,7 @@
       "has": [
         {
           "type": "host",
-          "value": "^message\\..+"
+          "value": "^(?:message|ge)\\..+"
         }
       ],
       "dest": "/api/product-page"

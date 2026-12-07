@@ -939,7 +939,9 @@ function isStandaloneGgMessageOrigin(origin: string): boolean {
     const hostname = new URL(origin).hostname.trim().toLowerCase();
     return (
       hostname === 'message.glamourgalleria.top' ||
-      hostname.startsWith('message.')
+      hostname.startsWith('message.') ||
+      hostname === 'ge.glamourgalleria.top' ||
+      hostname.startsWith('ge.')
     );
   } catch {
     return false;

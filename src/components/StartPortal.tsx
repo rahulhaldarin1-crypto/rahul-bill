@@ -183,6 +183,7 @@ import {
   stopGgIncomingRingtone,
   unlockGgAudio,
 } from '../utils/ggRingtone';
+import { isAndroidNativeBridgeAvailable } from '../utils/nativeAndroidBridge';
 import { GgAiAssistantModal } from './GgAiAssistantModal';
 import { GgMessageView } from './GgMessageView';
 import { HelpCenterChatView } from './HelpCenterChatView';
@@ -646,7 +647,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
 
     if (
       isGgWindowInBackground() &&
-      getGgNotificationPermission() === 'granted'
+      (getGgNotificationPermission() === 'granted' ||
+        isAndroidNativeBridgeAvailable())
     ) {
       notifiedCallIdsRef.current.add(activeGlobalIncomingCall.id);
       showGgIncomingCallNotification(

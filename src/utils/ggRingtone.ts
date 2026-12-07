@@ -7,6 +7,13 @@
 // and synthesizes distinct in-app sound effects and incoming call ringtones while the
 // storefront/tab is open or active.
 
+import {
+  cancelNativeIncomingCallNotification,
+  isAndroidNativeBridgeAvailable,
+  requestNativeNotificationPermission,
+  showNativeIncomingCallNotification,
+} from './nativeAndroidBridge';
+
 const GG_SOUND_MUTED_KEY = 'gg_message_sound_muted';
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -332,6 +339,7 @@ export function stopGgIncomingRingtone(onlyCallId?: string): void {
 const activeCallNotifications = new Map<string, Notification>();
 
 export function isGgNotificationSupported(): boolean {
+  if (isAndroidNativeBridgeAvailable()) return true;
   return (
     typeof window !== 'undefined' &&
     'Notification' in window &&
@@ -342,6 +350,16 @@ export function isGgNotificationSupported(): boolean {
 export function getGgNotificationPermission():
   | NotificationPermission
   | 'unsupported' {
+  if (isAndroidNativeBridgeAvailable()) {
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      typeof window.Notification === 'function'
+    ) {
+      return window.Notification.permission;
+    }
+    return 'default';
+  }
   if (!isGgNotificationSupported()) return 'unsupported';
   try {
     return window.Notification.permission;
@@ -353,6 +371,10 @@ export function getGgNotificationPermission():
 export async function requestGgNotificationPermission(): Promise<
   NotificationPermission | 'unsupported'
 > {
+  if (isAndroidNativeBridgeAvailable()) {
+    const nativeState = await requestNativeNotificationPermission();
+    if (nativeState) return nativeState;
+  }
   if (!isGgNotificationSupported()) return 'unsupported';
   try {
     const current = window.Notification.permission;
@@ -388,7 +410,20 @@ export function showGgIncomingCallNotification(
   },
   onFocus?: () => void
 ): Notification | null {
-  if (!isGgNotificationSupported()) return null;
+  if (isAndroidNativeBridgeAvailable()) {
+    showNativeIncomingCallNotification(
+      call.id,
+      call.callerName || 'Customer',
+      call.mode
+    );
+  }
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    typeof window.Notification !== 'function'
+  ) {
+    return null;
+  }
   try {
     if (window.Notification.permission !== 'granted') return null;
 
@@ -462,6 +497,7 @@ export function showGgIncomingCallNotification(
 }
 
 export function closeGgIncomingCallNotification(callId?: string): void {
+  cancelNativeIncomingCallNotification(callId);
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     void navigator.serviceWorker
       .getRegistration()
