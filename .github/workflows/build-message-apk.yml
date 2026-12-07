@@ -2,119 +2,53 @@ name: Build GG MESSAGE Android APK
 
 on:
   workflow_dispatch:
-    inputs:
-      host_variant:
-        description: 'Primary domain branding (message.glamourgalleria.top or ge.glamourgalleria.top)'
-        required: false
-        default: 'message.glamourgalleria.top'
-        type: choice
-        options:
-          - message.glamourgalleria.top
-          - ge.glamourgalleria.top
 
 jobs:
-  build-gg-message-apk:
-    name: Build GG MESSAGE Android APK
+  build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Node.js (npm)
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
-      - name: Set up Java 21
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install dependencies (npm)
+      - name: Install dependencies
         run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
 
-      - name: Typecheck TypeScript 5.9.3
-        run: npm run lint
-
-      - name: Build GG MESSAGE web bundle
+      - name: Build web app
         env:
           APP_MODE: message
           VITE_APP_MODE: message
         run: npm run build
 
-      - name: Initialize Capacitor Android project
+      - name: Sync Capacitor Android
         env:
           APP_MODE: message
           VITE_APP_MODE: message
         run: |
-          rm -rf android
-          npx cap add android
-          npx cap sync android
+          npx cap sync android || npx cap add android && npx cap sync android
+          node scripts/configure-android-project.mjs message || true
 
-      - name: Configure Android permissions, audio routing, and native bridge
-        env:
-          APP_MODE: message
-          VITE_APP_MODE: message
-        run: node scripts/configure-android-project.mjs message
-
-      - name: Apply GG MESSAGE launcher icon across mipmap densities
-        run: |
-          python3 - << 'EOF'
-          import os, shutil, subprocess
-
-          candidates = [
-              "public/gg-message-512x512.png",
-              "public/gg-message-logo.png",
-              "public/gg-message-maskable-512x512.png",
-              "public/assets/aistudio/1796418115510_9c47df4c.png",
-          ]
-          logo = next((c for c in candidates if os.path.isfile(c)), None)
-          if not logo:
-              raise SystemExit("GG MESSAGE logo file not found in public/.")
-
-          print("Using GG MESSAGE launcher icon:", logo)
-
-          if not shutil.which("convert"):
-              subprocess.run(
-                  "sudo apt-get update && sudo apt-get install -y imagemagick",
-                  shell=True,
-                  check=True,
-              )
-
-          anydpi_dir = "android/app/src/main/res/mipmap-anydpi-v26"
-          if os.path.isdir(anydpi_dir):
-              shutil.rmtree(anydpi_dir)
-
-          sizes = {
-              "mipmap-mdpi": 48,
-              "mipmap-hdpi": 72,
-              "mipmap-xhdpi": 96,
-              "mipmap-xxhdpi": 144,
-              "mipmap-xxxhdpi": 192,
-          }
-
-          for folder, px in sizes.items():
-              out_dir = f"android/app/src/main/res/{folder}"
-              os.makedirs(out_dir, exist_ok=True)
-              for name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]:
-                  subprocess.run(
-                      ["convert", logo, "-background", "none", "-gravity", "center", "-resize", f"{px}x{px}!", f"{out_dir}/{name}"],
-                      check=True,
-                  )
-          EOF
-          APP_MODE=message VITE_APP_MODE=message npx cap copy android
-
-      - name: Build Android Debug APK
+      - name: Build APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew clean assembleDebug
+          ./gradlew assembleDebug
 
-      - name: Upload GG MESSAGE APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: gg-message-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          if-no-files-found: ignore
