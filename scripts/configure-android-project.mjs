@@ -78,7 +78,7 @@ if (fs.existsSync(stringsPath)) {
   fs.writeFileSync(stringsPath, xml, 'utf8');
 }
 
-// 3. Configure AndroidManifest.xml with full WebRTC, Notification & explicit Contacts permissions
+// 3. Configure AndroidManifest.xml with full WebRTC, Notification, Foreground Service, FullScreenIntent & Contacts permissions
 const manifestPath = path.join(
   androidDir,
   'app',
@@ -97,6 +97,10 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.READ_CONTACTS" />',
     '<uses-permission android:name="android.permission.VIBRATE" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />',
+    '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
     '<uses-feature android:name="android.hardware.camera" android:required="false" />',
@@ -107,47 +111,80 @@ if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
   manifest = manifest.replace(/package="[^"]+"/, `package="${TARGET.appId}"`);
 
-  // Strip old injected/default permissions so there are no duplicates
+  // Strip old injected/default permissions and previously injected service/receiver
   manifest = manifest
     .replace(/\s*<uses-permission\b[^>]*\/>\s*/g, '\n    ')
-    .replace(/\s*<uses-feature\b[^>]*\/>\s*/g, '\n    ');
+    .replace(/\s*<uses-feature\b[^>]*\/>\s*/g, '\n    ')
+    .replace(/\s*<service\s+android:name="\.GgCallMonitorService"[\s\S]*?\/>\s*/g, '\n        ')
+    .replace(/\s*<receiver\s+android:name="\.GgCallActionReceiver"[\s\S]*?\/>\s*/g, '\n        ');
 
   const permBlock = requiredPermissions.map((p) => `    ${p}`).join('\n');
   manifest = manifest.replace(
     /<\/manifest>/,
-    `\n    <!-- GG MESSAGE / Storefront WebRTC, Media, Notification & Contacts Permissions -->\n${permBlock}\n</manifest>`
+    `\n    <!-- GG MESSAGE / Storefront WebRTC, Media, Background Call/Message Service & Contacts Permissions -->\n${permBlock}\n</manifest>`
   );
 
-  // Add clean singleTask & audio/screen config attributes if missing
+  // Add clean singleTask + lock-screen wakeup attributes on MainActivity if missing
   if (!manifest.includes('android:launchMode=')) {
     manifest = manifest.replace(
       /<activity/,
-      '<activity\n            android:launchMode="singleTask"'
+      '<activity\n            android:launchMode="singleTask"\n            android:showWhenLocked="true"\n            android:turnScreenOn="true"'
     );
+  } else {
+    if (!manifest.includes('android:showWhenLocked=')) {
+      manifest = manifest.replace(
+        /<activity/,
+        '<activity\n            android:showWhenLocked="true"'
+      );
+    }
+    if (!manifest.includes('android:turnScreenOn=')) {
+      manifest = manifest.replace(
+        /<activity/,
+        '<activity\n            android:turnScreenOn="true"'
+      );
+    }
   }
+
+  // Register foreground monitor service & Decline broadcast receiver inside <application>
+  manifest = manifest.replace(
+    /<\/application>/,
+    `        <service
+            android:name=".GgCallMonitorService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver
+            android:name=".GgCallActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+    </application>`
+  );
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
-// 4. Write MainActivity.java under target appId package with native audio routing, explicit contacts sync, & notifications
+// 4. Write MainActivity.java, GgCallMonitorService.java & GgCallActionReceiver.java under target appId package
 const javaSrcRoot = path.join(androidDir, 'app', 'src', 'main', 'java');
 if (fs.existsSync(javaSrcRoot)) {
-  // Remove previous MainActivity.java files generated under template package
-  const walkAndRemoveMainActivity = (dir) => {
+  const managedJavaNames = new Set([
+    'MainActivity.java',
+    'GgCallMonitorService.java',
+    'GgCallActionReceiver.java',
+  ]);
+  const walkAndRemoveManaged = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        walkAndRemoveMainActivity(fullPath);
-      } else if (entry.name === 'MainActivity.java') {
+        walkAndRemoveManaged(fullPath);
+      } else if (managedJavaNames.has(entry.name)) {
         fs.unlinkSync(fullPath);
       }
     }
   };
-  walkAndRemoveMainActivity(javaSrcRoot);
+  walkAndRemoveManaged(javaSrcRoot);
 
   const packageDir = path.join(javaSrcRoot, ...TARGET.appId.split('.'));
   fs.mkdirSync(packageDir, { recursive: true });
-  const mainActivityPath = path.join(packageDir, 'MainActivity.java');
 
   const mainActivityJava = `package ${TARGET.appId};
 
@@ -157,6 +194,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.AudioAttributes;
@@ -164,6 +202,7 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.ContactsContract;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -178,8 +217,20 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
-    private static final String CALL_CHANNEL_ID = "gg_incoming_calls";
-    private static final int CALL_NOTIFICATION_ID = 4401;
+    public static final String PREFS_NAME = "gg_native_prefs";
+    public static final String PREF_UID = "gg_uid";
+    public static final String PREF_USER_NAME = "gg_user_name";
+    public static final String PREF_SEEN_THREADS = "gg_seen_threads";
+    public static final String CALL_CHANNEL_ID = "gg_incoming_calls_v2";
+    public static final String MSG_CHANNEL_ID = "gg_messages_v2";
+    public static final int CALL_NOTIFICATION_ID = 4401;
+
+    private static volatile boolean appInForeground = false;
+    private String pendingLaunchActionJson = null;
+
+    public static boolean isAppInForeground() {
+        return appInForeground;
+    }
 
     private final ActivityResultLauncher<String> contactsPermissionLauncher =
         registerForActivityResult(
@@ -204,7 +255,18 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        ensureIncomingCallChannel();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            );
+        }
+
+        ensureNotificationChannels(this);
+        captureLaunchIntent(getIntent(), false);
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
@@ -215,30 +277,214 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void ensureIncomingCallChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            NotificationChannel existing = nm.getNotificationChannel(CALL_CHANNEL_ID);
-            if (existing == null) {
-                NotificationChannel channel = new NotificationChannel(
-                    CALL_CHANNEL_ID,
-                    "Incoming GG MESSAGE Calls",
-                    NotificationManager.IMPORTANCE_HIGH
-                );
-                channel.setDescription("High-priority alerts for incoming audio & video calls");
-                channel.enableVibration(true);
-                channel.setVibrationPattern(new long[] { 0, 320, 140, 320 });
-                channel.setSound(
-                    android.provider.Settings.System.DEFAULT_RINGTONE_URI,
-                    new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                );
-                nm.createNotificationChannel(channel);
-            }
+    @Override
+    public void onResume() {
+        super.onResume();
+        appInForeground = true;
+        GgCallMonitorService.stopActiveRingtone();
+    }
+
+    @Override
+    public void onPause() {
+        appInForeground = false;
+        super.onPause();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureLaunchIntent(intent, true);
+    }
+
+    private void captureLaunchIntent(Intent intent, boolean dispatchImmediately) {
+        if (intent == null) return;
+        String action = intent.getStringExtra("ggAction");
+        String callId = intent.getStringExtra("ggCallId");
+        String threadId = intent.getStringExtra("ggThreadId");
+
+        if ((action == null || action.trim().isEmpty()) && callId != null && !callId.trim().isEmpty()) {
+            action = "open_call";
         }
+        if (action == null || action.trim().isEmpty()) return;
+
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("action", action.trim());
+            if (callId != null && !callId.trim().isEmpty()) {
+                payload.put("callId", callId.trim());
+                cancelCallNotification(this);
+                GgCallMonitorService.stopActiveRingtone();
+            }
+            if (threadId != null && !threadId.trim().isEmpty()) {
+                payload.put("threadId", threadId.trim());
+                cancelThreadNotification(this, threadId.trim());
+            }
+            String json = payload.toString();
+            pendingLaunchActionJson = json;
+
+            if (dispatchImmediately) {
+                runOnUiThread(() -> {
+                    if (getBridge() != null && getBridge().getWebView() != null) {
+                        String js = "window.dispatchEvent(new CustomEvent('gg-native-call-intent', { detail: " + json + " }));";
+                        getBridge().getWebView().evaluateJavascript(js, null);
+                    }
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void ensureNotificationChannels(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        if (nm.getNotificationChannel(CALL_CHANNEL_ID) == null) {
+            NotificationChannel callChannel = new NotificationChannel(
+                CALL_CHANNEL_ID,
+                "Incoming GG MESSAGE Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            callChannel.setDescription("High-priority alerts and full-screen ringtone for incoming audio & video calls");
+            callChannel.enableVibration(true);
+            callChannel.setVibrationPattern(new long[] { 0, 380, 180, 380 });
+            callChannel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+            callChannel.setSound(
+                android.provider.Settings.System.DEFAULT_RINGTONE_URI,
+                new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            );
+            nm.createNotificationChannel(callChannel);
+        }
+
+        if (nm.getNotificationChannel(MSG_CHANNEL_ID) == null) {
+            NotificationChannel msgChannel = new NotificationChannel(
+                MSG_CHANNEL_ID,
+                "GG MESSAGE Chats",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            msgChannel.setDescription("New message notifications from contacts and customers");
+            msgChannel.enableVibration(true);
+            msgChannel.setVibrationPattern(new long[] { 0, 160, 80, 160 });
+            nm.createNotificationChannel(msgChannel);
+        }
+    }
+
+    public static int pendingIntentFlags() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+            ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            : PendingIntent.FLAG_UPDATE_CURRENT;
+    }
+
+    public static void postIncomingCallNotification(Context ctx, String callId, String callerName, String mode) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            ensureNotificationChannels(ctx);
+
+            Intent fullScreenIntent = new Intent(ctx, MainActivity.class);
+            fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+            fullScreenIntent.putExtra("ggAction", "open_call");
+            fullScreenIntent.putExtra("ggCallId", callId);
+            PendingIntent fullScreenPi = PendingIntent.getActivity(ctx, CALL_NOTIFICATION_ID, fullScreenIntent, pendingIntentFlags());
+
+            Intent acceptIntent = new Intent(ctx, MainActivity.class);
+            acceptIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+            acceptIntent.putExtra("ggAction", "accept_call");
+            acceptIntent.putExtra("ggCallId", callId);
+            PendingIntent acceptPi = PendingIntent.getActivity(ctx, CALL_NOTIFICATION_ID + 1, acceptIntent, pendingIntentFlags());
+
+            Intent declineIntent = new Intent(ctx, GgCallActionReceiver.class);
+            declineIntent.setAction(GgCallActionReceiver.ACTION_DECLINE_CALL);
+            declineIntent.putExtra("ggCallId", callId);
+            PendingIntent declinePi = PendingIntent.getBroadcast(ctx, CALL_NOTIFICATION_ID + 2, declineIntent, pendingIntentFlags());
+
+            String safeName = (callerName == null || callerName.trim().isEmpty()) ? "Customer" : callerName.trim();
+            String callType = "video".equalsIgnoreCase(mode) ? "Video Call" : "Audio Call";
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CALL_CHANNEL_ID)
+                .setSmallIcon(ctx.getApplicationInfo().icon)
+                .setContentTitle("Incoming GG MESSAGE " + callType)
+                .setContentText(safeName + " is calling you")
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setContentIntent(fullScreenPi)
+                .setFullScreenIntent(fullScreenPi, true)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePi)
+                .addAction(android.R.drawable.ic_menu_call, "Accept", acceptPi);
+
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(CALL_NOTIFICATION_ID, builder.build());
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void cancelCallNotification(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(CALL_NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void postChatMessageNotification(Context ctx, String threadId, String senderName, String previewText) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            ensureNotificationChannels(ctx);
+
+            String safeThreadId = threadId == null ? "general" : threadId.trim();
+            String safeSender = (senderName == null || senderName.trim().isEmpty()) ? "Customer" : senderName.trim();
+            String safePreview = (previewText == null || previewText.trim().isEmpty()) ? "Sent a message" : previewText.trim();
+            int notifId = 5100 + Math.abs(safeThreadId.hashCode() % 10000);
+
+            Intent openIntent = new Intent(ctx, MainActivity.class);
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+            openIntent.putExtra("ggAction", "open_thread");
+            openIntent.putExtra("ggThreadId", safeThreadId);
+            PendingIntent openPi = PendingIntent.getActivity(ctx, notifId, openIntent, pendingIntentFlags());
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, MSG_CHANNEL_ID)
+                .setSmallIcon(ctx.getApplicationInfo().icon)
+                .setContentTitle(safeSender)
+                .setContentText(safePreview)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(safePreview))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .setContentIntent(openPi);
+
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(notifId, builder.build());
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void cancelThreadNotification(Context ctx, String threadId) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (threadId == null || threadId.trim().isEmpty()) {
+                nm.cancelAll();
+            } else {
+                int notifId = 5100 + Math.abs(threadId.trim().hashCode() % 10000);
+                nm.cancel(notifId);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void emitContactsResult(String json, String error) {
@@ -361,60 +607,553 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void showIncomingCallNotification(String callId, String callerName, String mode) {
-            runOnUiThread(() -> {
-                try {
-                    if (Build.VERSION.SDK_INT >= 33 &&
-                        ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                        return;
-                    }
-                    ensureIncomingCallChannel();
-                    Intent intent = new Intent(MainActivity.this, MainActivity.class);
-                    intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-                    intent.putExtra("ggCallId", callId);
-                    int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                        ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-                        : PendingIntent.FLAG_UPDATE_CURRENT;
-                    PendingIntent pendingIntent = PendingIntent.getActivity(MainActivity.this, CALL_NOTIFICATION_ID, intent, piFlags);
-
-                    String safeName = (callerName == null || callerName.trim().isEmpty()) ? "Customer" : callerName.trim();
-                    String callType = "video".equalsIgnoreCase(mode) ? "Video Call" : "Audio Call";
-                    NotificationCompat.Builder builder = new NotificationCompat.Builder(MainActivity.this, CALL_CHANNEL_ID)
-                        .setSmallIcon(getApplicationInfo().icon)
-                        .setContentTitle("Incoming GG MESSAGE " + callType)
-                        .setContentText(safeName + " is calling you. Tap to answer.")
-                        .setPriority(NotificationCompat.PRIORITY_MAX)
-                        .setCategory(NotificationCompat.CATEGORY_CALL)
-                        .setAutoCancel(true)
-                        .setOngoing(true)
-                        .setContentIntent(pendingIntent);
-
-                    NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                    if (nm != null) {
-                        nm.notify(CALL_NOTIFICATION_ID, builder.build());
-                    }
-                } catch (Exception ignored) {}
-            });
+            runOnUiThread(() -> postIncomingCallNotification(MainActivity.this, callId, callerName, mode));
         }
 
         @JavascriptInterface
         public void cancelIncomingCallNotification(String callId) {
             runOnUiThread(() -> {
+                cancelCallNotification(MainActivity.this);
+                GgCallMonitorService.stopActiveRingtone();
+            });
+        }
+
+        @JavascriptInterface
+        public void showMessageNotification(String threadId, String senderName, String previewText) {
+            runOnUiThread(() -> postChatMessageNotification(MainActivity.this, threadId, senderName, previewText));
+        }
+
+        @JavascriptInterface
+        public void cancelMessageNotification(String threadId) {
+            runOnUiThread(() -> cancelThreadNotification(MainActivity.this, threadId));
+        }
+
+        @JavascriptInterface
+        public void syncSignedInUser(String userId, String userName) {
+            runOnUiThread(() -> {
                 try {
-                    NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                    if (nm != null) {
-                        nm.cancel(CALL_NOTIFICATION_ID);
-                    }
+                    String cleanId = userId == null ? "" : userId.trim();
+                    if (cleanId.isEmpty()) return;
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    prefs.edit()
+                        .putString(PREF_UID, cleanId)
+                        .putString(PREF_USER_NAME, userName == null ? "Customer" : userName.trim())
+                        .apply();
+                    GgCallMonitorService.startMonitor(MainActivity.this);
                 } catch (Exception ignored) {}
             });
+        }
+
+        @JavascriptInterface
+        public void clearSignedInUser() {
+            runOnUiThread(() -> {
+                try {
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    prefs.edit()
+                        .remove(PREF_UID)
+                        .remove(PREF_USER_NAME)
+                        .remove(PREF_SEEN_THREADS)
+                        .apply();
+                    GgCallMonitorService.stopMonitor(MainActivity.this);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public String consumePendingLaunchIntent() {
+            String out = pendingLaunchActionJson;
+            pendingLaunchActionJson = null;
+            return out == null ? "" : out;
         }
     }
 }
 `;
 
-  fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf8');
+  const monitorServiceJava = `package ${TARGET.appId};
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class GgCallMonitorService extends Service {
+    private static final String MONITOR_CHANNEL_ID = "gg_monitor_service_v1";
+    private static final int MONITOR_NOTIFICATION_ID = 4499;
+    private static final String FIRESTORE_QUERY_URL =
+        "https://firestore.googleapis.com/v1/projects/rahul-bill/databases/(default)/documents:runQuery";
+
+    private static volatile Ringtone activeRingtone = null;
+    private static volatile String activeRingingCallId = null;
+
+    private ScheduledExecutorService scheduler = null;
+
+    public static void startMonitor(Context ctx) {
+        try {
+            Intent intent = new Intent(ctx, GgCallMonitorService.class);
+            ContextCompat.startForegroundService(ctx, intent);
+        } catch (Exception ignored) {}
+    }
+
+    public static void stopMonitor(Context ctx) {
+        try {
+            stopActiveRingtone();
+            MainActivity.cancelCallNotification(ctx);
+            ctx.stopService(new Intent(ctx, GgCallMonitorService.class));
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized void stopActiveRingtone() {
+        activeRingingCallId = null;
+        if (activeRingtone != null) {
+            try {
+                if (activeRingtone.isPlaying()) {
+                    activeRingtone.stop();
+                }
+            } catch (Exception ignored) {}
+            activeRingtone = null;
+        }
+    }
+
+    private synchronized void ensureRingtonePlaying(String callId) {
+        if (callId == null || callId.equals(activeRingingCallId)) {
+            if (activeRingtone != null && !activeRingtone.isPlaying()) {
+                try {
+                    activeRingtone.play();
+                } catch (Exception ignored) {}
+            }
+            return;
+        }
+        stopActiveRingtone();
+        activeRingingCallId = callId;
+        try {
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            Ringtone ringtone = RingtoneManager.getRingtone(getApplicationContext(), uri);
+            if (ringtone != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    ringtone.setAudioAttributes(
+                        new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    );
+                }
+                if (Build.VERSION.SDK_INT >= 28) {
+                    ringtone.setLooping(true);
+                }
+                ringtone.play();
+                activeRingtone = ringtone;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        MainActivity.ensureNotificationChannels(this);
+        ensureMonitorChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        Notification notification = buildMonitorNotification();
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(
+                MONITOR_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            );
+        } else {
+            startForeground(MONITOR_NOTIFICATION_ID, notification);
+        }
+
+        if (scheduler == null || scheduler.isShutdown()) {
+            scheduler = Executors.newSingleThreadScheduledExecutor();
+            scheduler.scheduleWithFixedDelay(this::pollOnceSafe, 2, 4, TimeUnit.SECONDS);
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        stopActiveRingtone();
+        if (scheduler != null) {
+            try {
+                scheduler.shutdownNow();
+            } catch (Exception ignored) {}
+            scheduler = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void ensureMonitorChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(MONITOR_CHANNEL_ID) == null) {
+            NotificationChannel ch = new NotificationChannel(
+                MONITOR_CHANNEL_ID,
+                "GG MESSAGE Background Alerts",
+                NotificationManager.IMPORTANCE_MIN
+            );
+            ch.setDescription("Keeps incoming call and chat alerts active when closed");
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    private Notification buildMonitorNotification() {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(this, MONITOR_NOTIFICATION_ID, openIntent, MainActivity.pendingIntentFlags());
+
+        return new NotificationCompat.Builder(this, MONITOR_CHANNEL_ID)
+            .setSmallIcon(getApplicationInfo().icon)
+            .setContentTitle("${TARGET.appName}")
+            .setContentText("Ready for incoming calls & messages")
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(pi)
+            .build();
+    }
+
+    private void pollOnceSafe() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE);
+            String uid = prefs.getString(MainActivity.PREF_UID, "");
+            if (uid == null || uid.trim().isEmpty()) {
+                stopActiveRingtone();
+                return;
+            }
+            if (MainActivity.isAppInForeground()) {
+                return;
+            }
+            pollIncomingCalls(uid.trim());
+            pollUnreadThreads(uid.trim(), prefs);
+        } catch (Exception ignored) {}
+    }
+
+    private void pollIncomingCalls(String uid) {
+        try {
+            JSONObject body = new JSONObject();
+            JSONObject query = new JSONObject();
+            query.put("from", new JSONArray().put(new JSONObject().put("collectionId", "gg_calls")));
+
+            JSONObject f1 = new JSONObject().put("fieldFilter", new JSONObject()
+                .put("field", new JSONObject().put("fieldPath", "calleeId"))
+                .put("op", "EQUAL")
+                .put("value", new JSONObject().put("stringValue", uid)));
+            JSONObject f2 = new JSONObject().put("fieldFilter", new JSONObject()
+                .put("field", new JSONObject().put("fieldPath", "status"))
+                .put("op", "EQUAL")
+                .put("value", new JSONObject().put("stringValue", "ringing")));
+
+            query.put("where", new JSONObject().put("compositeFilter", new JSONObject()
+                .put("op", "AND")
+                .put("filters", new JSONArray().put(f1).put(f2))));
+            query.put("limit", 5);
+            body.put("structuredQuery", query);
+
+            JSONArray results = postRunQuery(body);
+            if (results == null) return;
+
+            String foundCallId = null;
+            String foundCallerName = "Customer";
+            String foundMode = "audio";
+            long nowMs = System.currentTimeMillis();
+
+            for (int i = 0; i < results.length(); i++) {
+                JSONObject row = results.optJSONObject(i);
+                if (row == null || !row.has("document")) continue;
+                JSONObject doc = row.getJSONObject("document");
+                String docName = doc.optString("name", "");
+                String callId = docName.contains("/") ? docName.substring(docName.lastIndexOf('/') + 1) : "";
+                JSONObject fields = doc.optJSONObject("fields");
+                if (callId.isEmpty() || fields == null) continue;
+
+                String createdAt = readStringField(fields, "createdAt");
+                long createdMs = parseIsoUtcMillis(createdAt);
+                if (createdMs > 0 && Math.abs(nowMs - createdMs) > 5 * 60_000L) {
+                    continue;
+                }
+
+                foundCallId = callId;
+                String cname = readStringField(fields, "callerName");
+                if (!cname.isEmpty()) foundCallerName = cname;
+                String cmode = readStringField(fields, "mode");
+                if ("video".equalsIgnoreCase(cmode)) foundMode = "video";
+                break;
+            }
+
+            if (foundCallId != null) {
+                acquireBriefWakeLock();
+                boolean isNewCall = !foundCallId.equals(activeRingingCallId);
+                ensureRingtonePlaying(foundCallId);
+                if (isNewCall) {
+                    MainActivity.postIncomingCallNotification(getApplicationContext(), foundCallId, foundCallerName, foundMode);
+                }
+            } else if (activeRingingCallId != null) {
+                stopActiveRingtone();
+                MainActivity.cancelCallNotification(getApplicationContext());
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void pollUnreadThreads(String uid, SharedPreferences prefs) {
+        try {
+            JSONObject body = new JSONObject();
+            JSONObject query = new JSONObject();
+            query.put("from", new JSONArray().put(new JSONObject().put("collectionId", "gg_chat_threads")));
+            query.put("where", new JSONObject().put("fieldFilter", new JSONObject()
+                .put("field", new JSONObject().put("fieldPath", "participantIds"))
+                .put("op", "ARRAY_CONTAINS")
+                .put("value", new JSONObject().put("stringValue", uid))));
+            query.put("limit", 25);
+            body.put("structuredQuery", query);
+
+            JSONArray results = postRunQuery(body);
+            if (results == null) return;
+
+            String prevRaw = prefs.getString(MainActivity.PREF_SEEN_THREADS, "");
+            boolean firstSeed = prevRaw == null || prevRaw.isEmpty();
+            JSONObject seenMap = firstSeed ? new JSONObject() : new JSONObject(prevRaw);
+            JSONObject nextMap = new JSONObject();
+
+            for (int i = 0; i < results.length(); i++) {
+                JSONObject row = results.optJSONObject(i);
+                if (row == null || !row.has("document")) continue;
+                JSONObject doc = row.getJSONObject("document");
+                String docName = doc.optString("name", "");
+                String threadId = docName.contains("/") ? docName.substring(docName.lastIndexOf('/') + 1) : "";
+                JSONObject fields = doc.optJSONObject("fields");
+                if (threadId.isEmpty() || fields == null) continue;
+
+                long unread = readNestedIntField(fields, "unreadCountByUser", uid);
+                String updatedAt = readStringField(fields, "updatedAt");
+                String stateKey = unread + ":" + updatedAt;
+                nextMap.put(threadId, stateKey);
+
+                if (firstSeed) continue;
+
+                String prevState = seenMap.optString(threadId, "");
+                String lastSenderId = readStringField(fields, "lastSenderId");
+                if (unread > 0 && !stateKey.equals(prevState) && !lastSenderId.isEmpty() && !uid.equals(lastSenderId)) {
+                    String participantAId = readStringField(fields, "participantAId");
+                    String senderName = uid.equals(participantAId)
+                        ? readStringField(fields, "participantBName")
+                        : readStringField(fields, "participantAName");
+                    String previewText = readStringField(fields, "lastMessageText");
+                    MainActivity.postChatMessageNotification(
+                        getApplicationContext(),
+                        threadId,
+                        senderName.isEmpty() ? "Customer" : senderName,
+                        previewText.isEmpty() ? "Sent a message" : previewText
+                    );
+                }
+            }
+
+            prefs.edit().putString(MainActivity.PREF_SEEN_THREADS, nextMap.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void acquireBriefWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return;
+            PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ggmessage:CallAlert");
+            wl.acquire(8000L);
+        } catch (Exception ignored) {}
+    }
+
+    private JSONArray postRunQuery(JSONObject body) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(FIRESTORE_QUERY_URL);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+            return new JSONArray(sb.toString());
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static String readStringField(JSONObject fields, String key) {
+        JSONObject obj = fields.optJSONObject(key);
+        return obj == null ? "" : obj.optString("stringValue", "");
+    }
+
+    private static long readNestedIntField(JSONObject fields, String mapKey, String nestedKey) {
+        JSONObject outer = fields.optJSONObject(mapKey);
+        if (outer == null) return 0L;
+        JSONObject mapVal = outer.optJSONObject("mapValue");
+        if (mapVal == null) return 0L;
+        JSONObject innerFields = mapVal.optJSONObject("fields");
+        if (innerFields == null) return 0L;
+        JSONObject numObj = innerFields.optJSONObject(nestedKey);
+        if (numObj == null) return 0L;
+        String intStr = numObj.optString("integerValue", "");
+        if (!intStr.isEmpty()) {
+            try {
+                return Long.parseLong(intStr);
+            } catch (Exception ignored) {}
+        }
+        return (long) numObj.optDouble("doubleValue", 0);
+    }
+
+    private static long parseIsoUtcMillis(String iso) {
+        if (iso == null || iso.length() < 19) return 0L;
+        try {
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+            sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+            Date dt = sdf.parse(iso.substring(0, 19));
+            return dt != null ? dt.getTime() : 0L;
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+}
+`;
+
+  const callActionReceiverJava = `package ${TARGET.appId};
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+import org.json.JSONObject;
+
+public class GgCallActionReceiver extends BroadcastReceiver {
+    public static final String ACTION_DECLINE_CALL = "${TARGET.appId}.ACTION_DECLINE_CALL";
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (intent == null || !ACTION_DECLINE_CALL.equals(intent.getAction())) return;
+
+        GgCallMonitorService.stopActiveRingtone();
+        MainActivity.cancelCallNotification(context);
+
+        String callId = intent.getStringExtra("ggCallId");
+        if (callId == null || callId.trim().isEmpty()) return;
+
+        PendingResult pendingResult = goAsync();
+        final String cleanCallId = callId.trim();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                String nowIso = sdf.format(new Date());
+
+                String urlStr =
+                    "https://firestore.googleapis.com/v1/projects/rahul-bill/databases/(default)/documents/gg_calls/" +
+                    cleanCallId +
+                    "?updateMask.fieldPaths=status&updateMask.fieldPaths=endedAt&updateMask.fieldPaths=updatedAt";
+
+                JSONObject fields = new JSONObject();
+                fields.put("status", new JSONObject().put("stringValue", "rejected"));
+                fields.put("endedAt", new JSONObject().put("stringValue", nowIso));
+                fields.put("updatedAt", new JSONObject().put("stringValue", nowIso));
+                JSONObject body = new JSONObject().put("fields", fields);
+
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {}
+                }
+                pendingResult.finish();
+            }
+        }).start();
+    }
+}
+`;
+
+  fs.writeFileSync(path.join(packageDir, 'MainActivity.java'), mainActivityJava, 'utf8');
+  fs.writeFileSync(path.join(packageDir, 'GgCallMonitorService.java'), monitorServiceJava, 'utf8');
+  fs.writeFileSync(path.join(packageDir, 'GgCallActionReceiver.java'), callActionReceiverJava, 'utf8');
 }
 
 console.log(
   `Configured Android project for mode="${TARGET.mode}" (${TARGET.appId} / ${TARGET.appName})`
 );
+

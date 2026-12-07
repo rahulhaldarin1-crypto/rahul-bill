@@ -9,9 +9,11 @@
 
 import {
   cancelNativeIncomingCallNotification,
+  cancelNativeMessageNotification,
   isAndroidNativeBridgeAvailable,
   requestNativeNotificationPermission,
   showNativeIncomingCallNotification,
+  showNativeMessageNotification,
 } from './nativeAndroidBridge';
 
 const GG_SOUND_MUTED_KEY = 'gg_message_sound_muted';
@@ -20,6 +22,8 @@ let sharedAudioCtx: AudioContext | null = null;
 let unlockListenersAttached = false;
 let activeRingCallId: string | null = null;
 let ringIntervalId: number | null = null;
+let activeOutgoingCallId: string | null = null;
+let outgoingRingIntervalId: number | null = null;
 let activeNodes: Array<{ stop?: () => void; disconnect?: () => void }> = [];
 
 let soundsMuted: boolean = (() => {
@@ -334,6 +338,75 @@ export function stopGgIncomingRingtone(onlyCallId?: string): void {
   }
 }
 
+function playOutgoingRingbackBurst(): void {
+  if (soundsMuted) return;
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => undefined);
+  }
+  if (ctx.state !== 'running') return;
+
+  stopCurrentToneBurst();
+
+  const now = ctx.currentTime;
+  const duration = 0.85;
+  const freqs = [440, 480];
+
+  for (const freq of freqs) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.06, now + 0.03);
+    g.gain.setValueAtTime(0.06, now + duration - 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+
+    activeNodes.push(osc, g);
+  }
+}
+
+export function startGgOutgoingRingtone(callId: string): void {
+  if (!callId || typeof window === 'undefined') return;
+  initGgAudioUnlock();
+  if (soundsMuted) return;
+
+  if (activeOutgoingCallId === callId && outgoingRingIntervalId !== null) {
+    return;
+  }
+
+  stopGgOutgoingRingtone();
+  activeOutgoingCallId = callId;
+  void unlockGgAudio().then(() => {
+    if (activeOutgoingCallId === callId && !soundsMuted) {
+      playOutgoingRingbackBurst();
+    }
+  });
+  playOutgoingRingbackBurst();
+
+  outgoingRingIntervalId = window.setInterval(() => {
+    if (activeOutgoingCallId !== callId || soundsMuted) return;
+    playOutgoingRingbackBurst();
+  }, 3200);
+}
+
+export function stopGgOutgoingRingtone(onlyCallId?: string): void {
+  if (onlyCallId && activeOutgoingCallId !== onlyCallId) return;
+  activeOutgoingCallId = null;
+  if (outgoingRingIntervalId !== null) {
+    window.clearInterval(outgoingRingIntervalId);
+    outgoingRingIntervalId = null;
+  }
+  stopCurrentToneBurst();
+}
+
 // --- Browser System Notification Helpers for Background/Minimized Incoming Calls ---
 
 const activeCallNotifications = new Map<string, Notification>();
@@ -541,4 +614,133 @@ export function closeGgIncomingCallNotification(callId?: string): void {
     }
   }
   activeCallNotifications.clear();
+}
+
+const activeMessageNotifications = new Map<string, Notification>();
+
+export function showGgIncomingMessageNotification(
+  payload: {
+    threadId: string;
+    senderName: string;
+    senderAvatar?: string;
+    previewText: string;
+  },
+  onOpenThread?: () => void
+): Notification | null {
+  const safeSender = String(payload.senderName || 'Customer').trim() || 'Customer';
+  const safePreview =
+    String(payload.previewText || '').trim().slice(0, 140) || 'New message';
+
+  if (isAndroidNativeBridgeAvailable()) {
+    showNativeMessageNotification(payload.threadId, safeSender, safePreview);
+  }
+
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    typeof window.Notification !== 'function'
+  ) {
+    return null;
+  }
+
+  try {
+    if (window.Notification.permission !== 'granted') return null;
+
+    const existing = activeMessageNotifications.get(payload.threadId);
+    if (existing) {
+      try {
+        existing.close();
+      } catch {
+        // ignore
+      }
+      activeMessageNotifications.delete(payload.threadId);
+    }
+
+    const tag = `gg-msg-${payload.threadId}`;
+    const options: NotificationOptions & { renotify?: boolean } = {
+      body: safePreview,
+      icon: payload.senderAvatar || '/gg-message-logo.png',
+      badge: '/gg-message-192x192.png',
+      tag,
+      renotify: true,
+      data: { threadId: payload.threadId },
+    };
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg && typeof reg.showNotification === 'function') {
+            return reg.showNotification(safeSender, options);
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
+
+    const notif = new window.Notification(safeSender, options);
+    notif.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        // ignore
+      }
+      try {
+        notif.close();
+      } catch {
+        // ignore
+      }
+      activeMessageNotifications.delete(payload.threadId);
+      onOpenThread?.();
+    };
+    notif.onclose = () => {
+      activeMessageNotifications.delete(payload.threadId);
+    };
+    activeMessageNotifications.set(payload.threadId, notif);
+    return notif;
+  } catch {
+    return null;
+  }
+}
+
+export function closeGgIncomingMessageNotification(threadId?: string): void {
+  cancelNativeMessageNotification(threadId);
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => (reg?.getNotifications ? reg.getNotifications() : []))
+      .then((list) => {
+        for (const n of list || []) {
+          try {
+            const nThread = (n.data as { threadId?: string } | undefined)?.threadId;
+            if (n.tag?.startsWith('gg-msg-') && (!threadId || nThread === threadId)) {
+              n.close();
+            }
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => undefined);
+  }
+  if (threadId) {
+    const existing = activeMessageNotifications.get(threadId);
+    if (existing) {
+      try {
+        existing.close();
+      } catch {
+        // ignore
+      }
+      activeMessageNotifications.delete(threadId);
+    }
+    return;
+  }
+  for (const [, notif] of activeMessageNotifications.entries()) {
+    try {
+      notif.close();
+    } catch {
+      // ignore
+    }
+  }
+  activeMessageNotifications.clear();
 }

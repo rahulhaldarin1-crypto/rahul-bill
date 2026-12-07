@@ -327,6 +327,7 @@ export interface Client {
   authEmail?: string;
   authProvider?: 'google' | 'phone_password' | 'guest' | string;
   authUid?: string;
+  deviceId?: string;
   isGuest?: boolean;
   profileCompleted?: boolean;
   mobile: string;

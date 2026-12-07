@@ -1,3 +1,5 @@
+import { Preferences } from '@capacitor/preferences';
+
 const ADMIN_LOCK_SALT = 'gg-admin-lock';
 const ADMIN_LOCK_HASH =
   '06396ba7f04071011891d9a3d464a6072568d0ae80200de267cf770d74a3c6dc';
@@ -168,6 +170,106 @@ export function setCustomerSessionId(clientId: string | null): void {
   } catch {
     // ignore storage failures
   }
+}
+
+const GG_DEVICE_INSTALL_ID_KEY = 'gg_device_install_id';
+const GG_DEVICE_GUEST_PROFILE_KEY = 'gg_device_guest_profile';
+
+export interface StoredDeviceGuestProfile {
+  clientId: string;
+  deviceId: string;
+  name?: string;
+}
+
+function mirrorPreferenceSet(key: string, value: string): void {
+  void Preferences.set({ key, value }).catch(() => undefined);
+}
+
+function mirrorPreferenceRemove(key: string): void {
+  void Preferences.remove({ key }).catch(() => undefined);
+}
+
+export function getOrCreateDeviceInstallId(): string {
+  try {
+    const existing = localStorage.getItem(GG_DEVICE_INSTALL_ID_KEY);
+    if (existing && existing.trim()) {
+      return existing.trim();
+    }
+    const raw =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+    const nextId = `dev-${raw.slice(0, 20)}`;
+    localStorage.setItem(GG_DEVICE_INSTALL_ID_KEY, nextId);
+    mirrorPreferenceSet(GG_DEVICE_INSTALL_ID_KEY, nextId);
+    return nextId;
+  } catch {
+    return `dev-${Date.now().toString(36)}`;
+  }
+}
+
+export function getStoredDeviceGuestProfile(): StoredDeviceGuestProfile | null {
+  try {
+    const raw = localStorage.getItem(GG_DEVICE_GUEST_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDeviceGuestProfile>;
+    const clientId = String(parsed?.clientId || '').trim();
+    if (!clientId) return null;
+    return {
+      clientId,
+      deviceId: String(parsed?.deviceId || '').trim() || getOrCreateDeviceInstallId(),
+      name: parsed?.name ? String(parsed.name).trim() : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredDeviceGuestProfile(
+  profile: StoredDeviceGuestProfile | null
+): void {
+  try {
+    if (profile && profile.clientId.trim()) {
+      const serialized = JSON.stringify({
+        clientId: profile.clientId.trim(),
+        deviceId: profile.deviceId.trim() || getOrCreateDeviceInstallId(),
+        name: profile.name?.trim() || undefined,
+      });
+      localStorage.setItem(GG_DEVICE_GUEST_PROFILE_KEY, serialized);
+      mirrorPreferenceSet(GG_DEVICE_GUEST_PROFILE_KEY, serialized);
+    } else {
+      localStorage.removeItem(GG_DEVICE_GUEST_PROFILE_KEY);
+      mirrorPreferenceRemove(GG_DEVICE_GUEST_PROFILE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export async function hydrateDeviceGuestStorage(): Promise<StoredDeviceGuestProfile | null> {
+  try {
+    const [prefDeviceId, prefProfile] = await Promise.all([
+      Preferences.get({ key: GG_DEVICE_INSTALL_ID_KEY }).catch(() => ({ value: null })),
+      Preferences.get({ key: GG_DEVICE_GUEST_PROFILE_KEY }).catch(() => ({ value: null })),
+    ]);
+
+    const localDeviceId = localStorage.getItem(GG_DEVICE_INSTALL_ID_KEY);
+    if ((!localDeviceId || !localDeviceId.trim()) && prefDeviceId?.value?.trim()) {
+      localStorage.setItem(GG_DEVICE_INSTALL_ID_KEY, prefDeviceId.value.trim());
+    } else if (localDeviceId?.trim() && !prefDeviceId?.value?.trim()) {
+      mirrorPreferenceSet(GG_DEVICE_INSTALL_ID_KEY, localDeviceId.trim());
+    }
+
+    const localProfileRaw = localStorage.getItem(GG_DEVICE_GUEST_PROFILE_KEY);
+    if ((!localProfileRaw || !localProfileRaw.trim()) && prefProfile?.value?.trim()) {
+      localStorage.setItem(GG_DEVICE_GUEST_PROFILE_KEY, prefProfile.value.trim());
+    } else if (localProfileRaw?.trim() && !prefProfile?.value?.trim()) {
+      mirrorPreferenceSet(GG_DEVICE_GUEST_PROFILE_KEY, localProfileRaw.trim());
+    }
+  } catch {
+    // ignore preference hydration failures
+  }
+  return getStoredDeviceGuestProfile();
 }
 
 export function getSellerSessionId(): string | null {

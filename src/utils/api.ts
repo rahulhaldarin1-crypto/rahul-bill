@@ -1184,6 +1184,10 @@ export const api = {
     return firestoreService.markGgChatThreadRead(threadId, clientId);
   },
 
+  deleteGgChatMessage(threadId: string, messageId: string, requesterId: string) {
+    return firestoreService.deleteGgChatMessage(threadId, messageId, requesterId);
+  },
+
   createGgCallSession(payload: {
     threadId: string;
     caller: { id: string; name: string; profilePhotoDataUrl?: string };

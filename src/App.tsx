@@ -71,11 +71,16 @@ import {
 import {
   getCustomerSessionId,
   getSellerSessionId,
+  hydrateDeviceGuestStorage,
   setAdminUnlockedStored,
   setCustomerSessionId,
 } from './utils/adminAuth';
 import { isAdminOnlyAppMode, isStandaloneGgMessageHost } from './utils/appMode';
 import { api } from './utils/api';
+import {
+  initCapacitorBackButtonListener,
+  registerNativeBackHandler,
+} from './utils/nativeAndroidBridge';
 import {
   ALL_PRESET_PRODUCT_CATEGORIES,
   DEFAULT_ADMIN_PAYMENT_SETTINGS,
@@ -263,6 +268,17 @@ export default function App() {
   } | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [exitPromptToast, setExitPromptToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    void hydrateDeviceGuestStorage();
+    return initCapacitorBackButtonListener((msg) => {
+      setExitPromptToast(msg);
+      window.setTimeout(() => {
+        setExitPromptToast((prev) => (prev === msg ? null : prev));
+      }, 2000);
+    });
+  }, []);
 
   useEffect(() => {
     routeRef.current = route;
@@ -436,7 +452,25 @@ export default function App() {
     };
 
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    const unregisterNativeBack = registerNativeBackHandler(() => {
+      if (adminDepthRef.current > 0) {
+        window.history.back();
+        return true;
+      }
+      if (routeRef.current !== 'dashboard' || selectedClientIdRef.current !== null) {
+        adminDepthRef.current = 0;
+        setDirectMailTarget(null);
+        setSelectedClientId(null);
+        setRoute('dashboard');
+        setHistory([]);
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      unregisterNativeBack();
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, [adminOnlyMode, adminUnlocked]);
 
   const showToast = useCallback((message: string) => {
@@ -1629,39 +1663,46 @@ export default function App() {
 
   if (!adminOnlyMode) {
     return (
-      <StartPortal
-        standaloneMessengerOnly={standaloneMessageMode}
-        settings={customerSettings}
-        paymentSettings={customerPaymentSettings}
-        products={sanitizedCustomerProducts}
-        approvedSellerIds={approvedSellerIds}
-        blockedSellerIds={blockedSellerIds}
-        sellersLoaded={sellersLoaded}
-        isCatalogLoading={loading || (!storefrontCatalogSynced && !storefrontLoadError)}
-        catalogLoadError={storefrontLoadError}
-        onRetryCatalog={() => {
-          setStorefrontLoadError(false);
-          setStorefrontCatalogSynced(false);
-          setLoading(true);
-          setStorefrontRetryNonce((n) => n + 1);
-        }}
-        sellerPaymentProfiles={sellerPaymentProfiles}
-        highlightSeatUsage={highlightSeatUsage}
-        sellerFollows={customerSellerFollows}
-        productReviews={customerProductReviews}
-        loggedInCustomer={isolatedCustomer}
-        customerOrders={isolatedCustomerOrders}
-        customerBills={isolatedCustomerBills}
-        customerSubscriptions={isolatedCustomerSubscriptions}
-        onCustomerLogin={handleCustomerLogin}
-        onCustomerLogout={handleCustomerLogout}
-        onCustomerUpdated={handleCustomerUpdated}
-        onSubscriptionCreated={handleSubscriptionCreated}
-        onSaveProduct={handleSaveProduct}
-        onDeleteProduct={handleDeleteProduct}
-        onToggleFollowSeller={handleToggleFollowSeller}
-        onSubmitProductReview={handleSubmitProductReview}
-      />
+      <>
+        <StartPortal
+          standaloneMessengerOnly={standaloneMessageMode}
+          settings={customerSettings}
+          paymentSettings={customerPaymentSettings}
+          products={sanitizedCustomerProducts}
+          approvedSellerIds={approvedSellerIds}
+          blockedSellerIds={blockedSellerIds}
+          sellersLoaded={sellersLoaded}
+          isCatalogLoading={loading || (!storefrontCatalogSynced && !storefrontLoadError)}
+          catalogLoadError={storefrontLoadError}
+          onRetryCatalog={() => {
+            setStorefrontLoadError(false);
+            setStorefrontCatalogSynced(false);
+            setLoading(true);
+            setStorefrontRetryNonce((n) => n + 1);
+          }}
+          sellerPaymentProfiles={sellerPaymentProfiles}
+          highlightSeatUsage={highlightSeatUsage}
+          sellerFollows={customerSellerFollows}
+          productReviews={customerProductReviews}
+          loggedInCustomer={isolatedCustomer}
+          customerOrders={isolatedCustomerOrders}
+          customerBills={isolatedCustomerBills}
+          customerSubscriptions={isolatedCustomerSubscriptions}
+          onCustomerLogin={handleCustomerLogin}
+          onCustomerLogout={handleCustomerLogout}
+          onCustomerUpdated={handleCustomerUpdated}
+          onSubscriptionCreated={handleSubscriptionCreated}
+          onSaveProduct={handleSaveProduct}
+          onDeleteProduct={handleDeleteProduct}
+          onToggleFollowSeller={handleToggleFollowSeller}
+          onSubmitProductReview={handleSubmitProductReview}
+        />
+        {exitPromptToast && (
+          <div className="no-print fixed bottom-20 left-1/2 -translate-x-1/2 z-[10060] rounded-full bg-[#111b21]/95 text-white px-4 py-2 text-xs font-semibold shadow-xl border border-white/15 pointer-events-none">
+            {exitPromptToast}
+          </div>
+        )}
+      </>
     );
   }
 
@@ -2173,6 +2214,11 @@ export default function App() {
       {toast && (
         <div className="no-print fixed bottom-20 lg:bottom-5 right-4 z-[60] rounded-xl bg-[#1F122B] text-white px-4 py-2.5 text-xs font-semibold shadow-lg border border-[#A855F7]/40">
           {toast}
+        </div>
+      )}
+      {exitPromptToast && (
+        <div className="no-print fixed bottom-20 left-1/2 -translate-x-1/2 z-[10060] rounded-full bg-[#111b21]/95 text-white px-4 py-2 text-xs font-semibold shadow-xl border border-white/15 pointer-events-none">
+          {exitPromptToast}
         </div>
       )}
     </div>

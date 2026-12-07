@@ -84,7 +84,11 @@ import {
 } from './smartDiscovery';
 import {
   encryptRunningPassword,
+  getOrCreateDeviceInstallId,
+  getStoredDeviceGuestProfile,
   hashCustomerPassword,
+  hydrateDeviceGuestStorage,
+  setStoredDeviceGuestProfile,
   verifyCustomerPassword,
 } from './adminAuth';
 import { resolveApiUrl } from './appMode';
@@ -2640,21 +2644,107 @@ export const firestoreService = {
 
   async createGuestGgCustomer(preferredName?: string): Promise<Client> {
     const cleanedName = String(preferredName || '').trim();
-    let finalName = generateRandomGuestName();
     if (cleanedName) {
       const check = validateGuestDisplayName(cleanedName, 'Guest Name');
       if (!check.valid) {
         throw new Error(check.error);
       }
-      finalName = check.cleaned;
     }
+
+    await hydrateDeviceGuestStorage();
+    const deviceId = getOrCreateDeviceInstallId();
+    const storedProfile = getStoredDeviceGuestProfile();
+    const now = new Date().toISOString();
+
+    // 1. Check if a guest profile already exists for this device (local cache first, then Firestore deviceId lookup)
+    let existingGuest: Client | null = null;
+    if (storedProfile?.clientId) {
+      try {
+        const snap = await getDoc(doc(db, CLIENTS_COL, storedProfile.clientId));
+        if (snap.exists()) {
+          const data = snap.data() as Client;
+          if (
+            data.isGuest ||
+            data.authProvider === 'guest' ||
+            data.id.startsWith('guest-')
+          ) {
+            existingGuest = data;
+          }
+        }
+      } catch {
+        // Fallback to deviceId query below
+      }
+    }
+
+    if (!existingGuest) {
+      try {
+        const q = query(
+          collection(db, CLIENTS_COL),
+          where('deviceId', '==', deviceId),
+          limit(5)
+        );
+        const snap = await getDocs(q);
+        for (const docSnap of snap.docs) {
+          const data = docSnap.data() as Client;
+          if (
+            data.isGuest ||
+            data.authProvider === 'guest' ||
+            data.id.startsWith('guest-')
+          ) {
+            existingGuest = data;
+            break;
+          }
+        }
+      } catch {
+        // Ignore query error and proceed to create if needed
+      }
+    }
+
+    if (existingGuest) {
+      let updatedRecord: Client = existingGuest;
+      const needsDeviceAttach = existingGuest.deviceId !== deviceId;
+      const nextName =
+        cleanedName && cleanedName !== existingGuest.name
+          ? validateGuestDisplayName(cleanedName, 'Guest Name').cleaned
+          : existingGuest.name;
+      const needsNameUpdate = nextName !== existingGuest.name;
+
+      if (needsDeviceAttach || needsNameUpdate) {
+        updatedRecord = stripUndefinedDeep({
+          ...existingGuest,
+          name: nextName,
+          deviceId,
+          updatedAt: now,
+        });
+        try {
+          await setDoc(doc(db, CLIENTS_COL, existingGuest.id), updatedRecord);
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.UPDATE,
+            `${CLIENTS_COL}/${existingGuest.id}`
+          );
+        }
+      }
+
+      setStoredDeviceGuestProfile({
+        clientId: updatedRecord.id,
+        deviceId,
+        name: updatedRecord.name,
+      });
+      return sanitizePublicClient(updatedRecord);
+    }
+
+    // 2. First-time guest creation on this device: tie permanently to deviceId
+    const finalName = cleanedName
+      ? validateGuestDisplayName(cleanedName, 'Guest Name').cleaned
+      : generateRandomGuestName();
 
     const randomSuffix =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
         : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     const id = `guest-${randomSuffix}`;
-    const now = new Date().toISOString();
 
     const guestClient: Client = stripUndefinedDeep({
       id,
@@ -2666,6 +2756,7 @@ export const firestoreService = {
       city: '',
       pinCode: '',
       authProvider: 'guest',
+      deviceId,
       isGuest: true,
       profileCompleted: true,
       createdAt: now,
@@ -2674,6 +2765,11 @@ export const firestoreService = {
 
     try {
       await setDoc(doc(db, CLIENTS_COL, id), guestClient);
+      setStoredDeviceGuestProfile({
+        clientId: id,
+        deviceId,
+        name: finalName,
+      });
       return sanitizePublicClient(guestClient);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `${CLIENTS_COL}/${id}`);
@@ -2746,6 +2842,13 @@ export const firestoreService = {
         updatedAt: now,
       });
       await setDoc(ref, updated);
+      if (isGuestAccount) {
+        setStoredDeviceGuestProfile({
+          clientId: updated.id,
+          deviceId: updated.deviceId || getOrCreateDeviceInstallId(),
+          name: updated.name,
+        });
+      }
       return sanitizePublicClient(updated);
     } catch (error) {
       if (
@@ -9681,6 +9784,122 @@ export const firestoreService = {
       await setDoc(ref, updated);
     } catch {
       // Non-blocking unread badge sync
+    }
+  },
+
+  async deleteGgChatMessage(
+    threadId: string,
+    messageId: string,
+    requesterId: string
+  ): Promise<void> {
+    const cleanThreadId = String(threadId || '').trim();
+    const cleanMessageId = String(messageId || '').trim();
+    const cleanRequesterId = String(requesterId || '').trim();
+    if (!cleanThreadId || !cleanMessageId || !cleanRequesterId) {
+      throw new Error('Missing message identifier.');
+    }
+
+    const msgRef = doc(
+      db,
+      GG_CHAT_THREADS_COL,
+      cleanThreadId,
+      GG_CHAT_MESSAGES_SUBCOL,
+      cleanMessageId
+    );
+    const threadRef = doc(db, GG_CHAT_THREADS_COL, cleanThreadId);
+
+    try {
+      const msgSnap = await getDoc(msgRef);
+      if (!msgSnap.exists()) {
+        return;
+      }
+      const msgData = msgSnap.data() as GgChatMessage;
+      if (msgData.senderId !== cleanRequesterId) {
+        throw new Error('You can only delete messages you sent.');
+      }
+
+      await deleteDoc(msgRef);
+
+      const threadSnap = await getDoc(threadRef);
+      if (!threadSnap.exists()) return;
+      const thread = threadSnap.data() as GgChatThread;
+
+      // Refresh thread preview from latest remaining message
+      let nextPreviewText = '';
+      let nextMessageType: GgChatMessageType = 'text';
+      let nextLastSenderId = thread.lastSenderId;
+
+      try {
+        const latestSnap = await getDocs(
+          query(
+            collection(db, GG_CHAT_THREADS_COL, cleanThreadId, GG_CHAT_MESSAGES_SUBCOL),
+            orderBy('createdAt', 'desc'),
+            limit(1)
+          )
+        );
+        if (!latestSnap.empty) {
+          const latestMsg = latestSnap.docs[0].data() as GgChatMessage;
+          const isVoice =
+            latestMsg.type === 'audio' ||
+            (latestMsg.type === 'video' && latestMsg.callMode === 'audio');
+          nextMessageType = latestMsg.type;
+          nextLastSenderId = latestMsg.senderId || thread.lastSenderId;
+          nextPreviewText = isVoice
+            ? latestMsg.text || 'Voice message'
+            : latestMsg.type === 'image'
+              ? latestMsg.text || 'Sent a photo'
+              : latestMsg.type === 'video'
+                ? latestMsg.text || 'Sent a video'
+                : latestMsg.text || 'Message';
+        } else {
+          nextPreviewText = 'No messages yet';
+          nextMessageType = 'text';
+        }
+      } catch {
+        nextPreviewText = 'Message deleted';
+        nextMessageType = 'text';
+      }
+
+      if (nextPreviewText !== thread.lastMessageText) {
+        let connectionId = thread.connectionId;
+        if (!connectionId) {
+          const conn = await this.ensureDirectGgConnection(
+            {
+              id: thread.participantAId,
+              name: thread.participantAName,
+              profilePhotoDataUrl: thread.participantAAvatar,
+            },
+            {
+              id: thread.participantBId,
+              name: thread.participantBName,
+              profilePhotoDataUrl: thread.participantBAvatar,
+            }
+          );
+          connectionId = conn.id;
+        }
+        const updatedThread: GgChatThread = stripUndefinedDeep({
+          ...thread,
+          connectionId,
+          lastMessageText: nextPreviewText.slice(0, 1000),
+          lastMessageType: nextMessageType,
+          lastSenderId: nextLastSenderId,
+          updatedAt: new Date().toISOString(),
+        });
+        await setDoc(threadRef, updatedThread);
+      }
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('only delete') ||
+          error.message.includes('Missing message'))
+      ) {
+        throw error;
+      }
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `${GG_CHAT_THREADS_COL}/${cleanThreadId}/${GG_CHAT_MESSAGES_SUBCOL}/${cleanMessageId}`
+      );
     }
   },
 

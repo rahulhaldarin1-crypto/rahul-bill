@@ -171,20 +171,31 @@ import {
 } from '../utils/ggVoiceAssistant';
 import {
   closeGgIncomingCallNotification,
+  closeGgIncomingMessageNotification,
   getGgNotificationPermission,
   initGgAudioUnlock,
   isGgAudioUnlocked,
   isGgSoundsMuted,
   isGgWindowInBackground,
+  playGgIncomingMessageSound,
   requestGgNotificationPermission,
   setGgSoundsMuted,
   showGgIncomingCallNotification,
+  showGgIncomingMessageNotification,
   startGgIncomingRingtone,
   stopGgIncomingRingtone,
   unlockGgAudio,
 } from '../utils/ggRingtone';
-import { isAndroidNativeBridgeAvailable } from '../utils/nativeAndroidBridge';
+import {
+  clearNativeUserSession,
+  consumePendingNativeLaunchIntent,
+  isAndroidNativeBridgeAvailable,
+  NativeLaunchAction,
+  registerNativeBackHandler,
+  syncNativeUserSession,
+} from '../utils/nativeAndroidBridge';
 import { GgAiAssistantModal } from './GgAiAssistantModal';
+import { readGgUserPrefs } from './GgMessageSettingsAndProfile';
 import { GgMessageView } from './GgMessageView';
 import { HelpCenterChatView } from './HelpCenterChatView';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
@@ -552,6 +563,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     string[]
   >([]);
   const [pendingAcceptCallId, setPendingAcceptCallId] = useState<string | null>(null);
+  const [pendingOpenThreadId, setPendingOpenThreadId] = useState<string | null>(null);
   const [ggStoreAudioUnlocked, setGgStoreAudioUnlocked] = useState<boolean>(() =>
     isGgAudioUnlocked()
   );
@@ -669,6 +681,158 @@ export const StartPortal: React.FC<StartPortalProps> = ({
       );
     }
   }, [incomingGgCalls, dismissedIncomingCallIds, activeGlobalIncomingCall]);
+
+  // Sync signed-in user ID with Android native background call & message monitor
+  useEffect(() => {
+    if (loggedInCustomer?.id) {
+      syncNativeUserSession(loggedInCustomer.id, loggedInCustomer.name);
+    } else {
+      clearNativeUserSession();
+    }
+  }, [loggedInCustomer?.id, loggedInCustomer?.name]);
+
+  // Handle Android notification tap / Accept action for both cold start and warm start
+  useEffect(() => {
+    const handleNativeLaunchAction = (payload: NativeLaunchAction | null) => {
+      if (!payload?.action) return;
+      void unlockGgAudio();
+      setMenuSheetOpen(false);
+      setCategoriesSheetOpen(false);
+      setSortSheetOpen(false);
+      setGenderSheetOpen(false);
+      setFiltersSheetOpen(false);
+      setSelectedProduct(null);
+
+      if (payload.action === 'accept_call' && payload.callId) {
+        stopGgIncomingRingtone(payload.callId);
+        closeGgIncomingCallNotification(payload.callId);
+        setPendingAcceptCallId(payload.callId);
+        setPortalView('gg-message');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (payload.action === 'open_thread' && payload.threadId) {
+        closeGgIncomingMessageNotification(payload.threadId);
+        setPendingOpenThreadId(payload.threadId);
+        setPortalView('gg-message');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (
+        payload.action === 'open_call' ||
+        payload.action === 'open_messages'
+      ) {
+        setPortalView('gg-message');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+
+    const initialIntent = consumePendingNativeLaunchIntent();
+    if (initialIntent) {
+      handleNativeLaunchAction(initialIntent);
+    }
+
+    const onNativeIntentEvent = (event: Event) => {
+      const detail = (event as CustomEvent<NativeLaunchAction>).detail;
+      handleNativeLaunchAction(detail || consumePendingNativeLaunchIntent());
+    };
+
+    window.addEventListener('gg-native-call-intent', onNativeIntentEvent);
+    return () => {
+      window.removeEventListener('gg-native-call-intent', onNativeIntentEvent);
+    };
+  }, [loggedInCustomer?.id]);
+
+  // Global Messenger-style message notifications while user is outside GG MESSAGE or app is backgrounded
+  const storefrontSeenThreadStateRef = useRef<Map<string, string>>(new Map());
+  const storefrontMsgInitRef = useRef(false);
+  useEffect(() => {
+    if (!loggedInCustomer?.id || portalView === 'gg-message') {
+      storefrontSeenThreadStateRef.current.clear();
+      storefrontMsgInitRef.current = false;
+      return;
+    }
+    const myId = loggedInCustomer.id;
+    const unsubscribe = api.subscribeGgChatThreads(
+      myId,
+      (threads) => {
+        if (!storefrontMsgInitRef.current) {
+          for (const t of threads) {
+            const unread = Number(t.unreadCountByUser?.[myId] || 0);
+            storefrontSeenThreadStateRef.current.set(
+              t.id,
+              `${unread}:${t.updatedAt}`
+            );
+          }
+          storefrontMsgInitRef.current = true;
+          return;
+        }
+
+        const prefs = readGgUserPrefs(myId);
+        const canNotify =
+          getGgNotificationPermission() === 'granted' ||
+          isAndroidNativeBridgeAvailable();
+
+        for (const t of threads) {
+          const unread = Number(t.unreadCountByUser?.[myId] || 0);
+          const stateKey = `${unread}:${t.updatedAt}`;
+          const prevKey = storefrontSeenThreadStateRef.current.get(t.id);
+          storefrontSeenThreadStateRef.current.set(t.id, stateKey);
+
+          if (
+            unread > 0 &&
+            prevKey !== stateKey &&
+            t.lastSenderId &&
+            t.lastSenderId !== myId
+          ) {
+            const peerId =
+              t.participantAId === myId ? t.participantBId : t.participantAId;
+            if (
+              prefs.blockedPeerIds.includes(peerId) ||
+              prefs.mutedPeerIds.includes(peerId)
+            ) {
+              continue;
+            }
+            const senderName =
+              (t.participantAId === myId
+                ? t.participantBName
+                : t.participantAName) || 'Customer';
+            const senderAvatar =
+              t.participantAId === myId
+                ? t.participantBAvatar
+                : t.participantAAvatar;
+
+            playGgIncomingMessageSound();
+            if (canNotify) {
+              showGgIncomingMessageNotification(
+                {
+                  threadId: t.id,
+                  senderName,
+                  senderAvatar,
+                  previewText: t.lastMessageText || 'Sent a message',
+                },
+                () => {
+                  setMenuSheetOpen(false);
+                  setCategoriesSheetOpen(false);
+                  setSortSheetOpen(false);
+                  setGenderSheetOpen(false);
+                  setFiltersSheetOpen(false);
+                  setSelectedProduct(null);
+                  setPendingOpenThreadId(t.id);
+                  setPortalView('gg-message');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+              );
+            }
+          }
+        }
+      },
+      () => undefined
+    );
+    return () => unsubscribe();
+  }, [loggedInCustomer?.id, portalView]);
 
   const handleLaunchGgMessage = () => {
     dismissSearchKeyboard();
@@ -2276,8 +2440,25 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     };
 
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+    const unregisterNativeBack = registerNativeBackHandler(() => {
+      if (standaloneMessengerOnly && portalViewRef.current === 'gg-message') {
+        return false;
+      }
+      if (customerDepthRef.current > 0) {
+        window.history.back();
+        return true;
+      }
+      if (portalViewRef.current !== 'shop') {
+        setPortalView('shop');
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      unregisterNativeBack();
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [standaloneMessengerOnly]);
 
   const popCustomerOverlayOrReset = (
     matchCondition: boolean,
@@ -5067,6 +5248,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
               setPortalView(standaloneMessengerOnly ? 'gg-message' : 'shop')
             }
             onLogout={() => {
+              clearNativeUserSession();
               onCustomerLogout?.();
               setPortalView(standaloneMessengerOnly ? 'gg-message' : 'shop');
               triggerStoreNotice('Signed out of customer account.');
@@ -5463,6 +5645,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             incomingCalls={incomingGgCalls}
             autoAcceptCallId={pendingAcceptCallId}
             onConsumeAutoAcceptCall={() => setPendingAcceptCallId(null)}
+            initialOpenThreadId={pendingOpenThreadId}
+            onConsumeOpenThread={() => setPendingOpenThreadId(null)}
             standaloneMode={standaloneMessengerOnly}
             storefrontUrl={MAIN_STOREFRONT_ORIGIN}
             allProducts={products}
@@ -5521,6 +5705,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
             onSignOut={
               loggedInCustomer
                 ? () => {
+                    clearNativeUserSession();
                     onCustomerLogout?.();
                     triggerStoreNotice('Signed out of customer account.');
                   }
@@ -5540,8 +5725,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 'login'
               )
             }
-            onContinueAsGuest={async () => {
-              const guestClient = await api.createGuestGgCustomer();
+            onContinueAsGuest={async (preferredName?: string) => {
+              const guestClient = await api.createGuestGgCustomer(preferredName);
               onCustomerLogin?.(guestClient);
               triggerStoreNotice(`Entered GG MESSAGE as ${guestClient.name}`);
             }}

@@ -83,18 +83,28 @@ import {
   uploadVoiceNoteToCloudinary,
 } from '../utils/cloudinary';
 import {
+  getStoredDeviceGuestProfile,
+  hydrateDeviceGuestStorage,
+  StoredDeviceGuestProfile,
+} from '../utils/adminAuth';
+import {
   closeGgIncomingCallNotification,
+  closeGgIncomingMessageNotification,
   getGgNotificationPermission,
   initGgAudioUnlock,
   isGgAudioUnlocked,
   isGgSoundsMuted,
+  isGgWindowInBackground,
   playGgIncomingMessageSound,
   playGgMessageTapSound,
   playGgOutgoingMessageSound,
   requestGgNotificationPermission,
   setGgSoundsMuted,
+  showGgIncomingMessageNotification,
   startGgIncomingRingtone,
+  startGgOutgoingRingtone,
   stopGgIncomingRingtone,
+  stopGgOutgoingRingtone,
   unlockGgAudio,
 } from '../utils/ggRingtone';
 import {
@@ -103,6 +113,7 @@ import {
 } from '../utils/mediaPermissions';
 import {
   isAndroidNativeBridgeAvailable,
+  registerNativeBackHandler,
   requestNativeContacts,
   resetNativeAudioRoute,
   setNativeAudioRoute,
@@ -145,10 +156,13 @@ type GgInboxSubView = 'main' | 'new-chat' | 'settings' | 'profile';
 
 type GgMsgSubLayer =
   | 'base'
+  | 'tab'
   | 'new-chat'
   | 'settings'
   | 'profile'
+  | 'inbox-modal'
   | 'chat'
+  | 'chat-modal'
   | 'lightbox'
   | 'incoming-ring'
   | 'call';
@@ -159,6 +173,7 @@ interface GgMsgHistoryState {
   sidebarTab: 'chats' | 'directory';
   inboxSubView?: GgInboxSubView;
   bottomTab?: GgBottomTab;
+  chatFilter?: 'all' | 'unread';
   threadId: string | null;
   peer: CustomerChatPeer | null;
 }
@@ -168,9 +183,11 @@ interface GgMessageViewProps {
   incomingCalls?: GgCallSession[];
   autoAcceptCallId?: string | null;
   onConsumeAutoAcceptCall?: () => void;
+  initialOpenThreadId?: string | null;
+  onConsumeOpenThread?: () => void;
   onBackToShop: () => void;
   onRequestSignIn: () => void;
-  onContinueAsGuest?: () => Promise<void> | void;
+  onContinueAsGuest?: (preferredName?: string) => Promise<void> | void;
   standaloneMode?: boolean;
   storefrontUrl?: string;
   allProducts?: Product[];
@@ -436,6 +453,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   incomingCalls = [],
   autoAcceptCallId = null,
   onConsumeAutoAcceptCall,
+  initialOpenThreadId = null,
+  onConsumeOpenThread,
   onBackToShop,
   onRequestSignIn,
   onContinueAsGuest,
@@ -448,6 +467,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   onSignOut,
 }) => {
   const [guestSigningIn, setGuestSigningIn] = useState(false);
+  const [guestNameStepOpen, setGuestNameStepOpen] = useState(false);
+  const [guestNameInput, setGuestNameInput] = useState('');
+  const [savedDeviceGuest, setSavedDeviceGuest] =
+    useState<StoredDeviceGuestProfile | null>(() => getStoredDeviceGuestProfile());
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
+  const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'directory'>('chats');
   const [bottomTab, setBottomTab] = useState<GgBottomTab>('chats');
   const [inboxSubView, setInboxSubView] = useState<GgInboxSubView>('main');
@@ -610,6 +635,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const myId = loggedInCustomer?.id || '';
 
   useEffect(() => {
+    if (!loggedInCustomer) {
+      void hydrateDeviceGuestStorage().then((hydrated) => {
+        if (hydrated) setSavedDeviceGuest(hydrated);
+      });
+    }
+  }, [loggedInCustomer]);
+
+  useEffect(() => {
     initGgAudioUnlock();
     const checkUnlock = () => setAudioUnlocked(isGgAudioUnlocked());
     window.addEventListener('pointerdown', checkUnlock, { passive: true });
@@ -732,6 +765,40 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
     return undefined;
   }, [activeIncomingRing]);
+
+  // Audible outgoing ringback tone while waiting for callee answer
+  useEffect(() => {
+    if (callPhase === 'ringing_outgoing' && activeCall?.id) {
+      startGgOutgoingRingtone(activeCall.id);
+      return () => {
+        stopGgOutgoingRingtone(activeCall.id);
+      };
+    }
+    stopGgOutgoingRingtone();
+    return undefined;
+  }, [callPhase, activeCall?.id]);
+
+  // Open specific chat thread when launched from a message notification
+  useEffect(() => {
+    if (!initialOpenThreadId || !loggedInCustomer) return;
+    const matched = threads.find((t) => t.id === initialOpenThreadId);
+    setInboxSubView('main');
+    setBottomTab('chats');
+    setActiveThreadId(initialOpenThreadId);
+    if (matched) {
+      setActivePeerOverride(
+        getPeerFromThread(matched, loggedInCustomer.id, directoryById)
+      );
+    }
+    closeGgIncomingMessageNotification(initialOpenThreadId);
+    onConsumeOpenThread?.();
+  }, [
+    initialOpenThreadId,
+    loggedInCustomer,
+    threads,
+    directoryById,
+    onConsumeOpenThread,
+  ]);
 
   const loadDirectory = useCallback(
     async (queryText = '') => {
@@ -899,9 +966,41 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             if (
               !peerMutedOrBlocked &&
               nextUnread > prevUnread &&
-              t.id !== activeThreadIdRef.current
+              t.lastSenderId !== myId
             ) {
-              hasNewBackgroundIncoming = true;
+              const awayFromThread = t.id !== activeThreadIdRef.current;
+              const inBg = isGgWindowInBackground();
+              if (awayFromThread) {
+                hasNewBackgroundIncoming = true;
+              }
+              if (awayFromThread || inBg) {
+                const senderName =
+                  t.participantAId === myId
+                    ? t.participantBName || 'Customer'
+                    : t.participantAName || 'Customer';
+                const senderAvatar =
+                  t.participantAId === myId
+                    ? t.participantBAvatar
+                    : t.participantAAvatar;
+                showGgIncomingMessageNotification(
+                  {
+                    threadId: t.id,
+                    senderName,
+                    senderAvatar,
+                    previewText: t.lastMessageText || 'New message',
+                  },
+                  () => {
+                    setInboxSubView('main');
+                    setBottomTab('chats');
+                    setActiveThreadId(t.id);
+                    setActivePeerOverride({
+                      id: peerIdForThread,
+                      name: senderName,
+                      profilePhotoDataUrl: senderAvatar,
+                    });
+                  }
+                );
+              }
             }
             prevThreadsUnreadRef.current.set(t.id, nextUnread);
           }
@@ -964,6 +1063,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     );
     void api.markGgChatThreadRead(activeThreadId, myId);
+    closeGgIncomingMessageNotification(activeThreadId);
     return () => unsub();
   }, [activeThreadId, myId, userPrefs.mutedPeerIds, userPrefs.blockedPeerIds]);
 
@@ -973,6 +1073,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const unread = Number(activeThread.unreadCountByUser?.[myId]) || 0;
     if (unread > 0) {
       void api.markGgChatThreadRead(activeThread.id, myId);
+      closeGgIncomingMessageNotification(activeThread.id);
     }
   }, [activeThread, myId]);
 
@@ -1106,6 +1207,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const cleanupCallResources = useCallback(() => {
     stopGgIncomingRingtone();
+    stopGgOutgoingRingtone();
     if (ringTimeoutRef.current !== null) {
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
@@ -2435,6 +2537,26 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     [starredMessages, persistStarred]
   );
 
+  const handleDeleteSentMessage = useCallback(
+    async (msg: GgChatMessage) => {
+      if (!myId || msg.senderId !== myId) return;
+      setDeletingMsgId(msg.id);
+      setChatError('');
+      try {
+        await api.deleteGgChatMessage(msg.threadId, msg.id, myId);
+        if (starredMessages.some((item) => item.id === msg.id)) {
+          persistStarred(starredMessages.filter((item) => item.id !== msg.id));
+        }
+        setConfirmDeleteMsgId(null);
+      } catch (err) {
+        setChatError(formatApiError(err, 'Could not delete message.'));
+      } finally {
+        setDeletingMsgId(null);
+      }
+    },
+    [myId, starredMessages, persistStarred]
+  );
+
   const handleCameraQuickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -2637,23 +2759,72 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     );
   }, [threads, myId]);
 
-  // --- Device Back Button / History Sub-View Navigation ---
+  // --- Device Back Button & Swipe-Back Navigation ---
+  const hasInboxModalOpen =
+    qrModalOpen ||
+    Boolean(featurePanelKey) ||
+    overflowMenuOpen ||
+    showContactFallback ||
+    guestNameStepOpen ||
+    (!activePeer && Boolean(cameraDraftMedia));
+
+  const hasChatModalOpen =
+    Boolean(activePeer) &&
+    (chatMenuOpen ||
+      chatMenuMoreOpen ||
+      contactProfileOpen ||
+      chatSearchOpen ||
+      chatMediaDrawerOpen ||
+      chatThemeModalOpen ||
+      reportModalOpen ||
+      Boolean(cameraDraftMedia));
+
+  const hasNonBaseTab =
+    bottomTab !== 'chats' || sidebarTab !== 'chats' || chatFilter !== 'all';
+
+  const closeAllInboxModals = useCallback(() => {
+    setQrModalOpen(false);
+    setFeaturePanelKey(null);
+    setOverflowMenuOpen(false);
+    setShowContactFallback(false);
+    setGuestNameStepOpen(false);
+    setCameraDraftMedia(null);
+  }, []);
+
+  const closeAllChatModals = useCallback(() => {
+    setChatMenuMoreOpen(false);
+    setChatMenuOpen(false);
+    setContactProfileOpen(false);
+    setChatSearchOpen(false);
+    setChatSearchQuery('');
+    setChatMediaDrawerOpen(false);
+    setChatThemeModalOpen(false);
+    setReportModalOpen(false);
+    setCameraDraftMedia(null);
+  }, []);
+
   const currentGgMsgLayer: GgMsgSubLayer = useMemo(() => {
     if (callPhase !== 'idle' && !isCallMinimized) return 'call';
     if (activeIncomingRing) return 'incoming-ring';
     if (lightboxMedia) return 'lightbox';
+    if (hasChatModalOpen) return 'chat-modal';
     if (activePeer) return 'chat';
+    if (hasInboxModalOpen) return 'inbox-modal';
     if (inboxSubView === 'profile') return 'profile';
     if (inboxSubView === 'settings') return 'settings';
     if (inboxSubView === 'new-chat') return 'new-chat';
+    if (hasNonBaseTab) return 'tab';
     return 'base';
   }, [
     callPhase,
     isCallMinimized,
     activeIncomingRing,
     lightboxMedia,
+    hasChatModalOpen,
     activePeer,
+    hasInboxModalOpen,
     inboxSubView,
+    hasNonBaseTab,
   ]);
 
   const pushedStackRef = useRef<GgMsgHistoryState[]>([]);
@@ -2672,6 +2843,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   inboxSubViewRef.current = inboxSubView;
   const bottomTabRef = useRef(bottomTab);
   bottomTabRef.current = bottomTab;
+  const chatFilterRef = useRef(chatFilter);
+  chatFilterRef.current = chatFilter;
+  const hasInboxModalRef = useRef(hasInboxModalOpen);
+  hasInboxModalRef.current = hasInboxModalOpen;
+  const hasChatModalRef = useRef(hasChatModalOpen);
+  hasChatModalRef.current = hasChatModalOpen;
+  const lightboxMediaRef = useRef(lightboxMedia);
+  lightboxMediaRef.current = lightboxMedia;
 
   const buildLayerSnapshot = useCallback(
     (layer: GgMsgSubLayer): GgMsgHistoryState => ({
@@ -2680,10 +2859,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       sidebarTab,
       inboxSubView,
       bottomTab,
+      chatFilter,
       threadId: activeThreadId,
       peer: activePeer,
     }),
-    [sidebarTab, inboxSubView, bottomTab, activeThreadId, activePeer]
+    [sidebarTab, inboxSubView, bottomTab, chatFilter, activeThreadId, activePeer]
   );
 
   useEffect(() => {
@@ -2698,13 +2878,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
     const layerOrder: Record<GgMsgSubLayer, number> = {
       base: 0,
-      'new-chat': 1,
-      settings: 1,
-      profile: 2,
-      chat: 3,
-      lightbox: 4,
-      'incoming-ring': 5,
-      call: 6,
+      tab: 1,
+      'new-chat': 2,
+      settings: 2,
+      profile: 3,
+      'inbox-modal': 4,
+      chat: 5,
+      'chat-modal': 6,
+      lightbox: 7,
+      'incoming-ring': 8,
+      call: 9,
     };
 
     const steppingDeeper =
@@ -2714,19 +2897,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       const snap = buildLayerSnapshot(currentGgMsgLayer);
       const stack = pushedStackRef.current;
       const topEntry = stack[stack.length - 1];
-      const replacingRingWithCall =
-        prevLayer === 'incoming-ring' &&
-        currentGgMsgLayer === 'call' &&
-        topEntry?.layer === 'incoming-ring';
+      const replacingTransientWithTarget =
+        (prevLayer === 'incoming-ring' &&
+          currentGgMsgLayer === 'call' &&
+          topEntry?.layer === 'incoming-ring') ||
+        (prevLayer === 'inbox-modal' &&
+          topEntry?.layer === 'inbox-modal' &&
+          currentGgMsgLayer === 'chat');
 
       try {
-        if (replacingRingWithCall) {
+        if (replacingTransientWithTarget) {
           stack[stack.length - 1] = snap;
           window.history.replaceState(snap, '');
         } else {
           const needsUnderlyingChat =
             (currentGgMsgLayer === 'call' ||
               currentGgMsgLayer === 'lightbox' ||
+              currentGgMsgLayer === 'chat-modal' ||
               currentGgMsgLayer === 'incoming-ring') &&
             Boolean(activePeer) &&
             !stack.some((entry) => entry.layer === 'chat');
@@ -2747,7 +2934,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       return;
     }
 
-    // Programmatic return from overlay (call ended/declined, PiP minimize, lightbox closed, etc.)
+    // Programmatic return from overlay/modal (call ended, QR closed, lightbox closed, etc.)
     const stack = pushedStackRef.current;
     if (stack.length > 0) {
       if (currentGgMsgLayer === 'base') {
@@ -2820,7 +3007,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         | null;
 
       const prevLayer = ggLayerRef.current;
-      if (prevLayer === 'base' && pushedStackRef.current.length === 0) {
+      if (
+        prevLayer === 'base' &&
+        pushedStackRef.current.length === 0 &&
+        !hasInboxModalRef.current &&
+        !hasChatModalRef.current
+      ) {
         return;
       }
 
@@ -2857,6 +3049,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         void declineIncomingCall(activeIncomingRingRef.current);
       }
 
+      if (prevLayer === 'lightbox') {
+        setLightboxMedia(null);
+      }
+      if (prevLayer === 'chat-modal') {
+        closeAllChatModals();
+      }
+      if (prevLayer === 'inbox-modal') {
+        closeAllInboxModals();
+      }
+
       if (state && state.ggType === 'gg-message-sub') {
         const sub = state as GgMsgHistoryState;
         ggLayerRef.current = sub.layer;
@@ -2864,22 +3066,35 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         if (prevLayer === 'call' && callPhaseRef.current !== 'idle') {
           setIsCallMinimized(true);
         }
-        if (prevLayer === 'lightbox') {
-          setLightboxMedia(null);
-        }
 
         if (sub.layer === 'new-chat') {
+          closeAllChatModals();
+          closeAllInboxModals();
           setInboxSubView('new-chat');
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
         } else if (sub.layer === 'settings') {
+          closeAllChatModals();
+          closeAllInboxModals();
           setInboxSubView('settings');
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
         } else if (sub.layer === 'profile') {
+          closeAllChatModals();
+          closeAllInboxModals();
           setInboxSubView('profile');
+          setActiveThreadId(null);
+          setActivePeerOverride(null);
+          setLightboxMedia(null);
+        } else if (sub.layer === 'tab') {
+          closeAllChatModals();
+          closeAllInboxModals();
+          setInboxSubView('main');
+          setBottomTab(sub.bottomTab || 'chats');
+          setSidebarTab(sub.sidebarTab || 'chats');
+          setChatFilter(sub.chatFilter || 'all');
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
@@ -2888,16 +3103,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           if (
             prevLayer !== 'call' &&
             prevLayer !== 'incoming-ring' &&
-            prevLayer !== 'lightbox'
+            prevLayer !== 'lightbox' &&
+            prevLayer !== 'chat-modal'
           ) {
             setActiveThreadId(sub.threadId || null);
             setActivePeerOverride(sub.peer || null);
           }
           setLightboxMedia(null);
         } else if (sub.layer === 'base') {
+          closeAllChatModals();
+          closeAllInboxModals();
           setInboxSubView('main');
-          if (sub.bottomTab) setBottomTab(sub.bottomTab);
+          setBottomTab('chats');
           setSidebarTab('chats');
+          setChatFilter('all');
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
@@ -2913,6 +3132,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               sidebarTab: sidebarTabRef.current,
               inboxSubView: inboxSubViewRef.current,
               bottomTab: bottomTabRef.current,
+              chatFilter: chatFilterRef.current,
               threadId: activeThreadIdRef.current,
               peer: activePeerRef.current,
             };
@@ -2929,18 +3149,69 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           ggLayerRef.current = 'chat';
           return;
         }
+        if (prevLayer === 'lightbox' && activePeerRef.current) {
+          ggLayerRef.current = 'chat';
+          return;
+        }
+        if (prevLayer === 'chat-modal' && activePeerRef.current) {
+          ggLayerRef.current = 'chat';
+          return;
+        }
         ggLayerRef.current = 'base';
+        closeAllChatModals();
+        closeAllInboxModals();
         setLightboxMedia(null);
         setActiveThreadId(null);
         setActivePeerOverride(null);
         setInboxSubView('main');
+        setBottomTab('chats');
         setSidebarTab('chats');
+        setChatFilter('all');
       }
     };
 
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, [declineIncomingCall]);
+    const unregisterNativeBack = registerNativeBackHandler(() => {
+      if (pushedStackRef.current.length > 0) {
+        window.history.back();
+        return true;
+      }
+      if (
+        ggLayerRef.current !== 'base' ||
+        hasInboxModalRef.current ||
+        hasChatModalRef.current ||
+        lightboxMediaRef.current ||
+        Boolean(activePeerRef.current) ||
+        inboxSubViewRef.current !== 'main' ||
+        bottomTabRef.current !== 'chats' ||
+        sidebarTabRef.current !== 'chats' ||
+        chatFilterRef.current !== 'all'
+      ) {
+        closeAllInboxModals();
+        closeAllChatModals();
+        setLightboxMedia(null);
+        if (activePeerRef.current) {
+          setActiveThreadId(null);
+          setActivePeerOverride(null);
+        } else if (inboxSubViewRef.current === 'profile') {
+          setInboxSubView('settings');
+        } else if (inboxSubViewRef.current !== 'main') {
+          setInboxSubView('main');
+        } else {
+          setBottomTab('chats');
+          setSidebarTab('chats');
+          setChatFilter('all');
+        }
+        return true;
+      }
+      return false;
+    });
+
+    return () => {
+      unregisterNativeBack();
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [declineIncomingCall, closeAllInboxModals, closeAllChatModals]);
 
   const stepBackInsideGgMessage = (fallback: () => void) => {
     if (pushedStackRef.current.length > 0) {
@@ -3539,35 +3810,116 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 <UserCheck className="w-4 h-4" />
                 <span>Sign In or Create Customer Account</span>
               </button>
-              {onContinueAsGuest && (
-                <button
-                  type="button"
-                  disabled={guestSigningIn}
-                  onClick={() => {
-                    if (guestSigningIn) return;
-                    setGuestSigningIn(true);
-                    setChatError('');
-                    void Promise.resolve(onContinueAsGuest())
-                      .catch((err) => {
-                        setChatError(
-                          formatApiError(
-                            err,
-                            'Could not create a Guest session right now.'
-                          )
-                        );
-                      })
-                      .finally(() => setGuestSigningIn(false));
-                  }}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D1D5DB] bg-white px-6 py-2.5 text-sm font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] hover:border-[#0F4C5C] cursor-pointer disabled:opacity-60"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>
-                    {guestSigningIn
-                      ? 'Creating Guest Account...'
-                      : 'Guest'}
-                  </span>
-                </button>
-              )}
+              {onContinueAsGuest &&
+                (guestNameStepOpen && !savedDeviceGuest ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (guestSigningIn) return;
+                      const cleanName = guestNameInput.trim();
+                      if (!cleanName) {
+                        setChatError('Please enter your name first to continue as Guest.');
+                        return;
+                      }
+                      setGuestSigningIn(true);
+                      setChatError('');
+                      void Promise.resolve(onContinueAsGuest(cleanName))
+                        .then(() => {
+                          setSavedDeviceGuest(getStoredDeviceGuestProfile());
+                          setGuestNameStepOpen(false);
+                        })
+                        .catch((err) => {
+                          setChatError(
+                            formatApiError(
+                              err,
+                              'Could not create a Guest session right now.'
+                            )
+                          );
+                        })
+                        .finally(() => setGuestSigningIn(false));
+                    }}
+                    className="w-full rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] p-3.5 text-left space-y-2.5"
+                  >
+                    <label className="block text-xs font-bold text-[#0F4C5C]">
+                      Enter your name to join as Guest
+                      <input
+                        type="text"
+                        autoFocus
+                        maxLength={60}
+                        value={guestNameInput}
+                        onChange={(e) => setGuestNameInput(e.target.value)}
+                        placeholder="Your name (e.g. Rahul)"
+                        className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm text-[#111b21] focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+                      />
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={guestSigningIn}
+                        onClick={() => {
+                          setGuestNameStepOpen(false);
+                          setChatError('');
+                        }}
+                        className="rounded-lg border border-[#D1D5DB] bg-white px-3 py-2 text-xs font-semibold text-[#54656f] cursor-pointer disabled:opacity-60"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={guestSigningIn}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0c3e4b] px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>
+                          {guestSigningIn ? 'Entering...' : 'Continue as Guest'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={guestSigningIn}
+                    onClick={() => {
+                      if (guestSigningIn) return;
+                      void hydrateDeviceGuestStorage().then((hydrated) => {
+                        const existing =
+                          hydrated || getStoredDeviceGuestProfile();
+                        setSavedDeviceGuest(existing);
+                        if (!existing) {
+                          setChatError('');
+                          setGuestNameStepOpen(true);
+                          return;
+                        }
+                        setGuestSigningIn(true);
+                        setChatError('');
+                        void Promise.resolve(onContinueAsGuest())
+                          .then(() => {
+                            setSavedDeviceGuest(getStoredDeviceGuestProfile());
+                          })
+                          .catch((err) => {
+                            setChatError(
+                              formatApiError(
+                                err,
+                                'Could not restore your Guest account right now.'
+                              )
+                            );
+                          })
+                          .finally(() => setGuestSigningIn(false));
+                      });
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D1D5DB] bg-white px-6 py-2.5 text-sm font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] hover:border-[#0F4C5C] cursor-pointer disabled:opacity-60"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>
+                      {guestSigningIn
+                        ? 'Opening Guest Account...'
+                        : savedDeviceGuest?.name
+                          ? `Guest (${savedDeviceGuest.name})`
+                          : 'Guest'}
+                    </span>
+                  </button>
+                ))}
               {standaloneMode && (
                 <a
                   href={storefrontUrl}
@@ -5169,10 +5521,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     const isMine = msg.senderId === myId;
 
                     if (msg.type === 'call') {
+                      const confirmDelete = confirmDeleteMsgId === msg.id;
+                      const isDeleting = deletingMsgId === msg.id;
                       return (
                         <div
                           key={msg.id}
-                          className="flex flex-col items-center py-1"
+                          className="flex flex-col items-center py-1 gap-1"
                         >
                           <div className="inline-flex items-center gap-2 rounded-xl border border-black/5 bg-white/95 px-3.5 py-1.5 text-[11px] text-[#54656f] shadow-2xs">
                             {msg.callStatus === 'missed' ||
@@ -5189,7 +5543,53 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             <span className="text-[10px] text-[#667781] font-mono-num">
                               · {formatChatTimestamp(msg.createdAt)}
                             </span>
+                            {isMine && (
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteMsgId((prev) =>
+                                    prev === msg.id ? null : msg.id
+                                  );
+                                }}
+                                aria-label="Delete sent call log"
+                                title="Delete message"
+                                className="p-0.5 text-[#94A3B8] hover:text-[#BE123C] cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
+                          {isMine && confirmDelete && (
+                            <div className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-[#FECDD3] px-2.5 py-1 text-[10px] shadow-xs">
+                              <span className="font-semibold text-[#BE123C]">
+                                Delete?
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleDeleteSentMessage(msg);
+                                }}
+                                className="rounded bg-[#BE123C] px-2 py-0.5 font-bold text-white cursor-pointer disabled:opacity-60"
+                              >
+                                {isDeleting ? 'Deleting...' : 'Delete'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteMsgId(null);
+                                }}
+                                className="rounded bg-[#F1F5F9] px-2 py-0.5 font-semibold text-[#475569] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     }
@@ -5273,6 +5673,54 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               </div>
                             )}
                             <div className="flex items-center justify-end gap-1.5 text-[10px] text-[#667781] font-mono-num">
+                              {isMine && (
+                                confirmDeleteMsgId === msg.id ? (
+                                  <span
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center gap-1 rounded-md bg-white/95 border border-[#FECDD3] px-1.5 py-0.5 mr-1"
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={deletingMsgId === msg.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleDeleteSentMessage(msg);
+                                      }}
+                                      className="font-bold text-[#BE123C] hover:underline cursor-pointer disabled:opacity-60"
+                                    >
+                                      {deletingMsgId === msg.id
+                                        ? 'Deleting...'
+                                        : 'Delete'}
+                                    </button>
+                                    <span className="text-[#CBD5E1]">·</span>
+                                    <button
+                                      type="button"
+                                      disabled={deletingMsgId === msg.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmDeleteMsgId(null);
+                                      }}
+                                      className="font-semibold text-[#475569] hover:underline cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={deletingMsgId === msg.id}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteMsgId(msg.id);
+                                    }}
+                                    aria-label="Delete message"
+                                    title="Delete message"
+                                    className="p-0.5 text-[#667781] hover:text-[#BE123C] cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
