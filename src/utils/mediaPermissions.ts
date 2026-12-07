@@ -65,20 +65,65 @@ export function mapDetailedMediaError(
   const rawMessage = err instanceof Error ? err.message : String(err || '');
 
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    const micState = permStates?.microphone ?? 'unsupported';
+    const camState = permStates?.camera ?? 'unsupported';
+    const isStandalonePwa =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(display-mode: standalone)').matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone === true);
+    const isInIframe =
+      typeof window !== 'undefined' && window.self !== window.top;
+
     const relevantGranted =
       kind === 'audio'
-        ? permStates?.microphone === 'granted'
+        ? micState === 'granted'
         : kind === 'camera'
-          ? permStates?.camera === 'granted'
-          : permStates?.microphone === 'granted' && permStates?.camera === 'granted';
+          ? camState === 'granted'
+          : micState === 'granted' && camState === 'granted';
 
     if (relevantGranted) {
       return {
         code: 'granted-blocked',
         message:
           kind === 'audio'
-            ? 'Microphone permission is already allowed, but the browser or device blocked activation. Close other apps using the mic, check OS privacy switches, and tap Retry.'
-            : 'Camera/microphone permission is already allowed, but the device or OS privacy switch blocked activation. Close other camera/call apps and tap Retry.',
+            ? 'Microphone is allowed in the browser, but the device or Android/OS app permission blocked it. Check Phone Settings > Apps > Chrome > Permissions > Microphone, close other call apps, and tap Retry.'
+            : 'Camera and microphone are allowed in the browser, but the device or Android/OS app permission blocked activation. Check Phone Settings > Apps > Chrome > Permissions, close other camera/call apps, and tap Retry.',
+      };
+    }
+
+    if (isInIframe) {
+      const targetLabel =
+        kind === 'audio'
+          ? 'Microphone'
+          : kind === 'camera'
+            ? 'Camera'
+            : 'Camera or microphone';
+      return {
+        code: 'permission-denied',
+        message: `${targetLabel} permission is blocked inside this embedded preview. Open message.glamourgalleria.top directly in Chrome or Safari and tap Retry.`,
+      };
+    }
+
+    const pwaHint = isStandalonePwa
+      ? 'Open Chrome > ⋮ > Settings > Site settings (and Phone Settings > Apps > Chrome > Permissions), allow access, then tap Retry.'
+      : 'Tap the tune/lock icon in your browser address bar (or Chrome Settings > Site settings) and Phone App Permissions, allow access, and tap Retry.';
+
+    if (kind === 'video') {
+      if (micState === 'granted' && camState !== 'granted') {
+        return {
+          code: 'permission-denied',
+          message: `Camera permission is blocked (Microphone is allowed). ${pwaHint}`,
+        };
+      }
+      if (camState === 'granted' && micState !== 'granted') {
+        return {
+          code: 'permission-denied',
+          message: `Microphone permission is blocked (Camera is allowed). ${pwaHint}`,
+        };
+      }
+      return {
+        code: 'permission-denied',
+        message: `Camera or microphone permission is blocked. ${pwaHint}`,
       };
     }
 
@@ -86,10 +131,8 @@ export function mapDetailedMediaError(
       code: 'permission-denied',
       message:
         kind === 'audio'
-          ? 'Microphone permission is blocked. Tap the lock/settings icon in your browser address bar, allow Microphone, and tap Retry.'
-          : kind === 'camera'
-            ? 'Camera permission is blocked. Allow Camera access in your browser site settings and tap Retry.'
-            : 'Camera or microphone permission is blocked. Allow Camera and Microphone in your browser site settings and tap Retry.',
+          ? `Microphone permission is blocked. ${pwaHint}`
+          : `Camera permission is blocked. ${pwaHint}`,
     };
   }
 

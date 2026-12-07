@@ -9936,9 +9936,6 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                     stopGgIncomingRingtone(activeIncoming.id);
                     closeGgIncomingCallNotification(activeIncoming.id);
                     void unlockGgAudio();
-                    if (getGgNotificationPermission() === 'default') {
-                      void requestGgNotificationPermission();
-                    }
                     setMenuSheetOpen(false);
                     setCategoriesSheetOpen(false);
                     setSortSheetOpen(false);

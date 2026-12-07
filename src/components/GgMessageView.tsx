@@ -1455,9 +1455,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
 
     void unlockGgAudio();
-    if (getGgNotificationPermission() === 'default') {
-      void requestGgNotificationPermission().then(setNotifPermission);
-    }
     const defaultLoudspeaker = mode === 'video';
     isLoudspeakerRef.current = defaultLoudspeaker;
     setIsLoudspeaker(defaultLoudspeaker);
@@ -1554,9 +1551,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       stopGgIncomingRingtone(incoming.id);
       closeGgIncomingCallNotification(incoming.id);
       void unlockGgAudio();
-      if (getGgNotificationPermission() === 'default') {
-        void requestGgNotificationPermission().then(setNotifPermission);
-      }
 
       if (!incoming.offer?.sdp) {
         setCallError('Call offer is incomplete or expired.');
@@ -3440,18 +3434,34 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             <span className="flex-1 min-w-0">{callError || chatError}</span>
             <div className="flex items-center gap-1.5 shrink-0">
               {callError && lastCallAttemptRef.current && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const attempt = lastCallAttemptRef.current;
-                    if (!attempt) return;
-                    setCallError('');
-                    void startOutgoingCall(attempt.mode, attempt.peer);
-                  }}
-                  className="rounded-lg bg-[#BE123C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9F1239] cursor-pointer"
-                >
-                  Retry
-                </button>
+                <>
+                  {lastCallAttemptRef.current.mode === 'video' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const attempt = lastCallAttemptRef.current;
+                        if (!attempt) return;
+                        setCallError('');
+                        void startOutgoingCall('audio', attempt.peer);
+                      }}
+                      className="rounded-lg border border-[#BE123C]/40 bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
+                    >
+                      Audio Call
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const attempt = lastCallAttemptRef.current;
+                      if (!attempt) return;
+                      setCallError('');
+                      void startOutgoingCall(attempt.mode, attempt.peer);
+                    }}
+                    className="rounded-lg bg-[#BE123C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9F1239] cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -5048,18 +5058,34 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <span className="flex-1 min-w-0">{callError || chatError}</span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {callError && lastCallAttemptRef.current && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const attempt = lastCallAttemptRef.current;
-                          if (!attempt) return;
-                          setCallError('');
-                          void startOutgoingCall(attempt.mode, attempt.peer);
-                        }}
-                        className="rounded-lg bg-[#BE123C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9F1239] cursor-pointer"
-                      >
-                        Retry
-                      </button>
+                      <>
+                        {lastCallAttemptRef.current.mode === 'video' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const attempt = lastCallAttemptRef.current;
+                              if (!attempt) return;
+                              setCallError('');
+                              void startOutgoingCall('audio', attempt.peer);
+                            }}
+                            className="rounded-lg border border-[#BE123C]/40 bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
+                          >
+                            Audio Call
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const attempt = lastCallAttemptRef.current;
+                            if (!attempt) return;
+                            setCallError('');
+                            void startOutgoingCall(attempt.mode, attempt.peer);
+                          }}
+                          className="rounded-lg bg-[#BE123C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9F1239] cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
