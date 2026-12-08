@@ -611,7 +611,7 @@ public class MainActivity extends BridgeActivity {
                                 if (Build.VERSION.SDK_INT >= 33) {
                                     try {
                                         candidate = sm.getPhoneNumber(info.getSubscriptionId());
-                                    } catch (SecurityException | Exception ignored) {}
+                                    } catch (Exception ignored) {}
                                 }
                                 if (candidate == null || candidate.trim().isEmpty()) {
                                     try {
@@ -637,10 +637,10 @@ public class MainActivity extends BridgeActivity {
                             if (clean.replaceAll("\\\\D", "").length() >= 7) {
                                 bestPhone = clean;
                             }
-                        } catch (SecurityException | Exception ignored) {}
+                        } catch (Exception ignored) {}
                     }
                 }
-            } catch (SecurityException | Exception ignored) {}
+            } catch (Exception ignored) {}
             emitSimPhoneResult(bestPhone, bestPhone.isEmpty() ? "SIM number not exposed by carrier" : null);
         }).start();
     }
