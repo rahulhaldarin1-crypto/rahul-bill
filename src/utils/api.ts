@@ -1260,4 +1260,17 @@ export const api = {
   ) {
     return firestoreService.subscribeGgCallHistory(clientId, onCalls, onError);
   },
+
+  lookupClientByFullPhone(fullPhone: string) {
+    return firestoreService.lookupClientByFullPhone(fullPhone);
+  },
+
+  completePhoneSignInOrRegister(payload: {
+    fullPhone: string;
+    name: string;
+    profilePhotoDataUrl?: string;
+    existingClientId?: string;
+  }) {
+    return firestoreService.completePhoneSignInOrRegister(payload);
+  },
 };

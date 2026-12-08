@@ -4,8 +4,9 @@
  * are never served stale or corrupted with an HTML fallback.
  */
 
-const CACHE_NAME = 'glamour-galleria-shell-v5';
+const CACHE_NAME = 'glamour-galleria-shell-v6';
 const SHELL_URLS = [
+  '/offline.html',
   '/manifest.json',
   '/manifest-admin.json',
   '/manifest-message.json',
@@ -73,10 +74,11 @@ function shouldBypassRequest(request) {
   }
 
   // Never intercept Firebase Auth handlers, Firebase reserved paths, API routes,
-  // or Vite content-hashed /assets/* bundles (always fetch CSS/JS directly from network/CDN)
+  // live APK version metadata, or Vite content-hashed /assets/* bundles
   if (
     url.pathname === '/robots.txt' ||
     url.pathname === '/sitemap.xml' ||
+    url.pathname === '/apk-version.json' ||
     url.pathname.startsWith('/__/') ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/assets/')
@@ -122,7 +124,9 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(async () => {
           const cached =
-            (await caches.match('/')) || (await caches.match('/index.html'));
+            (await caches.match('/')) ||
+            (await caches.match('/index.html')) ||
+            (await caches.match('/offline.html'));
           return cached || Response.error();
         })
     );

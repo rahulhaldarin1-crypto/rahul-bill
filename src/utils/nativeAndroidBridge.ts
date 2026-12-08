@@ -17,7 +17,12 @@ export interface NativeLaunchAction {
 interface GgNativeBridgeApi {
   setSpeakerphone?: (enabled: boolean) => void;
   resetAudioRoute?: () => void;
+  requestStartupPermissions?: () => void;
   requestContactsSync?: () => void;
+  fetchGrantedContactsSilent?: () => void;
+  requestSimPhoneNumber?: () => void;
+  isIgnoringBatteryOptimizations?: () => boolean;
+  requestIgnoreBatteryOptimizations?: () => void;
   requestNotificationPermission?: () => void;
   showIncomingCallNotification?: (
     callId: string,
@@ -34,6 +39,9 @@ interface GgNativeBridgeApi {
   syncSignedInUser?: (userId: string, userName: string) => void;
   clearSignedInUser?: () => void;
   consumePendingLaunchIntent?: () => string;
+  getAppVersionInfo?: () => string;
+  openExternalUrl?: (url: string) => boolean;
+  clearWebCacheAndReload?: (targetUrl: string) => void;
 }
 
 declare global {
@@ -41,6 +49,8 @@ declare global {
     GgNativeBridge?: GgNativeBridgeApi;
     __ggOnNativeContactsResult?: (json: string, error?: string) => void;
     __ggOnNativeNotificationPermission?: (state: string) => void;
+    __ggOnNativeStartupPermissionsResult?: (json: string) => void;
+    __ggOnNativeSimPhoneResult?: (phone: string, error?: string) => void;
   }
 }
 
@@ -125,6 +135,152 @@ export function requestNativeContacts(): Promise<NativePickedContact[] | null> {
       );
     }
   });
+}
+
+export function fetchGrantedNativeContactsSilent(): Promise<NativePickedContact[] | null> {
+  const bridge = getBridge();
+  if (!bridge?.fetchGrantedContactsSilent) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const timeoutId = window.setTimeout(() => {
+      window.__ggOnNativeContactsResult = undefined;
+      resolve(null);
+    }, 10_000);
+
+    window.__ggOnNativeContactsResult = (json: string, error?: string) => {
+      window.clearTimeout(timeoutId);
+      window.__ggOnNativeContactsResult = undefined;
+      if (error) {
+        resolve(null);
+        return;
+      }
+      try {
+        const parsed = JSON.parse(json || '[]') as Array<{
+          name?: string;
+          phone?: string;
+        }>;
+        const clean = (Array.isArray(parsed) ? parsed : [])
+          .map((item) => ({
+            name: item?.name ? String(item.name).trim() : undefined,
+            phone: String(item?.phone || '').trim(),
+          }))
+          .filter((item) => item.phone.replace(/\D/g, '').length >= 7);
+        resolve(clean);
+      } catch {
+        resolve(null);
+      }
+    };
+
+    try {
+      bridge.fetchGrantedContactsSilent?.();
+    } catch {
+      window.clearTimeout(timeoutId);
+      window.__ggOnNativeContactsResult = undefined;
+      resolve(null);
+    }
+  });
+}
+
+export interface StartupPermissionResult {
+  notifications: 'granted' | 'denied';
+  contacts: 'granted' | 'denied';
+}
+
+export function requestStartupAppPermissions(): Promise<StartupPermissionResult | null> {
+  const bridge = getBridge();
+  void ensureCapacitorNotificationListeners();
+
+  if (bridge?.requestStartupPermissions) {
+    return new Promise((resolve) => {
+      const timeoutId = window.setTimeout(() => {
+        window.__ggOnNativeStartupPermissionsResult = undefined;
+        resolve(null);
+      }, 30_000);
+
+      window.__ggOnNativeStartupPermissionsResult = (json: string) => {
+        window.clearTimeout(timeoutId);
+        window.__ggOnNativeStartupPermissionsResult = undefined;
+        try {
+          const parsed = JSON.parse(json || '{}') as Partial<StartupPermissionResult>;
+          resolve({
+            notifications: parsed.notifications === 'granted' ? 'granted' : 'denied',
+            contacts: parsed.contacts === 'granted' ? 'granted' : 'denied',
+          });
+        } catch {
+          resolve(null);
+        }
+      };
+
+      try {
+        bridge.requestStartupPermissions?.();
+      } catch {
+        window.clearTimeout(timeoutId);
+        window.__ggOnNativeStartupPermissionsResult = undefined;
+        resolve(null);
+      }
+    });
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    return LocalNotifications.requestPermissions()
+      .then((res) => ({
+        notifications: (res.display === 'granted' ? 'granted' : 'denied') as 'granted' | 'denied',
+        contacts: 'denied' as const,
+      }))
+      .catch(() => null);
+  }
+
+  return Promise.resolve(null);
+}
+
+export function requestNativeSimPhoneNumber(): Promise<string | null> {
+  const bridge = getBridge();
+  if (!bridge?.requestSimPhoneNumber) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const timeoutId = window.setTimeout(() => {
+      window.__ggOnNativeSimPhoneResult = undefined;
+      resolve(null);
+    }, 20_000);
+
+    window.__ggOnNativeSimPhoneResult = (phone: string) => {
+      window.clearTimeout(timeoutId);
+      window.__ggOnNativeSimPhoneResult = undefined;
+      const clean = String(phone || '').trim();
+      resolve(clean.replace(/\D/g, '').length >= 7 ? clean : null);
+    };
+
+    try {
+      bridge.requestSimPhoneNumber?.();
+    } catch {
+      window.clearTimeout(timeoutId);
+      window.__ggOnNativeSimPhoneResult = undefined;
+      resolve(null);
+    }
+  });
+}
+
+export function isBatteryOptimizationIgnored(): boolean {
+  const bridge = getBridge();
+  if (!bridge?.isIgnoringBatteryOptimizations) return true;
+  try {
+    return Boolean(bridge.isIgnoringBatteryOptimizations());
+  } catch {
+    return true;
+  }
+}
+
+export function requestIgnoreBatteryOptimization(): boolean {
+  const bridge = getBridge();
+  if (!bridge?.requestIgnoreBatteryOptimizations) return false;
+  try {
+    bridge.requestIgnoreBatteryOptimizations();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 let capacitorNotifInitDone = false;
@@ -501,6 +657,255 @@ export function initCapacitorBackButtonListener(
 
   return () => {
     cancelled = true;
+    if (listenerHandle) {
+      void listenerHandle.remove().catch(() => undefined);
+    }
+  };
+}
+
+export interface NativeAppVersionInfo {
+  versionCode: number;
+  versionName: string;
+}
+
+export interface NativeApkUpdateInfo {
+  installedVersionCode: number;
+  installedVersionName: string;
+  latestVersionCode: number;
+  latestVersionName: string;
+  apkUrl: string;
+  releaseNotes?: string;
+  forceUpdate: boolean;
+}
+
+export async function getInstalledNativeAppVersion(): Promise<NativeAppVersionInfo | null> {
+  if (!Capacitor.isNativePlatform()) {
+    return null;
+  }
+
+  const bridge = getBridge();
+  if (bridge?.getAppVersionInfo) {
+    try {
+      const raw = bridge.getAppVersionInfo();
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          versionCode?: number | string;
+          versionName?: string;
+        };
+        const code = Number.parseInt(String(parsed?.versionCode ?? ''), 10);
+        const name = String(parsed?.versionName || '').trim();
+        if (Number.isInteger(code) && code > 0) {
+          return {
+            versionCode: code,
+            versionName: name || `${code}.0`,
+          };
+        }
+      }
+    } catch {
+      // fall through to Capacitor App plugin
+    }
+  }
+
+  try {
+    const info = await CapacitorApp.getInfo();
+    const code = Number.parseInt(String(info?.build ?? ''), 10);
+    const name = String(info?.version || '').trim();
+    if (Number.isInteger(code) && code > 0) {
+      return {
+        versionCode: code,
+        versionName: name || `${code}.0`,
+      };
+    }
+  } catch {
+    // ignore native app info failure
+  }
+
+  return null;
+}
+
+export function openNativeExternalUrl(url: string): boolean {
+  const clean = String(url || '').trim();
+  if (!clean.startsWith('https://')) {
+    return false;
+  }
+  const bridge = getBridge();
+  if (bridge?.openExternalUrl) {
+    try {
+      if (bridge.openExternalUrl(clean)) {
+        return true;
+      }
+    } catch {
+      // fall through cleanly
+    }
+  }
+  return false;
+}
+
+export async function checkForNativeApkUpdate(
+  manifestPath = '/apk-version.json'
+): Promise<NativeApkUpdateInfo | null> {
+  if (!Capacitor.isNativePlatform()) {
+    return null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+
+  const installed = await getInstalledNativeAppVersion();
+  if (!installed) {
+    return null;
+  }
+
+  try {
+    const separator = manifestPath.includes('?') ? '&' : '?';
+    const resp = await fetch(`${manifestPath}${separator}t=${Date.now()}`, {
+      cache: 'no-store',
+    });
+    if (!resp.ok) {
+      return null;
+    }
+    const data = (await resp.json()) as {
+      latestVersionCode?: number | string;
+      latestVersionName?: string;
+      apkUrl?: string;
+      releaseNotes?: string;
+      forceUpdate?: boolean;
+    };
+
+    const latestCode = Number.parseInt(String(data?.latestVersionCode ?? ''), 10);
+    const latestName = String(data?.latestVersionName || '').trim();
+    const apkUrl = String(data?.apkUrl || '').trim();
+    const releaseNotes = String(data?.releaseNotes || '').trim();
+    const forceUpdate = Boolean(data?.forceUpdate);
+
+    if (
+      !Number.isInteger(latestCode) ||
+      latestCode <= 0 ||
+      !apkUrl.startsWith('https://') ||
+      latestCode <= installed.versionCode
+    ) {
+      return null;
+    }
+
+    return {
+      installedVersionCode: installed.versionCode,
+      installedVersionName: installed.versionName,
+      latestVersionCode: latestCode,
+      latestVersionName: latestName || `v${latestCode}`,
+      apkUrl,
+      releaseNotes: releaseNotes || undefined,
+      forceUpdate,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function initCapacitorResumeOtaCheck(): () => void {
+  if (!Capacitor.isNativePlatform()) {
+    return () => undefined;
+  }
+
+  let listenerHandle: PluginListenerHandle | null = null;
+  let cancelled = false;
+  let lastCheckedAt = 0;
+  let checkInFlight = false;
+
+  const isUserInSensitiveActivity = (): boolean => {
+    return Boolean(
+      document.querySelector('[aria-label="Active call"]') ||
+        document.querySelector('[aria-label="Minimized active call"]') ||
+        document.querySelector('[aria-label="Incoming call"]') ||
+        document.querySelector('[aria-label="Incoming GG MESSAGE Call"]') ||
+        document.querySelector('[aria-label="Stop recording"]')
+    );
+  };
+
+  const checkLiveBundleVersion = async () => {
+    if (cancelled || checkInFlight) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    const now = Date.now();
+    if (lastCheckedAt > 0 && now - lastCheckedAt < 30_000) return;
+    if (isUserInSensitiveActivity()) return;
+
+    lastCheckedAt = now;
+    checkInFlight = true;
+
+    try {
+      const currentScript = document.querySelector<HTMLScriptElement>(
+        'script[type="module"][src*="/assets/index-"]'
+      );
+      const currentStyle = document.querySelector<HTMLLinkElement>(
+        'link[rel="stylesheet"][href*="/assets/index-"]'
+      );
+      const currentJs = currentScript?.getAttribute('src') || '';
+      const currentCss = currentStyle?.getAttribute('href') || '';
+      if (!currentJs) return;
+
+      const resp = await fetch(`/index.html?gg_ota=${now}`, { cache: 'no-store' });
+      if (!resp.ok) return;
+      const html = await resp.text();
+      const jsMatch = html.match(/\/assets\/index-[^"'\s>]+\.js/);
+      const cssMatch = html.match(/\/assets\/index-[^"'\s>]+\.css/);
+      const nextJs = jsMatch?.[0] || '';
+      const nextCss = cssMatch?.[0] || '';
+
+      const bundleChanged =
+        (Boolean(nextJs) && nextJs !== currentJs) ||
+        (Boolean(currentCss) && Boolean(nextCss) && nextCss !== currentCss);
+
+      if (!bundleChanged || isUserInSensitiveActivity()) {
+        return;
+      }
+
+      const targetSignature = `${nextJs}|${nextCss}`;
+      try {
+        if (window.sessionStorage.getItem('gg_ota_reloaded_bundle') === targetSignature) {
+          return;
+        }
+        window.sessionStorage.setItem('gg_ota_reloaded_bundle', targetSignature);
+      } catch {
+        // continue if sessionStorage is restricted
+      }
+
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('gg_v', String(now));
+
+      const bridge = getBridge();
+      if (bridge?.clearWebCacheAndReload) {
+        bridge.clearWebCacheAndReload(nextUrl.toString());
+      } else {
+        window.location.replace(nextUrl.toString());
+      }
+    } catch {
+      // Ignore network/offline errors cleanly
+    } finally {
+      checkInFlight = false;
+    }
+  };
+
+  const initialTimer = window.setTimeout(() => {
+    void checkLiveBundleVersion();
+  }, 1400);
+
+  void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+    if (isActive) {
+      void checkLiveBundleVersion();
+    }
+  })
+    .then((handle) => {
+      if (cancelled) {
+        void handle.remove();
+      } else {
+        listenerHandle = handle;
+      }
+    })
+    .catch(() => undefined);
+
+  return () => {
+    cancelled = true;
+    window.clearTimeout(initialTimer);
     if (listenerHandle) {
       void listenerHandle.remove().catch(() => undefined);
     }

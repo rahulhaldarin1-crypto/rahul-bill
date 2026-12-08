@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0F4C5C" />
+    <title>GG MESSAGE - Offline</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f0f2f5;
+        color: #111b21;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        padding: 24px;
+      }
+      .card {
+        max-width: 360px;
+        width: 100%;
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 24px;
+        padding: 28px 24px;
+        text-align: center;
+        box-shadow: 0 12px 30px rgba(15, 76, 92, 0.08);
+      }
+      .badge {
+        width: 56px;
+        height: 56px;
+        margin: 0 auto 14px;
+        border-radius: 9999px;
+        background: #0f4c5c;
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 18px;
+        letter-spacing: 0.04em;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        font-weight: 700;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #54656f;
+      }
+      button {
+        width: 100%;
+        border: 0;
+        border-radius: 14px;
+        background: #0f4c5c;
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 700;
+        padding: 12px 16px;
+        cursor: pointer;
+        transition: opacity 0.15s ease;
+      }
+      button:disabled {
+        opacity: 0.7;
+        cursor: wait;
+      }
+      .status-hint {
+        margin-top: 12px;
+        font-size: 11px;
+        color: #64748b;
+        min-height: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">GG</div>
+      <h1>Connection Unavailable</h1>
+      <p>
+        Please check your mobile data or Wi-Fi connection to open GG MESSAGE and receive live updates automatically.
+      </p>
+      <button id="retry-btn" type="button" onclick="retryLoad()">Retry Connection</button>
+      <div id="status-hint" class="status-hint"></div>
+    </div>
+    <script>
+      function retryLoad() {
+        var btn = document.getElementById('retry-btn');
+        var hint = document.getElementById('status-hint');
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Reconnecting...';
+        }
+        if (hint) {
+          hint.textContent = 'Checking connection to GG MESSAGE...';
+        }
+        window.location.replace('https://message.glamourgalleria.top/?t=' + Date.now());
+      }
+      window.addEventListener('online', retryLoad);
+    </script>
+  </body>
+</html>

@@ -236,18 +236,32 @@ export async function requestUserMediaStream(
   const wantAudio = kind === 'audio' || kind === 'video';
   const wantVideo = kind === 'video' || kind === 'camera';
 
+  const audioConstraints: MediaTrackConstraints | boolean = wantAudio
+    ? {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      }
+    : false;
+
   const primaryConstraints: MediaStreamConstraints =
     kind === 'audio'
-      ? { audio: true, video: false }
+      ? { audio: audioConstraints, video: false }
       : kind === 'camera'
         ? {
             audio: false,
             video: { facingMode: options?.facingMode || 'environment' },
           }
         : {
-            audio: true,
+            audio: audioConstraints,
             video: isVideoCall
-              ? { facingMode: options?.facingMode || 'user' }
+              ? {
+                  facingMode: options?.facingMode || 'user',
+                  width: { ideal: 1280, min: 160 },
+                  height: { ideal: 720, min: 120 },
+                  frameRate: { ideal: 24, min: 10 },
+                }
               : false,
           };
 

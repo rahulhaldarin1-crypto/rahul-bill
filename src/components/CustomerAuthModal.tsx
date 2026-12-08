@@ -25,11 +25,6 @@ import {
   updateProfile,
 } from '../firebase';
 import { Client } from '../types/business';
-import {
-  getStoredDeviceGuestProfile,
-  hydrateDeviceGuestStorage,
-  StoredDeviceGuestProfile,
-} from '../utils/adminAuth';
 import { api, formatApiError } from '../utils/api';
 import {
   ASIAN_COUNTRY_CODES,
@@ -57,6 +52,7 @@ import {
   useBangladeshDetection,
 } from '../utils/region';
 import { CustomerAvatar } from './CustomerAvatar';
+import { GgPhoneAuthFlow } from './GgPhoneAuthFlow';
 
 export interface GoogleOnboardingSeed {
   uid: string;
@@ -92,7 +88,6 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   noticeBanner = '',
   initialMode = 'login',
   initialOnboardingUser = null,
-  allowGuestMode = false,
   onClose,
   onSuccess,
 }) => {
@@ -105,11 +100,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const [recoveryInfoMessage, setRecoveryInfoMessage] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
-  const [guestBusy, setGuestBusy] = useState(false);
-  const [guestNameStepOpen, setGuestNameStepOpen] = useState(false);
-  const [guestNameInput, setGuestNameInput] = useState('');
-  const [savedDeviceGuest, setSavedDeviceGuest] =
-    useState<StoredDeviceGuestProfile | null>(() => getStoredDeviceGuestProfile());
+  const [phoneQuickAuthOpen, setPhoneQuickAuthOpen] = useState(false);
+  const [passwordPanelOpen, setPasswordPanelOpen] = useState(false);
   const [submittingProfile, setSubmittingProfile] = useState(false);
 
   // Phone + Password Login state
@@ -213,12 +205,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     setError('');
     setSuccessMessage('');
     setRecoveryInfoMessage('');
-    setGuestNameStepOpen(false);
-    setGuestNameInput('');
-    setSavedDeviceGuest(getStoredDeviceGuestProfile());
-    void hydrateDeviceGuestStorage().then((hydrated) => {
-      if (hydrated) setSavedDeviceGuest(hydrated);
-    });
+    setPhoneQuickAuthOpen(false);
+    setPasswordPanelOpen(initialMode === 'signup');
     resetForgotPasswordFlow();
     if (initialOnboardingUser) {
       setGoogleUid(initialOnboardingUser.uid);
@@ -255,6 +243,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     setError('');
     setSuccessMessage('');
     setRecoveryInfoMessage('');
+    setPasswordPanelOpen(true);
     if (nextView === 'forgot') {
       resetForgotPasswordFlow();
       if (!resetIdentifier.trim() && loginPhone.trim()) {
@@ -262,39 +251,6 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       }
     }
     setAuthView(nextView);
-  };
-
-  const handleGuestContinue = async (preferredName?: string) => {
-    setError('');
-    setSuccessMessage('');
-    setRecoveryInfoMessage('');
-
-    const cleanPreferred = String(preferredName || '').trim();
-    const existingSaved =
-      (await hydrateDeviceGuestStorage()) || getStoredDeviceGuestProfile();
-    if (!existingSaved && !cleanPreferred) {
-      setSavedDeviceGuest(null);
-      setGuestNameStepOpen(true);
-      return;
-    }
-
-    setGuestBusy(true);
-    try {
-      const guestClient = await api.createGuestGgCustomer(
-        cleanPreferred || undefined
-      );
-      setSavedDeviceGuest(getStoredDeviceGuestProfile());
-      onSuccess(guestClient);
-    } catch (err: unknown) {
-      setError(
-        formatApiError(
-          err,
-          'Could not start Guest session right now. Please try again.'
-        )
-      );
-    } finally {
-      setGuestBusy(false);
-    }
   };
 
   const handleGoogleSignIn = async () => {
@@ -1023,7 +979,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const googleButton = (
     <button
       type="button"
-      disabled={signingIn || authBusy || guestBusy}
+      disabled={signingIn || authBusy}
       onClick={handleGoogleSignIn}
       className="w-full inline-flex items-center justify-center gap-3 rounded-xl border border-[#E6D9EE] bg-white hover:bg-[#FDF9FC] hover:border-[#9333EA] py-2.5 px-5 text-sm font-bold text-[#1F122B] shadow-xs transition-all cursor-pointer disabled:opacity-60"
     >
@@ -1108,6 +1064,53 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
           {step === 'signin' ? (
             <div className="space-y-4">
+              {phoneQuickAuthOpen ? (
+                <GgPhoneAuthFlow
+                  accent="purple"
+                  onAuthenticated={onSuccess}
+                  onBack={() => setPhoneQuickAuthOpen(false)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  disabled={signingIn || authBusy}
+                  onClick={() => {
+                    setError('');
+                    setSuccessMessage('');
+                    setRecoveryInfoMessage('');
+                    setPhoneQuickAuthOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#DB2777] to-[#7E22CE] py-3 px-5 text-sm font-bold text-white shadow-sm hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-60"
+                >
+                  <Phone className="w-4 h-4 shrink-0" />
+                  <span>Sign In / Register</span>
+                </button>
+              )}
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-1 border-t border-[#EFE2F5]" />
+                <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-[#8E7C9E]">
+                  or
+                </span>
+                <div className="flex-1 border-t border-[#EFE2F5]" />
+              </div>
+
+              {googleButton}
+
+              <div className="pt-1 border-t border-[#EFE2F5]">
+                <button
+                  type="button"
+                  onClick={() => setPasswordPanelOpen((prev) => !prev)}
+                  className="w-full py-1.5 text-center text-xs font-semibold text-[#6D28D9] hover:text-[#DB2777] cursor-pointer"
+                >
+                  {passwordPanelOpen
+                    ? 'Hide Mobile + Password Login'
+                    : 'Or use +91 Mobile & Password / Forgot Password'}
+                </button>
+              </div>
+
+              {passwordPanelOpen && (
+                <>
               {authView !== 'forgot' && (
                 <div className="grid grid-cols-2 rounded-2xl border border-[#EFE2F5] bg-[#FDF9FC] p-1 gap-1">
                   <button
@@ -1882,99 +1885,14 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   )}
                 </div>
               )}
-
-              <div className="relative flex items-center py-1">
-                <div className="flex-1 border-t border-[#EFE2F5]" />
-                <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-[#8E7C9E]">
-                  or
-                </span>
-                <div className="flex-1 border-t border-[#EFE2F5]" />
-              </div>
-
-              {googleButton}
+                </>
+              )}
 
               <p className="text-[11px] text-center text-[#6B5B7B] leading-relaxed">
                 {isBangladesh
-                  ? 'Google Sign-In works seamlessly too — returning customers go straight into their account.'
-                  : 'Use your +91 mobile number & password or Continue with Google for instant checkout & order tracking.'}
+                  ? 'Sign in with your mobile number or Continue with Google — returning customers go straight into their account.'
+                  : 'Use Sign In / Register with your mobile number or Continue with Google for instant access.'}
               </p>
-
-              {allowGuestMode && authView !== 'forgot' && (
-                <div className="pt-2 border-t border-[#EFE2F5]">
-                  {guestNameStepOpen && !savedDeviceGuest ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!guestNameInput.trim()) {
-                          setError('Please enter your name first to continue as Guest.');
-                          return;
-                        }
-                        void handleGuestContinue(guestNameInput);
-                      }}
-                      className="space-y-2.5 rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] p-3"
-                    >
-                      <label className="block text-xs font-bold text-[#4C1D95]">
-                        Your Guest Display Name
-                        <input
-                          type="text"
-                          autoFocus
-                          maxLength={60}
-                          value={guestNameInput}
-                          onChange={(e) => setGuestNameInput(e.target.value)}
-                          placeholder="Enter your name"
-                          className="mt-1.5 w-full rounded-lg border border-[#D8B4FE] bg-white px-3 py-2 text-sm text-[#1F122B] focus:outline-none focus:ring-2 focus:ring-[#9333EA]"
-                        />
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={guestBusy}
-                          onClick={() => {
-                            setGuestNameStepOpen(false);
-                            setError('');
-                          }}
-                          className="rounded-lg border border-[#D8B4FE] bg-white px-3 py-2 text-xs font-semibold text-[#6D28D9] cursor-pointer disabled:opacity-60"
-                        >
-                          Back
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={guestBusy}
-                          className="flex-1 inline-flex items-center justify-center gap-2 rounded-lg bg-[#6D28D9] hover:bg-[#5B21B6] px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
-                        >
-                          <UserCheck className="w-4 h-4 shrink-0" />
-                          <span>
-                            {guestBusy ? 'Entering...' : 'Continue as Guest'}
-                          </span>
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        disabled={signingIn || authBusy || guestBusy}
-                        onClick={() => void handleGuestContinue()}
-                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D8B4FE] bg-[#FAF5FF] hover:bg-[#F3E8FF] hover:border-[#9333EA] py-2.5 px-5 text-sm font-bold text-[#6D28D9] transition-all cursor-pointer disabled:opacity-60"
-                      >
-                        <User className="w-4 h-4 shrink-0" />
-                        <span>
-                          {guestBusy
-                            ? 'Opening Guest Account...'
-                            : savedDeviceGuest?.name
-                              ? `Guest (${savedDeviceGuest.name})`
-                              : 'Continue as Guest'}
-                        </span>
-                      </button>
-                      <p className="text-[11px] text-center text-[#6B5B7B] mt-1.5 leading-relaxed">
-                        {savedDeviceGuest?.name
-                          ? 'Re-enter your saved device Guest account with all chats & profile kept intact.'
-                          : 'Enter your name to start GG MESSAGE right away — no phone or email needed.'}
-                      </p>
-                    </>
-                  )}
-                </div>
-              )}
             </div>
           ) : (
             <form onSubmit={handleCompleteOnboarding} noValidate className="space-y-4">

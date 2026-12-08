@@ -2776,6 +2776,224 @@ export const firestoreService = {
     }
   },
 
+  async lookupClientByFullPhone(fullPhone: string): Promise<Client | null> {
+    const phoneCheck = normalizeAsianPhone(fullPhone);
+    const normalizedFull = phoneCheck.valid
+      ? phoneCheck.formatted
+      : String(fullPhone || '').trim();
+    if (!normalizedFull) {
+      return null;
+    }
+
+    const candidates: Client[] = [];
+    const seenIds = new Set<string>();
+    const pushUnique = (c: Client) => {
+      if (!seenIds.has(c.id)) {
+        seenIds.add(c.id);
+        candidates.push(c);
+      }
+    };
+
+    try {
+      const qNorm = query(
+        collection(db, CLIENTS_COL),
+        where('normalizedPhone', '==', normalizedFull),
+        limit(10)
+      );
+      const qMob = query(
+        collection(db, CLIENTS_COL),
+        where('mobile', '==', normalizedFull),
+        limit(10)
+      );
+      const [snapNorm, snapMob] = await Promise.all([getDocs(qNorm), getDocs(qMob)]);
+      snapNorm.docs.forEach((d) => pushUnique(d.data() as Client));
+      snapMob.docs.forEach((d) => pushUnique(d.data() as Client));
+
+      if (candidates.length === 0) {
+        const allSnap = await getDocs(collection(db, CLIENTS_COL));
+        for (const docSnap of allSnap.docs) {
+          const c = docSnap.data() as Client;
+          if (
+            c.normalizedPhone === normalizedFull ||
+            phoneNumbersMatch(c.mobile, normalizedFull) ||
+            phoneNumbersMatch(c.whatsapp, normalizedFull) ||
+            phoneNumbersMatch(c.phone, normalizedFull)
+          ) {
+            pushUnique(c);
+          }
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    if (candidates.length === 0) return null;
+
+    const sorted = [...candidates].sort((a, b) => {
+      const score = (c: Client) =>
+        (c.normalizedPhone === normalizedFull ? 8 : 0) +
+        (!c.isGuest ? 4 : 0) +
+        (c.profilePhotoDataUrl ? 2 : 0) +
+        (c.name ? 1 : 0);
+      return score(b) - score(a);
+    });
+
+    return sanitizePublicClient(sorted[0]);
+  },
+
+  async completePhoneSignInOrRegister(payload: {
+    fullPhone: string;
+    name: string;
+    profilePhotoDataUrl?: string;
+    existingClientId?: string;
+  }): Promise<Client> {
+    const phoneCheck = normalizeAsianPhone(payload.fullPhone);
+    if (!phoneCheck.valid) {
+      throw new Error(phoneCheck.error || 'Please enter a valid mobile number.');
+    }
+    const cleanFullPhone = phoneCheck.formatted;
+    const nameCheck = validateGuestDisplayName(payload.name, 'Name');
+    if (!nameCheck.valid) {
+      throw new Error(nameCheck.error);
+    }
+
+    await hydrateDeviceGuestStorage();
+    const deviceId = getOrCreateDeviceInstallId();
+    const now = new Date().toISOString();
+    const cleanPhotoInput =
+      payload.profilePhotoDataUrl !== undefined
+        ? String(payload.profilePhotoDataUrl).trim()
+        : undefined;
+
+    let matched: Client | null = null;
+    if (payload.existingClientId) {
+      try {
+        const snap = await getDoc(doc(db, CLIENTS_COL, payload.existingClientId));
+        if (snap.exists()) {
+          matched = snap.data() as Client;
+        }
+      } catch {
+        // fallback to full phone lookup
+      }
+    }
+
+    if (!matched) {
+      try {
+        const allSnap = await getDocs(collection(db, CLIENTS_COL));
+        const all = allSnap.docs.map((d) => d.data() as Client);
+        const matches = all.filter(
+          (c) =>
+            c.normalizedPhone === cleanFullPhone ||
+            phoneNumbersMatch(c.mobile, cleanFullPhone) ||
+            phoneNumbersMatch(c.whatsapp, cleanFullPhone) ||
+            phoneNumbersMatch(c.phone, cleanFullPhone)
+        );
+        if (matches.length > 0) {
+          matches.sort((a, b) => {
+            const score = (c: Client) =>
+              (c.normalizedPhone === cleanFullPhone ? 8 : 0) +
+              (!c.isGuest ? 4 : 0) +
+              (c.profilePhotoDataUrl ? 2 : 0);
+            return score(b) - score(a);
+          });
+          matched = matches[0];
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+      }
+    }
+
+    const detectedCountry =
+      phoneCheck.dialCode === '+880'
+        ? 'BD'
+        : phoneCheck.dialCode === '+91'
+          ? 'IN'
+          : matched?.detectedCountry;
+
+    if (matched) {
+      const nextPhoto =
+        cleanPhotoInput !== undefined && cleanPhotoInput.length > 0
+          ? cleanPhotoInput
+          : String(matched.profilePhotoDataUrl || '').trim();
+      const nextHandle = deriveDefaultGgHandle({
+        id: matched.id,
+        name: nameCheck.cleaned,
+        ggHandle: matched.ggHandle,
+      });
+      const updated: Client = stripUndefinedDeep({
+        ...matched,
+        name: nameCheck.cleaned,
+        mobile: matched.mobile || cleanFullPhone,
+        phone: matched.phone || cleanFullPhone,
+        normalizedPhone: cleanFullPhone,
+        whatsapp: matched.whatsapp || cleanFullPhone,
+        profilePhotoDataUrl: nextPhoto,
+        ggHandle: nextHandle,
+        deviceId,
+        detectedCountry,
+        isGuest: false,
+        profileCompleted: true,
+        updatedAt: now,
+      });
+
+      try {
+        await setDoc(doc(db, CLIENTS_COL, matched.id), updated);
+        syncRecordsToGoogleSheetsBackground({ client: updated });
+        return sanitizePublicClient(updated);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${matched.id}`);
+      }
+    }
+
+    const randomSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const id = `cust-${randomSuffix}`;
+    const ggHandle = deriveDefaultGgHandle({
+      id,
+      name: nameCheck.cleaned,
+    });
+    const referralCode = getCustomerReferralCode({
+      id,
+      mobile: cleanFullPhone,
+    });
+
+    const created: Client = stripUndefinedDeep({
+      id,
+      name: nameCheck.cleaned,
+      mobile: cleanFullPhone,
+      phone: cleanFullPhone,
+      normalizedPhone: cleanFullPhone,
+      whatsapp: cleanFullPhone,
+      address: '',
+      city: '',
+      state: '',
+      pinCode: '',
+      profilePhotoDataUrl: cleanPhotoInput || '',
+      ggHandle,
+      referralCode,
+      authProvider: 'phone',
+      deviceId,
+      detectedCountry,
+      isGuest: false,
+      profileCompleted: true,
+      cart: [],
+      favoriteProductIds: [],
+      savedAddresses: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(doc(db, CLIENTS_COL, id), created);
+      syncRecordsToGoogleSheetsBackground({ client: created });
+      return sanitizePublicClient(created);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${CLIENTS_COL}/${id}`);
+    }
+  },
+
   async updateCustomerDisplayProfile(
     clientId: string,
     payload: {

@@ -83,11 +83,6 @@ import {
   uploadVoiceNoteToCloudinary,
 } from '../utils/cloudinary';
 import {
-  getStoredDeviceGuestProfile,
-  hydrateDeviceGuestStorage,
-  StoredDeviceGuestProfile,
-} from '../utils/adminAuth';
-import {
   closeGgIncomingCallNotification,
   closeGgIncomingMessageNotification,
   getGgNotificationPermission,
@@ -112,14 +107,18 @@ import {
   requestUserMediaStream,
 } from '../utils/mediaPermissions';
 import {
+  fetchGrantedNativeContactsSilent,
   isAndroidNativeBridgeAvailable,
+  isBatteryOptimizationIgnored,
   registerNativeBackHandler,
+  requestIgnoreBatteryOptimization,
   requestNativeContacts,
   resetNativeAudioRoute,
   setNativeAudioRoute,
 } from '../utils/nativeAndroidBridge';
 import { isProductBoostActive } from '../utils/smartDiscovery';
 import { CustomerAvatar } from './CustomerAvatar';
+import { GgPhoneAuthFlow } from './GgPhoneAuthFlow';
 import {
   GgAppThemePreset,
   GgChatThemePreset,
@@ -178,6 +177,98 @@ interface GgMsgHistoryState {
   peer: CustomerChatPeer | null;
 }
 
+function shapeSdpForAdaptiveBandwidth(sdp: string, mode: GgCallMode): string {
+  if (!sdp) return sdp;
+  const lineBreak = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(/\r?\n/);
+
+  let opusPt = '';
+  for (const line of lines) {
+    const match = line.match(/^a=rtpmap:(\d+)\s+opus\//i);
+    if (match) {
+      opusPt = match[1];
+      break;
+    }
+  }
+
+  const out: string[] = [];
+  let section: 'none' | 'audio' | 'video' = 'none';
+  let sawAudioBandwidth = false;
+  let sawVideoBandwidth = false;
+  let injectedAudioFmtp = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i];
+
+    if (line.startsWith('m=audio ')) {
+      section = 'audio';
+      sawAudioBandwidth = false;
+    } else if (line.startsWith('m=video ')) {
+      section = 'video';
+      sawVideoBandwidth = false;
+    } else if (line.startsWith('m=')) {
+      section = 'none';
+    }
+
+    if (line.startsWith('b=AS:')) {
+      if (section === 'audio') sawAudioBandwidth = true;
+      if (section === 'video') sawVideoBandwidth = true;
+    }
+
+    if (opusPt && line.startsWith(`a=fmtp:${opusPt} `)) {
+      injectedAudioFmtp = true;
+      const params = [
+        ['minptime', '10'],
+        ['useinbandfec', '1'],
+        ['usedtx', '1'],
+        ['maxaveragebitrate', '32000'],
+      ];
+      for (const [key, val] of params) {
+        if (!new RegExp(`\\b${key}=`, 'i').test(line)) {
+          line = `${line};${key}=${val}`;
+        }
+      }
+    } else if (
+      mode === 'video' &&
+      section === 'video' &&
+      line.startsWith('a=fmtp:') &&
+      !line.includes('apt=')
+    ) {
+      if (!/x-google-min-bitrate=/i.test(line)) {
+        line = `${line};x-google-min-bitrate=64`;
+      }
+      if (!/x-google-start-bitrate=/i.test(line)) {
+        line = `${line};x-google-start-bitrate=150`;
+      }
+    }
+
+    out.push(line);
+
+    if (line.startsWith('c=IN ')) {
+      const nextLine = lines[i + 1] || '';
+      if (section === 'audio' && !sawAudioBandwidth && !nextLine.startsWith('b=AS:')) {
+        out.push('b=AS:64');
+        sawAudioBandwidth = true;
+      } else if (
+        mode === 'video' &&
+        section === 'video' &&
+        !sawVideoBandwidth &&
+        !nextLine.startsWith('b=AS:')
+      ) {
+        out.push('b=AS:192');
+        sawVideoBandwidth = true;
+      }
+    }
+
+    if (opusPt && !injectedAudioFmtp && line.startsWith(`a=rtpmap:${opusPt} `)) {
+      out.push(`a=fmtp:${opusPt} minptime=10;useinbandfec=1;usedtx=1;maxaveragebitrate=32000`);
+      injectedAudioFmtp = true;
+    }
+  }
+
+  return out.join(lineBreak);
+}
+
 interface GgMessageViewProps {
   loggedInCustomer: Client | null;
   incomingCalls?: GgCallSession[];
@@ -187,7 +278,8 @@ interface GgMessageViewProps {
   onConsumeOpenThread?: () => void;
   onBackToShop: () => void;
   onRequestSignIn: () => void;
-  onContinueAsGuest?: (preferredName?: string) => Promise<void> | void;
+  onPhoneAuthSuccess?: (client: Client) => void;
+  onGoogleSignIn?: () => Promise<void> | void;
   standaloneMode?: boolean;
   storefrontUrl?: string;
   allProducts?: Product[];
@@ -457,7 +549,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   onConsumeOpenThread,
   onBackToShop,
   onRequestSignIn,
-  onContinueAsGuest,
+  onPhoneAuthSuccess,
+  onGoogleSignIn,
   standaloneMode = false,
   storefrontUrl = 'https://glamourgalleria.top',
   allProducts = [],
@@ -466,11 +559,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   onClientUpdated,
   onSignOut,
 }) => {
-  const [guestSigningIn, setGuestSigningIn] = useState(false);
-  const [guestNameStepOpen, setGuestNameStepOpen] = useState(false);
-  const [guestNameInput, setGuestNameInput] = useState('');
-  const [savedDeviceGuest, setSavedDeviceGuest] =
-    useState<StoredDeviceGuestProfile | null>(() => getStoredDeviceGuestProfile());
+  const [phoneAuthOpen, setPhoneAuthOpen] = useState(false);
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
+  const [batteryOptIgnored, setBatteryOptIgnored] = useState<boolean>(() =>
+    !isAndroidNativeBridgeAvailable() ? true : isBatteryOptimizationIgnored()
+  );
+  const [batteryBannerDismissed, setBatteryBannerDismissed] = useState(false);
+  const [callQualityLabel, setCallQualityLabel] = useState<
+    '64kbps+' | 'Balanced' | 'HD'
+  >('Balanced');
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'directory'>('chats');
@@ -626,6 +723,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const callPhaseRef = useRef(callPhase);
   const callRoleRef = useRef<'caller' | 'callee' | null>(null);
   const callConnectedAtMsRef = useRef<number | null>(null);
+  const adaptiveStatsTimerRef = useRef<number | null>(null);
+  const adaptiveStatsPrevRef = useRef<{
+    packetsSent: number;
+    packetsLost: number;
+  } | null>(null);
+  const silentContactsSyncedForRef = useRef<string>('');
   const loggedCallIdsRef = useRef<Set<string>>(new Set());
   const autoAcceptedIdsRef = useRef<Set<string>>(new Set());
 
@@ -635,12 +738,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const myId = loggedInCustomer?.id || '';
 
   useEffect(() => {
-    if (!loggedInCustomer) {
-      void hydrateDeviceGuestStorage().then((hydrated) => {
-        if (hydrated) setSavedDeviceGuest(hydrated);
-      });
+    if (!isAndroidNativeBridgeAvailable()) {
+      setBatteryOptIgnored(true);
+      return undefined;
     }
-  }, [loggedInCustomer]);
+    const refreshBatteryOpt = () => {
+      setBatteryOptIgnored(isBatteryOptimizationIgnored());
+    };
+    refreshBatteryOpt();
+    window.addEventListener('focus', refreshBatteryOpt);
+    document.addEventListener('visibilitychange', refreshBatteryOpt);
+    return () => {
+      window.removeEventListener('focus', refreshBatteryOpt);
+      document.removeEventListener('visibilitychange', refreshBatteryOpt);
+    };
+  }, []);
 
   useEffect(() => {
     initGgAudioUnlock();
@@ -1103,6 +1215,126 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => window.clearInterval(timer);
   }, [callPhase]);
 
+  // Adaptive WebRTC bitrate scaling (64 kbps floor -> HD)
+  useEffect(() => {
+    if (callPhase !== 'connected' || !pcRef.current) {
+      if (adaptiveStatsTimerRef.current !== null) {
+        window.clearInterval(adaptiveStatsTimerRef.current);
+        adaptiveStatsTimerRef.current = null;
+      }
+      adaptiveStatsPrevRef.current = null;
+      return;
+    }
+
+    const pc = pcRef.current;
+    const applyBitrateTier = async (tier: 'low' | 'balanced' | 'hd') => {
+      setCallQualityLabel(
+        tier === 'low' ? '64kbps+' : tier === 'hd' ? 'HD' : 'Balanced'
+      );
+      const audioTarget =
+        tier === 'low' ? 16_000 : tier === 'hd' ? 48_000 : 28_000;
+      const videoTarget =
+        tier === 'low' ? 64_000 : tier === 'hd' ? 1_200_000 : 350_000;
+      const videoScaleDown = tier === 'low' ? 3 : tier === 'hd' ? 1 : 1.5;
+
+      for (const sender of pc.getSenders()) {
+        const kind = sender.track?.kind;
+        if (!kind) continue;
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings || params.encodings.length === 0) {
+            params.encodings = [{}];
+          }
+          if (kind === 'audio') {
+            params.encodings[0].maxBitrate = audioTarget;
+          } else if (kind === 'video') {
+            params.encodings[0].maxBitrate = videoTarget;
+            params.encodings[0].scaleResolutionDownBy = videoScaleDown;
+            params.degradationPreference = 'maintain-framerate';
+          }
+          await sender.setParameters(params);
+        } catch {
+          // Ignore sender parameter constraints not supported by a given browser
+        }
+      }
+    };
+
+    void applyBitrateTier('balanced');
+
+    const measureAndAdapt = async () => {
+      try {
+        const stats = await pc.getStats();
+        let availableOut = 0;
+        let rtt = 0;
+        let packetsSent = 0;
+        let packetsLost = 0;
+
+        stats.forEach((report) => {
+          if (
+            report.type === 'candidate-pair' &&
+            (report as RTCIceCandidatePairStats).state === 'succeeded'
+          ) {
+            const pair = report as RTCIceCandidatePairStats;
+            if (typeof pair.availableOutgoingBitrate === 'number') {
+              availableOut = pair.availableOutgoingBitrate;
+            }
+            if (typeof pair.currentRoundTripTime === 'number') {
+              rtt = pair.currentRoundTripTime;
+            }
+          } else if (report.type === 'outbound-rtp') {
+            packetsSent += Number(
+              (report as { packetsSent?: number }).packetsSent || 0
+            );
+          } else if (report.type === 'remote-inbound-rtp') {
+            packetsLost += Number(
+              (report as { packetsLost?: number }).packetsLost || 0
+            );
+          }
+        });
+
+        const prev = adaptiveStatsPrevRef.current;
+        let lossRatio = 0;
+        if (prev && packetsSent > prev.packetsSent) {
+          const sentDelta = packetsSent - prev.packetsSent;
+          const lostDelta = Math.max(0, packetsLost - prev.packetsLost);
+          lossRatio = sentDelta > 0 ? lostDelta / sentDelta : 0;
+        }
+        adaptiveStatsPrevRef.current = { packetsSent, packetsLost };
+
+        let nextTier: 'low' | 'balanced' | 'hd' = 'balanced';
+        if (
+          lossRatio >= 0.06 ||
+          rtt >= 0.45 ||
+          (availableOut > 0 && availableOut < 140_000)
+        ) {
+          nextTier = 'low';
+        } else if (
+          availableOut >= 700_000 &&
+          lossRatio < 0.02 &&
+          (rtt === 0 || rtt < 0.18)
+        ) {
+          nextTier = 'hd';
+        }
+
+        await applyBitrateTier(nextTier);
+      } catch {
+        // Ignore transient getStats error
+      }
+    };
+
+    adaptiveStatsTimerRef.current = window.setInterval(() => {
+      void measureAndAdapt();
+    }, 3000);
+
+    return () => {
+      if (adaptiveStatsTimerRef.current !== null) {
+        window.clearInterval(adaptiveStatsTimerRef.current);
+        adaptiveStatsTimerRef.current = null;
+      }
+      adaptiveStatsPrevRef.current = null;
+    };
+  }, [callPhase]);
+
   const applyAudioOutputRoute = useCallback(async (wantLoudspeaker: boolean) => {
     const audioEl = remoteAudioRef.current as
       | (HTMLAudioElement & {
@@ -1212,6 +1444,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
     }
+    if (adaptiveStatsTimerRef.current !== null) {
+      window.clearInterval(adaptiveStatsTimerRef.current);
+      adaptiveStatsTimerRef.current = null;
+    }
+    adaptiveStatsPrevRef.current = null;
+    setCallQualityLabel('Balanced');
     if (callSessionUnsubRef.current) {
       callSessionUnsubRef.current();
       callSessionUnsubRef.current = null;
@@ -1606,7 +1844,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         offerToReceiveAudio: true,
         offerToReceiveVideo: mode === 'video',
       });
-      await pc.setLocalDescription(offer);
+      const shapedOfferSdp = shapeSdpForAdaptiveBandwidth(offer.sdp || '', mode);
+      try {
+        await pc.setLocalDescription({ type: offer.type, sdp: shapedOfferSdp });
+      } catch {
+        await pc.setLocalDescription(offer);
+      }
 
       const session = await api.createGgCallSession({
         threadId: thread.id,
@@ -1619,7 +1862,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         mode,
         offer: {
           type: offer.type,
-          sdp: offer.sdp || '',
+          sdp: pc.localDescription?.sdp || offer.sdp || '',
         },
       });
 
@@ -1714,13 +1957,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         await drainPendingRemoteIce(pc);
 
         const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
+        const shapedAnswerSdp = shapeSdpForAdaptiveBandwidth(
+          answer.sdp || '',
+          incoming.mode
+        );
+        try {
+          await pc.setLocalDescription({
+            type: answer.type,
+            sdp: shapedAnswerSdp,
+          });
+        } catch {
+          await pc.setLocalDescription(answer);
+        }
 
         const updated = await api.updateGgCallSession(incoming.id, {
           status: 'accepted',
           answer: {
             type: answer.type,
-            sdp: answer.sdp || '',
+            sdp: pc.localDescription?.sdp || answer.sdp || '',
           },
           answeredAt: new Date().toISOString(),
         });
@@ -2000,6 +2254,25 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     },
     [myId, persistSyncedContacts]
   );
+
+  // Silent contact pre-sync when READ_CONTACTS was already granted at startup (no prompt)
+  useEffect(() => {
+    if (!myId || !isAndroidNativeBridgeAvailable()) return;
+    if (silentContactsSyncedForRef.current === myId) return;
+    silentContactsSyncedForRef.current = myId;
+
+    void fetchGrantedNativeContactsSilent().then((nativeContacts) => {
+      if (!nativeContacts || nativeContacts.length === 0) return;
+      void api
+        .matchGgMessageContactsByPhones(myId, nativeContacts)
+        .then((matched) => {
+          if (matched.length > 0) {
+            persistSyncedContacts(matched);
+          }
+        })
+        .catch(() => undefined);
+    });
+  }, [myId, persistSyncedContacts]);
 
   const isContactPickerSupported = useMemo(() => {
     if (isAndroidNativeBridgeAvailable()) return true;
@@ -2765,7 +3038,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     Boolean(featurePanelKey) ||
     overflowMenuOpen ||
     showContactFallback ||
-    guestNameStepOpen ||
+    phoneAuthOpen ||
     (!activePeer && Boolean(cameraDraftMedia));
 
   const hasChatModalOpen =
@@ -2787,7 +3060,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setFeaturePanelKey(null);
     setOverflowMenuOpen(false);
     setShowContactFallback(false);
-    setGuestNameStepOpen(false);
+    setPhoneAuthOpen(false);
     setCameraDraftMedia(null);
   }, []);
 
@@ -3785,8 +4058,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         )}
 
         {!loggedInCustomer ? (
-          /* Guest Gate */
-          <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-6 sm:p-12 flex flex-col items-center justify-center text-center space-y-4">
+          /* Sign In / Register Above Google Sign-In Gate */
+          <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-6 sm:p-10 flex flex-col items-center justify-center text-center space-y-4">
             <img
               src="/gg-message-logo.png"
               alt="GG MESSAGE"
@@ -3797,133 +4070,115 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 Sign in to use GG MESSAGE
               </h2>
               <p className="text-xs sm:text-sm text-[#54656f] leading-relaxed">
-                Send connection requests to other registered Glamour Galleria customers, chat with compressed photos &amp; videos, and make voice or video calls right inside the store.
+                Sign in with your mobile number or Continue with Google to chat with compressed photos &amp; videos and make voice or video calls.
               </p>
             </div>
-            <div className="flex flex-col items-center gap-2.5 w-full max-w-xs">
+            <div className="flex flex-col items-center gap-3 w-full max-w-sm">
+              {phoneAuthOpen ? (
+                <GgPhoneAuthFlow
+                  accent="teal"
+                  autoDetectSim
+                  onAuthenticated={(client) => {
+                    setPhoneAuthOpen(false);
+                    onPhoneAuthSuccess?.(client);
+                  }}
+                  onBack={() => setPhoneAuthOpen(false)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  disabled={googleSigningIn}
+                  onClick={() => {
+                    setChatError('');
+                    setPhoneAuthOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F4C5C] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>Sign In / Register</span>
+                </button>
+              )}
+
+              <div className="w-full flex items-center gap-3">
+                <div className="flex-1 border-t border-[#E5E7EB]" />
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#667781]">
+                  or
+                </span>
+                <div className="flex-1 border-t border-[#E5E7EB]" />
+              </div>
+
               <button
                 type="button"
-                disabled={guestSigningIn}
-                onClick={onRequestSignIn}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F4C5C] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
-              >
-                <UserCheck className="w-4 h-4" />
-                <span>Sign In or Create Customer Account</span>
-              </button>
-              {onContinueAsGuest &&
-                (guestNameStepOpen && !savedDeviceGuest ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (guestSigningIn) return;
-                      const cleanName = guestNameInput.trim();
-                      if (!cleanName) {
-                        setChatError('Please enter your name first to continue as Guest.');
-                        return;
+                disabled={googleSigningIn}
+                onClick={() => {
+                  if (!onGoogleSignIn) {
+                    onRequestSignIn();
+                    return;
+                  }
+                  setChatError('');
+                  setGoogleSigningIn(true);
+                  void Promise.resolve(onGoogleSignIn())
+                    .catch((err) => {
+                      const code =
+                        err && typeof err === 'object' && 'code' in err
+                          ? String((err as { code?: unknown }).code || '')
+                          : '';
+                      if (
+                        code === 'auth/popup-closed-by-user' ||
+                        code === 'auth/cancelled-popup-request'
+                      ) {
+                        setChatError('Google sign-in was cancelled. Please try again.');
+                      } else {
+                        setChatError(
+                          formatApiError(
+                            err,
+                            'Could not complete Google Sign-In. Please try again.'
+                          )
+                        );
                       }
-                      setGuestSigningIn(true);
-                      setChatError('');
-                      void Promise.resolve(onContinueAsGuest(cleanName))
-                        .then(() => {
-                          setSavedDeviceGuest(getStoredDeviceGuestProfile());
-                          setGuestNameStepOpen(false);
-                        })
-                        .catch((err) => {
-                          setChatError(
-                            formatApiError(
-                              err,
-                              'Could not create a Guest session right now.'
-                            )
-                          );
-                        })
-                        .finally(() => setGuestSigningIn(false));
-                    }}
-                    className="w-full rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] p-3.5 text-left space-y-2.5"
-                  >
-                    <label className="block text-xs font-bold text-[#0F4C5C]">
-                      Enter your name to join as Guest
-                      <input
-                        type="text"
-                        autoFocus
-                        maxLength={60}
-                        value={guestNameInput}
-                        onChange={(e) => setGuestNameInput(e.target.value)}
-                        placeholder="Your name (e.g. Rahul)"
-                        className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm text-[#111b21] focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
-                      />
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={guestSigningIn}
-                        onClick={() => {
-                          setGuestNameStepOpen(false);
-                          setChatError('');
-                        }}
-                        className="rounded-lg border border-[#D1D5DB] bg-white px-3 py-2 text-xs font-semibold text-[#54656f] cursor-pointer disabled:opacity-60"
-                      >
-                        Back
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={guestSigningIn}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0c3e4b] px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>
-                          {guestSigningIn ? 'Entering...' : 'Continue as Guest'}
-                        </span>
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={guestSigningIn}
-                    onClick={() => {
-                      if (guestSigningIn) return;
-                      void hydrateDeviceGuestStorage().then((hydrated) => {
-                        const existing =
-                          hydrated || getStoredDeviceGuestProfile();
-                        setSavedDeviceGuest(existing);
-                        if (!existing) {
-                          setChatError('');
-                          setGuestNameStepOpen(true);
-                          return;
-                        }
-                        setGuestSigningIn(true);
-                        setChatError('');
-                        void Promise.resolve(onContinueAsGuest())
-                          .then(() => {
-                            setSavedDeviceGuest(getStoredDeviceGuestProfile());
-                          })
-                          .catch((err) => {
-                            setChatError(
-                              formatApiError(
-                                err,
-                                'Could not restore your Guest account right now.'
-                              )
-                            );
-                          })
-                          .finally(() => setGuestSigningIn(false));
-                      });
-                    }}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#D1D5DB] bg-white px-6 py-2.5 text-sm font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] hover:border-[#0F4C5C] cursor-pointer disabled:opacity-60"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>
-                      {guestSigningIn
-                        ? 'Opening Guest Account...'
-                        : savedDeviceGuest?.name
-                          ? `Guest (${savedDeviceGuest.name})`
-                          : 'Guest'}
-                    </span>
-                  </button>
-                ))}
+                    })
+                    .finally(() => setGoogleSigningIn(false));
+                }}
+                className="w-full inline-flex items-center justify-center gap-3 rounded-xl border border-[#D1D5DB] bg-white px-5 py-2.5 text-sm font-bold text-[#111b21] shadow-xs hover:border-[#0F4C5C] hover:bg-[#F0FDFA] cursor-pointer disabled:opacity-60"
+              >
+                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>
+                  {googleSigningIn
+                    ? 'Signing in with Google...'
+                    : 'Continue with Google'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={googleSigningIn}
+                onClick={onRequestSignIn}
+                className="pt-1 text-xs font-semibold text-[#0F4C5C] hover:underline cursor-pointer disabled:opacity-60"
+              >
+                Use +91 Mobile + Password / Recovery
+              </button>
+
               {standaloneMode && (
                 <a
                   href={storefrontUrl}
-                  className="inline-flex items-center gap-1.5 pt-1 text-xs font-semibold text-[#0F4C5C] hover:underline"
+                  className="inline-flex items-center gap-1.5 pt-0.5 text-xs font-semibold text-[#54656f] hover:text-[#0F4C5C] hover:underline"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Visit Glamour Galleria Shop</span>
@@ -4163,6 +4418,37 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
                 {bottomTab === 'chats' && (
                   <div>
+                    {isAndroidNativeBridgeAvailable() &&
+                      !batteryOptIgnored &&
+                      !batteryBannerDismissed && (
+                        <div className="mx-3.5 mt-2.5 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2 flex items-center justify-between gap-2 text-xs text-[#0F4C5C]">
+                          <span className="font-semibold leading-snug">
+                            Allow unrestricted background access so calls &amp; messages ring even when closed.
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                requestIgnoreBatteryOptimization();
+                                window.setTimeout(() => {
+                                  setBatteryOptIgnored(isBatteryOptimizationIgnored());
+                                }, 800);
+                              }}
+                              className="rounded-lg bg-[#0F4C5C] px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                            >
+                              Allow
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBatteryBannerDismissed(true)}
+                              aria-label="Dismiss background notice"
+                              className="p-1 text-[#0F4C5C] hover:opacity-75 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     {/* All / Unread filter row */}
                     <div className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-2">
                       <button
@@ -4983,6 +5269,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               onUnstarMessage={handleUnstarMessage}
               onOpenStoreOrders={onOpenProfile}
               onSignOut={onSignOut}
+              batteryOptIgnored={batteryOptIgnored}
+              onRequestBatteryOptimization={
+                isAndroidNativeBridgeAvailable()
+                  ? () => {
+                      requestIgnoreBatteryOptimization();
+                      window.setTimeout(() => {
+                        setBatteryOptIgnored(isBatteryOptimizationIgnored());
+                      }, 800);
+                    }
+                  : undefined
+              }
             />
           </>,
           document.body
@@ -6640,6 +6937,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     <span className="text-[11px] font-semibold text-teal-300">
                       {activeCall?.mode === 'video' ? 'Video' : 'Audio'} ·{' '}
                       {audioRouteNote}
+                      {callPhase === 'connected' ? ` · ${callQualityLabel}` : ''}
                     </span>
                     <button
                       type="button"

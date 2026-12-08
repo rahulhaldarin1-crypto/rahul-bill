@@ -156,7 +156,11 @@ import {
   resolveBangladeshConfig,
   useBangladeshDetection,
 } from '../utils/region';
-import { auth, getRedirectResult } from '../firebase';
+import {
+  auth,
+  getRedirectResult,
+  signInWithGoogleWithFallback,
+} from '../firebase';
 import { AppBackground } from './AppBackground';
 import { BrandLogo } from './BrandLogo';
 import { CustomerAuthModal, GoogleOnboardingSeed } from './CustomerAuthModal';
@@ -2726,6 +2730,60 @@ export const StartPortal: React.FC<StartPortalProps> = ({
     setAuthNotice(notice);
     setAuthModalMode(mode === 'register' ? 'signup' : 'login');
     setAuthModalOpen(true);
+  };
+
+  const handleDirectGoogleSignIn = async () => {
+    try {
+      try {
+        sessionStorage.setItem('gg_google_auth_intent', 'customer');
+      } catch {
+        // ignore storage errors
+      }
+      const result = await signInWithGoogleWithFallback();
+      if (result.redirected || !result.user) {
+        return;
+      }
+      try {
+        sessionStorage.removeItem('gg_google_auth_intent');
+      } catch {
+        // ignore storage errors
+      }
+      const user = result.user;
+      const geo = await fetchGeoRegion().catch(() => ({
+        countryCode: null,
+        isBangladesh: false,
+      }));
+      const bdActive = bdFeatureEnabledRef.current && geo.isBangladesh;
+      const resolved = await api.resolveGoogleCustomerAccount({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+        detectedCountry: bdActive ? 'BD' : undefined,
+        isBangladesh: bdActive,
+      });
+      if (!resolved.needsOnboarding && resolved.client) {
+        onCustomerLogin?.(resolved.client);
+        triggerStoreNotice(`Signed in as ${resolved.client.name}`);
+        return;
+      }
+      setPendingOnboardingUser({
+        uid: user.uid,
+        email: String(user.email || '').trim().toLowerCase(),
+        displayName: String(resolved.client?.name || user.displayName || ''),
+        photoURL: resolved.client?.profilePhotoDataUrl || user.photoURL || '',
+        existingMobile: displayCustomerPhone(resolved.client?.mobile),
+      });
+      setAuthNotice('Complete your 10-second profile setup to continue.');
+      setAuthModalOpen(true);
+    } catch (err) {
+      try {
+        sessionStorage.removeItem('gg_google_auth_intent');
+      } catch {
+        // ignore storage errors
+      }
+      throw err;
+    }
   };
 
   const handleCustomerAuthSuccess = async (client: Client) => {
@@ -5725,11 +5783,11 @@ export const StartPortal: React.FC<StartPortalProps> = ({
                 'login'
               )
             }
-            onContinueAsGuest={async (preferredName?: string) => {
-              const guestClient = await api.createGuestGgCustomer(preferredName);
-              onCustomerLogin?.(guestClient);
-              triggerStoreNotice(`Entered GG MESSAGE as ${guestClient.name}`);
+            onPhoneAuthSuccess={(client) => {
+              onCustomerLogin?.(client);
+              triggerStoreNotice(`Signed in as ${client.name}`);
             }}
+            onGoogleSignIn={handleDirectGoogleSignIn}
           />
         ) : (
           <div className="space-y-3 sm:space-y-4">

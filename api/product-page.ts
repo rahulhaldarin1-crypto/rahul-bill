@@ -1384,7 +1384,9 @@ export default async function handler(
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader(
       'Cache-Control',
-      'public, max-age=0, s-maxage=60, stale-while-revalidate=300'
+      isGgMessageHost
+        ? 'no-cache, no-store, must-revalidate'
+        : 'public, max-age=0, s-maxage=60, stale-while-revalidate=300'
     );
     if (String(req?.method || 'GET').toUpperCase() === 'HEAD') {
       res.status(200).end();

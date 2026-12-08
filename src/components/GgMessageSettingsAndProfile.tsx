@@ -1766,6 +1766,8 @@ interface GgFeaturePanelModalProps {
   onUnstarMessage: (msgId: string) => void;
   onOpenStoreOrders?: () => void;
   onSignOut?: () => void;
+  batteryOptIgnored?: boolean;
+  onRequestBatteryOptimization?: () => void;
 }
 
 export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
@@ -1790,6 +1792,8 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
   onUnstarMessage,
   onOpenStoreOrders,
   onSignOut,
+  batteryOptIgnored = true,
+  onRequestBatteryOptimization,
 }) => {
   const [notice, setNotice] = useState('');
   const [themeUploading, setThemeUploading] = useState(false);
@@ -2455,6 +2459,33 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {onRequestBatteryOptimization && (
+                <div className="rounded-2xl border border-[#E5E7EB] p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold">Background Call &amp; Message Continuity</div>
+                    <div className="text-[11px] text-[#667781]">
+                      {batteryOptIgnored
+                        ? 'Unrestricted background delivery active'
+                        : 'Disable battery optimization so calls ring when closed'}
+                    </div>
+                  </div>
+                  {batteryOptIgnored ? (
+                    <span className="inline-flex items-center gap-1 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-1 text-[11px] font-bold text-[#047857] shrink-0">
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Active</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onRequestBatteryOptimization}
+                      className="px-3.5 py-2 rounded-xl bg-[#0F4C5C] text-xs font-bold text-white cursor-pointer shrink-0"
+                    >
+                      Allow
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

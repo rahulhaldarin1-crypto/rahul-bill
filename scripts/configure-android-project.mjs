@@ -36,13 +36,26 @@ if (!fs.existsSync(androidDir)) {
   );
 }
 
-// 1. Update android/app/build.gradle namespace & applicationId
+// 1. Update android/app/build.gradle namespace, applicationId & optional version metadata
 const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
 if (fs.existsSync(buildGradlePath)) {
   let gradle = fs.readFileSync(buildGradlePath, 'utf8');
   gradle = gradle
     .replace(/applicationId\s+["'][^"']+["']/g, `applicationId "${TARGET.appId}"`)
     .replace(/namespace\s+["'][^"']+["']/g, `namespace "${TARGET.appId}"`);
+
+  const envVersionCode = Number.parseInt(String(process.env.GG_ANDROID_VERSION_CODE || '').trim(), 10);
+  if (Number.isInteger(envVersionCode) && envVersionCode > 0) {
+    gradle = gradle.replace(/versionCode\s+\d+/g, `versionCode ${envVersionCode}`);
+  }
+  const envVersionName = String(process.env.GG_ANDROID_VERSION_NAME || '').trim();
+  if (envVersionName) {
+    gradle = gradle.replace(
+      /versionName\s+["'][^"']+["']/g,
+      `versionName "${envVersionName.replace(/"/g, '')}"`
+    );
+  }
+
   fs.writeFileSync(buildGradlePath, gradle, 'utf8');
 }
 
@@ -95,6 +108,9 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.READ_CONTACTS" />',
+    '<uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />',
+    '<uses-permission android:name="android.permission.READ_PHONE_STATE" android:maxSdkVersion="29" />',
+    '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
     '<uses-permission android:name="android.permission.VIBRATE" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
@@ -195,13 +211,20 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.ContactsContract;
+import android.provider.Settings;
+import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -211,7 +234,10 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -252,6 +278,34 @@ public class MainActivity extends BridgeActivity {
             }
         );
 
+    private final ActivityResultLauncher<String[]> startupPermissionsLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(),
+            results -> {
+                emitStartupPermissionsState();
+            }
+        );
+
+    private final ActivityResultLauncher<String[]> simPhonePermissionLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(),
+            results -> {
+                boolean hasNumPerm = ContextCompat.checkSelfPermission(
+                    MainActivity.this,
+                    Manifest.permission.READ_PHONE_NUMBERS
+                ) == PackageManager.PERMISSION_GRANTED;
+                boolean hasStatePerm = Build.VERSION.SDK_INT < 30 && ContextCompat.checkSelfPermission(
+                    MainActivity.this,
+                    Manifest.permission.READ_PHONE_STATE
+                ) == PackageManager.PERMISSION_GRANTED;
+                if (hasNumPerm || hasStatePerm) {
+                    readSimPhoneNumberAsync();
+                } else {
+                    emitSimPhoneResult("", "Phone number permission was not granted.");
+                }
+            }
+        );
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -267,6 +321,12 @@ public class MainActivity extends BridgeActivity {
 
         ensureNotificationChannels(this);
         captureLaunchIntent(getIntent(), false);
+
+        SharedPreferences bootPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String savedUid = bootPrefs.getString(PREF_UID, "");
+        if (savedUid != null && !savedUid.trim().isEmpty()) {
+            GgCallMonitorService.startMonitor(this);
+        }
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
@@ -505,6 +565,86 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void emitStartupPermissionsState() {
+        boolean notifGranted = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean contactsGranted =
+            ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_CONTACTS)
+                == PackageManager.PERMISSION_GRANTED;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("notifications", notifGranted ? "granted" : "denied");
+            obj.put("contacts", contactsGranted ? "granted" : "denied");
+            final String json = obj.toString();
+            runOnUiThread(() -> {
+                if (getBridge() == null || getBridge().getWebView() == null) return;
+                String js = "window.__ggOnNativeStartupPermissionsResult && window.__ggOnNativeStartupPermissionsResult(" + JSONObject.quote(json) + ");";
+                getBridge().getWebView().evaluateJavascript(js, null);
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void emitSimPhoneResult(String phone, String error) {
+        runOnUiThread(() -> {
+            if (getBridge() == null || getBridge().getWebView() == null) return;
+            String js = error == null
+                ? "window.__ggOnNativeSimPhoneResult && window.__ggOnNativeSimPhoneResult(" + JSONObject.quote(phone == null ? "" : phone) + ");"
+                : "window.__ggOnNativeSimPhoneResult && window.__ggOnNativeSimPhoneResult(" + JSONObject.quote(phone == null ? "" : phone) + ", " + JSONObject.quote(error) + ");";
+            getBridge().getWebView().evaluateJavascript(js, null);
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void readSimPhoneNumberAsync() {
+        new Thread(() -> {
+            String bestPhone = "";
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                    SubscriptionManager sm = (SubscriptionManager) getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+                    if (sm != null) {
+                        List<SubscriptionInfo> subs = sm.getActiveSubscriptionInfoList();
+                        if (subs != null) {
+                            for (SubscriptionInfo info : subs) {
+                                if (info == null) continue;
+                                String candidate = "";
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    try {
+                                        candidate = sm.getPhoneNumber(info.getSubscriptionId());
+                                    } catch (SecurityException | Exception ignored) {}
+                                }
+                                if (candidate == null || candidate.trim().isEmpty()) {
+                                    try {
+                                        candidate = info.getNumber();
+                                    } catch (Exception ignored) {}
+                                }
+                                String clean = candidate == null ? "" : candidate.trim();
+                                String digits = clean.replaceAll("\\\\D", "");
+                                if (digits.length() >= 7) {
+                                    bestPhone = clean;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (bestPhone.isEmpty()) {
+                    TelephonyManager tm = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+                    if (tm != null) {
+                        try {
+                            String line1 = tm.getLine1Number();
+                            String clean = line1 == null ? "" : line1.trim();
+                            if (clean.replaceAll("\\\\D", "").length() >= 7) {
+                                bestPhone = clean;
+                            }
+                        } catch (SecurityException | Exception ignored) {}
+                    }
+                }
+            } catch (SecurityException | Exception ignored) {}
+            emitSimPhoneResult(bestPhone, bestPhone.isEmpty() ? "SIM number not exposed by carrier" : null);
+        }).start();
+    }
+
     private void readDeviceContactsAsync() {
         new Thread(() -> {
             JSONArray array = new JSONArray();
@@ -578,6 +718,27 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void requestStartupPermissions() {
+            runOnUiThread(() -> {
+                List<String> needed = new ArrayList<>();
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.POST_NOTIFICATIONS);
+                }
+                if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_CONTACTS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.READ_CONTACTS);
+                }
+                if (needed.isEmpty()) {
+                    emitStartupPermissionsState();
+                } else {
+                    startupPermissionsLauncher.launch(needed.toArray(new String[0]));
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void requestContactsSync() {
             runOnUiThread(() -> {
                 if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_CONTACTS)
@@ -585,6 +746,70 @@ public class MainActivity extends BridgeActivity {
                     readDeviceContactsAsync();
                 } else {
                     contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void fetchGrantedContactsSilent() {
+            runOnUiThread(() -> {
+                if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_CONTACTS)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    readDeviceContactsAsync();
+                } else {
+                    emitContactsResult("[]", "Contacts permission not granted yet.");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestSimPhoneNumber() {
+            runOnUiThread(() -> {
+                boolean hasNumPerm = ContextCompat.checkSelfPermission(
+                    MainActivity.this,
+                    Manifest.permission.READ_PHONE_NUMBERS
+                ) == PackageManager.PERMISSION_GRANTED;
+                boolean hasStatePerm = Build.VERSION.SDK_INT < 30 && ContextCompat.checkSelfPermission(
+                    MainActivity.this,
+                    Manifest.permission.READ_PHONE_STATE
+                ) == PackageManager.PERMISSION_GRANTED;
+
+                if (hasNumPerm || hasStatePerm) {
+                    readSimPhoneNumberAsync();
+                } else {
+                    List<String> req = new ArrayList<>();
+                    req.add(Manifest.permission.READ_PHONE_NUMBERS);
+                    if (Build.VERSION.SDK_INT < 30) {
+                        req.add(Manifest.permission.READ_PHONE_STATE);
+                    }
+                    simPhonePermissionLauncher.launch(req.toArray(new String[0]));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isIgnoringBatteryOptimizations() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                return pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+            } catch (Exception ignored) {
+                return true;
+            }
+        }
+
+        @JavascriptInterface
+        public void requestIgnoreBatteryOptimizations() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    intent.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                } catch (Exception ex) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Exception ignored) {}
                 }
             });
         }
@@ -664,6 +889,59 @@ public class MainActivity extends BridgeActivity {
             String out = pendingLaunchActionJson;
             pendingLaunchActionJson = null;
             return out == null ? "" : out;
+        }
+
+        @JavascriptInterface
+        public String getAppVersionInfo() {
+            try {
+                PackageInfo info = Build.VERSION.SDK_INT >= 33
+                    ? getPackageManager().getPackageInfo(getPackageName(), PackageManager.PackageInfoFlags.of(0))
+                    : getPackageManager().getPackageInfo(getPackageName(), 0);
+                long versionCode = Build.VERSION.SDK_INT >= 28
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+                String versionName = info.versionName == null ? "1.0" : info.versionName;
+                JSONObject obj = new JSONObject();
+                obj.put("versionCode", versionCode);
+                obj.put("versionName", versionName);
+                return obj.toString();
+            } catch (Exception ignored) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean openExternalUrl(String rawUrl) {
+            try {
+                String clean = rawUrl == null ? "" : rawUrl.trim();
+                if (!clean.startsWith("https://")) {
+                    return false;
+                }
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(clean));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void clearWebCacheAndReload(String targetUrl) {
+            runOnUiThread(() -> {
+                try {
+                    if (getBridge() != null && getBridge().getWebView() != null) {
+                        WebView webView = getBridge().getWebView();
+                        webView.clearCache(true);
+                        String clean = targetUrl == null ? "" : targetUrl.trim();
+                        if (clean.startsWith("https://")) {
+                            webView.loadUrl(clean);
+                        } else {
+                            webView.reload();
+                        }
+                    }
+                } catch (Exception ignored) {}
+            });
         }
     }
 }

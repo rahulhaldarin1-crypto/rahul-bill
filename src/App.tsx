@@ -15,7 +15,10 @@ import {
   onAuthStateChanged,
   signOut,
 } from './firebase';
+import { type PluginListenerHandle } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { AdminLockView } from './components/AdminLockView';
+import { ApkUpdateModal } from './components/ApkUpdateModal';
 import { AppBackground } from './components/AppBackground';
 import { BangladeshControlView } from './components/BangladeshControlView';
 import { BoostControllerView } from './components/BoostControllerView';
@@ -75,11 +78,20 @@ import {
   setAdminUnlockedStored,
   setCustomerSessionId,
 } from './utils/adminAuth';
-import { isAdminOnlyAppMode, isStandaloneGgMessageHost } from './utils/appMode';
+import {
+  getAppMode,
+  isAdminOnlyAppMode,
+  isNativeCapacitorApp,
+  isStandaloneGgMessageHost,
+} from './utils/appMode';
 import { api } from './utils/api';
 import {
+  checkForNativeApkUpdate,
   initCapacitorBackButtonListener,
+  initCapacitorResumeOtaCheck,
+  type NativeApkUpdateInfo,
   registerNativeBackHandler,
+  requestStartupAppPermissions,
 } from './utils/nativeAndroidBridge';
 import {
   ALL_PRESET_PRODUCT_CATEGORIES,
@@ -269,16 +281,114 @@ export default function App() {
 
   const [toast, setToast] = useState<string | null>(null);
   const [exitPromptToast, setExitPromptToast] = useState<string | null>(null);
+  const [apkUpdateInfo, setApkUpdateInfo] = useState<NativeApkUpdateInfo | null>(null);
 
   useEffect(() => {
     void hydrateDeviceGuestStorage();
-    return initCapacitorBackButtonListener((msg) => {
+    const cleanupBack = initCapacitorBackButtonListener((msg) => {
       setExitPromptToast(msg);
       window.setTimeout(() => {
         setExitPromptToast((prev) => (prev === msg ? null : prev));
       }, 2000);
     });
+    const cleanupOta = initCapacitorResumeOtaCheck();
+    return () => {
+      cleanupBack();
+      cleanupOta();
+    };
   }, []);
+
+  // Native GG MESSAGE APK update notification (strictly native Capacitor only, never false-positives offline or on latest)
+  useEffect(() => {
+    if (adminOnlyMode || !isNativeCapacitorApp()) return;
+    if (!standaloneMessageMode && getAppMode() !== 'message') return;
+
+    const DISMISSED_APK_VERSION_KEY = 'gg_dismissed_apk_update_version';
+    let cancelled = false;
+    let lastCheckMs = 0;
+    let resumeListener: PluginListenerHandle | null = null;
+
+    const runApkUpdateCheck = async () => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (lastCheckMs > 0 && now - lastCheckMs < 60_000) return;
+      lastCheckMs = now;
+
+      const info = await checkForNativeApkUpdate();
+      if (cancelled || !info) return;
+
+      if (!info.forceUpdate) {
+        try {
+          const dismissedCode = Number.parseInt(
+            window.localStorage.getItem(DISMISSED_APK_VERSION_KEY) || '0',
+            10
+          );
+          if (dismissedCode >= info.latestVersionCode) {
+            return;
+          }
+        } catch {
+          // ignore storage restriction
+        }
+      }
+
+      setApkUpdateInfo(info);
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void runApkUpdateCheck();
+    }, 1800);
+
+    void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        void runApkUpdateCheck();
+      }
+    })
+      .then((handle) => {
+        if (cancelled) {
+          void handle.remove();
+        } else {
+          resumeListener = handle;
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      if (resumeListener) {
+        void resumeListener.remove().catch(() => undefined);
+      }
+    };
+  }, [adminOnlyMode, standaloneMessageMode]);
+
+  // Upfront startup permissions: request Notifications & Contacts ONLY (never Camera/Mic on startup)
+  useEffect(() => {
+    if (adminOnlyMode) return;
+    if (!isNativeCapacitorApp() && !standaloneMessageMode) return;
+
+    const STARTUP_PERM_KEY = 'gg_startup_perms_requested_v1';
+    try {
+      if (window.localStorage.getItem(STARTUP_PERM_KEY) === '1') {
+        return;
+      }
+      window.localStorage.setItem(STARTUP_PERM_KEY, '1');
+    } catch {
+      // continue even if storage is restricted
+    }
+
+    const timer = window.setTimeout(() => {
+      if (isNativeCapacitorApp()) {
+        void requestStartupAppPermissions();
+      } else if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'default'
+      ) {
+        void Notification.requestPermission().catch(() => undefined);
+      }
+    }, 650);
+
+    return () => window.clearTimeout(timer);
+  }, [adminOnlyMode, standaloneMessageMode]);
 
   useEffect(() => {
     routeRef.current = route;
@@ -1651,8 +1761,23 @@ export default function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#FDF9FC] flex items-center justify-center">
-        <div className="text-sm font-semibold text-[#7E22CE]">
+      <div
+        className={`min-h-screen flex flex-col items-center justify-center px-6 text-center ${
+          standaloneMessageMode ? 'bg-[#F0F7F8]' : 'bg-[#FDF9FC]'
+        }`}
+      >
+        <div
+          className={`w-10 h-10 rounded-full border-[3px] animate-spin mb-3.5 ${
+            standaloneMessageMode
+              ? 'border-[#0F4C5C]/20 border-t-[#0F4C5C]'
+              : 'border-[#7E22CE]/20 border-t-[#7E22CE]'
+          }`}
+        />
+        <div
+          className={`text-sm font-bold ${
+            standaloneMessageMode ? 'text-[#0F4C5C]' : 'text-[#7E22CE]'
+          }`}
+        >
           {standaloneMessageMode
             ? 'Loading GG MESSAGE...'
             : 'Loading Glamour Galleria...'}
@@ -1697,6 +1822,23 @@ export default function App() {
           onToggleFollowSeller={handleToggleFollowSeller}
           onSubmitProductReview={handleSubmitProductReview}
         />
+        {apkUpdateInfo && (
+          <ApkUpdateModal
+            updateInfo={apkUpdateInfo}
+            onDismiss={() => {
+              if (apkUpdateInfo.forceUpdate) return;
+              try {
+                window.localStorage.setItem(
+                  'gg_dismissed_apk_update_version',
+                  String(apkUpdateInfo.latestVersionCode)
+                );
+              } catch {
+                // ignore storage errors
+              }
+              setApkUpdateInfo(null);
+            }}
+          />
+        )}
         {exitPromptToast && (
           <div className="no-print fixed bottom-20 left-1/2 -translate-x-1/2 z-[10060] rounded-full bg-[#111b21]/95 text-white px-4 py-2 text-xs font-semibold shadow-xl border border-white/15 pointer-events-none">
             {exitPromptToast}

@@ -1,0 +1,7 @@
+{
+  "latestVersionCode": 1,
+  "latestVersionName": "1.0.0",
+  "apkUrl": "https://github.com/rahulhaldarin1-crypto/rahul-bill/releases/latest",
+  "releaseNotes": "Automatic live web updates, improved background call reliability, and adaptive low-bandwidth call quality.",
+  "forceUpdate": false
+}

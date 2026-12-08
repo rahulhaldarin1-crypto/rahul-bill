@@ -22,11 +22,20 @@ const appIdentity =
           appName: 'GG Admin Panel',
         };
 
+const isMessageTarget = rawMode === 'message' || rawMode === 'gg-message';
+
 const config: CapacitorConfig = {
   appId: appIdentity.appId,
   appName: appIdentity.appName,
   webDir: 'dist',
   server: {
+    ...(isMessageTarget
+      ? {
+          url: 'https://message.glamourgalleria.top',
+          cleartext: false,
+          errorPath: 'offline.html',
+        }
+      : {}),
     androidScheme: 'https',
     allowNavigation: [
       'message.glamourgalleria.top',
@@ -41,6 +50,9 @@ const config: CapacitorConfig = {
       '*.google.com',
       'res.cloudinary.com',
       '*.cloudinary.com',
+      'github.com',
+      '*.github.com',
+      '*.githubusercontent.com',
     ],
   },
   android: {

@@ -167,13 +167,31 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
+  const isMessageHost = isStandaloneGgMessageHost();
 
   if (isOnline) return null;
 
   return (
-    <div className="no-print fixed bottom-20 left-4 z-[55] flex items-center gap-2 rounded-xl bg-[#B45309] px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
-      <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Offline Mode — Reconnect for live catalog &amp; orders</span>
+    <div className="no-print fixed bottom-20 left-4 right-4 sm:right-auto z-[55] flex items-center justify-between gap-3 rounded-xl bg-[#B45309] px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
+      <div className="flex items-center gap-2 min-w-0">
+        <WifiOff className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">
+          {isMessageHost
+            ? 'Offline — Reconnect to sync chats, calls & updates'
+            : 'Offline Mode — Reconnect for live catalog & orders'}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          const next = new URL(window.location.href);
+          next.searchParams.set('t', String(Date.now()));
+          window.location.replace(next.toString());
+        }}
+        className="shrink-0 rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30 cursor-pointer"
+      >
+        Retry
+      </button>
     </div>
   );
 };

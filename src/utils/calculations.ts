@@ -1201,17 +1201,47 @@ export function parseAsianPhoneParts(raw?: string): {
   if (!trimmed) {
     return { dialCode: '+91', nationalNumber: '' };
   }
-  if (trimmed.startsWith('+')) {
-    const compact = `+${trimmed.slice(1).replace(/[^\d]/g, '')}`;
+  const normalizedPrefix = trimmed.startsWith('00')
+    ? `+${trimmed.slice(2)}`
+    : trimmed;
+  if (normalizedPrefix.startsWith('+')) {
+    const compact = `+${normalizedPrefix.slice(1).replace(/[^\d]/g, '')}`;
     const matched = ASIAN_DIAL_CODES_BY_LENGTH.find((c) =>
       compact.startsWith(c.dialCode)
     );
     if (matched) {
+      let national = compact.slice(matched.dialCode.length);
+      if (matched.dialCode !== '+91' && national.startsWith('0') && national.length >= 7) {
+        national = national.slice(1);
+      }
       return {
         dialCode: matched.dialCode,
-        nationalNumber: compact.slice(matched.dialCode.length),
+        nationalNumber: national,
       };
     }
+  }
+  const rawDigits = trimmed.replace(/[^\d]/g, '');
+  if (rawDigits.startsWith('880') && rawDigits.length >= 11) {
+    let national = rawDigits.slice(3);
+    if (national.startsWith('0') && national.length >= 7) {
+      national = national.slice(1);
+    }
+    return {
+      dialCode: '+880',
+      nationalNumber: national,
+    };
+  }
+  if (/^01[3-9]\d{8}$/.test(rawDigits)) {
+    return {
+      dialCode: '+880',
+      nationalNumber: rawDigits.slice(1),
+    };
+  }
+  if (rawDigits.startsWith('91') && rawDigits.length === 12) {
+    return {
+      dialCode: '+91',
+      nationalNumber: rawDigits.slice(2),
+    };
   }
   return {
     dialCode: '+91',
