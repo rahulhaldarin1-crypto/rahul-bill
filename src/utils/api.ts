@@ -1118,6 +1118,29 @@ export const api = {
     return firestoreService.matchGgMessageContactsByPhones(excludeClientId, entries);
   },
 
+  updateClientPresence(clientId: string, isOnline: boolean) {
+    return firestoreService.updateClientPresence(clientId, isOnline);
+  },
+
+  subscribeGgDirectoryPeers(
+    excludeClientId: string,
+    onPeers: (peers: CustomerChatPeer[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgDirectoryPeers(
+      excludeClientId,
+      onPeers,
+      onError
+    );
+  },
+
+  subscribeGgPeerPresence(
+    peerId: string,
+    onUpdate: (peer: CustomerChatPeer | null) => void
+  ) {
+    return firestoreService.subscribeGgPeerPresence(peerId, onUpdate);
+  },
+
   subscribeGgConnections(
     clientId: string,
     onConnections: (connections: GgConnectionRecord[]) => void,

@@ -258,6 +258,40 @@ function resolveClientDisplayEmail(data: Client): string | undefined {
   return undefined;
 }
 
+function clientToCustomerChatPeer(
+  docId: string,
+  data: Client,
+  savedContactName?: string
+): CustomerChatPeer {
+  const cid = String(data.id || docId || '').trim();
+  const name = String(data.name || 'Customer').trim();
+  const phoneList = collectClientPhoneDigitsList(data);
+  const primaryDigits = phoneList[0] || '';
+  const phoneTail =
+    primaryDigits.length >= 4 ? primaryDigits.slice(-4) : undefined;
+  return {
+    id: cid,
+    name,
+    ggHandle: deriveDefaultGgHandle({
+      id: cid,
+      name,
+      ggHandle: data.ggHandle,
+    }),
+    profilePhotoDataUrl:
+      String(data.profilePhotoDataUrl || '').trim() || undefined,
+    address: String(data.address || '').trim() || undefined,
+    city: String(data.city || '').trim() || undefined,
+    state: String(data.state || '').trim() || undefined,
+    phoneTail,
+    email: resolveClientDisplayEmail(data),
+    savedContactName,
+    isOnline: Boolean(data.isOnline),
+    lastSeen: String(data.lastSeen || '').trim() || undefined,
+    normalizedPhone: String(data.normalizedPhone || '').trim() || undefined,
+    phoneDigitsList: phoneList,
+  };
+}
+
 function formatVoicePreviewDuration(totalSec?: number): string {
   const safe = Math.max(0, Math.round(Number(totalSec) || 0));
   if (safe <= 0) return 'Voice message';
@@ -9096,22 +9130,7 @@ export const firestoreService = {
         }
 
         seen.add(cid);
-        results.push({
-          id: cid,
-          name,
-          ggHandle: deriveDefaultGgHandle({
-            id: cid,
-            name,
-            ggHandle: data.ggHandle,
-          }),
-          profilePhotoDataUrl:
-            String(data.profilePhotoDataUrl || '').trim() || undefined,
-          address: String(data.address || '').trim() || undefined,
-          city,
-          state,
-          phoneTail,
-          email: displayEmail,
-        });
+        results.push(clientToCustomerChatPeer(docId, data));
       }
 
       return results.sort((a, b) => a.name.localeCompare(b.name));
@@ -9175,25 +9194,7 @@ export const firestoreService = {
         }
 
         if (!hasMatch || matchedMap.has(cid)) return;
-        const primaryDigits = phoneList[0] || '';
-        matchedMap.set(cid, {
-          id: cid,
-          name,
-          ggHandle: deriveDefaultGgHandle({
-            id: cid,
-            name,
-            ggHandle: data.ggHandle,
-          }),
-          savedContactName: matchedSavedName,
-          profilePhotoDataUrl:
-            String(data.profilePhotoDataUrl || '').trim() || undefined,
-          address: String(data.address || '').trim() || undefined,
-          city: String(data.city || '').trim() || undefined,
-          state: String(data.state || '').trim() || undefined,
-          phoneTail:
-            primaryDigits.length >= 4 ? primaryDigits.slice(-4) : undefined,
-          email: resolveClientDisplayEmail(data),
-        });
+        matchedMap.set(cid, clientToCustomerChatPeer(docId, data, matchedSavedName));
       };
 
       for (const docSnap of snap.docs) {
@@ -9275,27 +9276,8 @@ export const firestoreService = {
       }
     }
 
-    const toPeer = (d: Client, docId: string): CustomerChatPeer => {
-      const cid = String(d.id || docId || '').trim();
-      const digitsList = collectClientPhoneDigitsList(d);
-      const firstDigits = digitsList[0] || '';
-      return {
-        id: cid,
-        name: String(d.name || 'Customer').trim(),
-        ggHandle: deriveDefaultGgHandle({
-          id: cid,
-          name: d.name,
-          ggHandle: d.ggHandle,
-        }),
-        profilePhotoDataUrl:
-          String(d.profilePhotoDataUrl || '').trim() || undefined,
-        address: String(d.address || '').trim() || undefined,
-        city: String(d.city || '').trim() || undefined,
-        state: String(d.state || '').trim() || undefined,
-        phoneTail: firstDigits.length >= 4 ? firstDigits.slice(-4) : undefined,
-        email: resolveClientDisplayEmail(d),
-      };
-    };
+    const toPeer = (d: Client, docId: string): CustomerChatPeer =>
+      clientToCustomerChatPeer(docId, d);
 
     if (candidateId && candidateId !== cleanExclude) {
       try {
@@ -9333,6 +9315,74 @@ export const firestoreService = {
       candidateHandle || candidateId || raw
     );
     return matches[0] || null;
+  },
+
+  async updateClientPresence(
+    clientId: string,
+    isOnline: boolean
+  ): Promise<void> {
+    const cleanId = String(clientId || '').trim();
+    if (!cleanId) return;
+    const nowIso = new Date().toISOString();
+    try {
+      await updateDoc(doc(db, CLIENTS_COL, cleanId), {
+        isOnline: Boolean(isOnline),
+        lastSeen: nowIso,
+        updatedAt: nowIso,
+      });
+    } catch {
+      // Presence update is best-effort and must never interrupt user actions offline
+    }
+  },
+
+  subscribeGgDirectoryPeers(
+    excludeClientId: string,
+    onPeers: (peers: CustomerChatPeer[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanExclude = String(excludeClientId || '').trim();
+    const q = query(collection(db, CLIENTS_COL), limit(500));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const seen = new Set<string>();
+        const list: CustomerChatPeer[] = [];
+        for (const d of snap.docs) {
+          const data = d.data() as Client;
+          const cid = String(data.id || d.id || '').trim();
+          if (!cid || cid === cleanExclude || seen.has(cid)) continue;
+          const name = String(data.name || '').trim();
+          if (!name) continue;
+          seen.add(cid);
+          list.push(clientToCustomerChatPeer(d.id, data));
+        }
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        onPeers(list);
+      },
+      (err) => {
+        onError(err instanceof Error ? err : new Error(String(err)));
+      }
+    );
+  },
+
+  subscribeGgPeerPresence(
+    peerId: string,
+    onUpdate: (peer: CustomerChatPeer | null) => void
+  ): () => void {
+    const cleanId = String(peerId || '').trim();
+    if (!cleanId) return () => undefined;
+    return onSnapshot(
+      doc(db, CLIENTS_COL, cleanId),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        const data = snap.data() as Client;
+        onUpdate(clientToCustomerChatPeer(snap.id, data));
+      },
+      () => undefined
+    );
   },
 
   async fetchBoostedProducts(): Promise<Product[]> {

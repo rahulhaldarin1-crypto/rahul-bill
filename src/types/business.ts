@@ -341,6 +341,8 @@ export interface Client {
   ggHandle?: string;
   ggBlockedPeerIds?: string[];
   ggMutedPeerIds?: string[];
+  isOnline?: boolean;
+  lastSeen?: string;
   passwordHash?: string;
   passwordSalt?: string;
   runningPasswordEnc?: string;
@@ -960,6 +962,10 @@ export interface CustomerChatPeer {
   phoneTail?: string;
   email?: string;
   savedContactName?: string;
+  isOnline?: boolean;
+  lastSeen?: string;
+  normalizedPhone?: string;
+  phoneDigitsList?: string[];
 }
 
 export type GgConnectionStatus = 'pending' | 'accepted' | 'rejected';

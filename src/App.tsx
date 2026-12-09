@@ -282,6 +282,42 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [exitPromptToast, setExitPromptToast] = useState<string | null>(null);
   const [apkUpdateInfo, setApkUpdateInfo] = useState<NativeApkUpdateInfo | null>(null);
+  const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
+    if (!standaloneMessageMode || typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('ggCallId') || params.get('accept_call')) return false;
+    } catch {
+      // ignore URL parse error
+    }
+    return true;
+  });
+  const [entrySplashFading, setEntrySplashFading] = useState(false);
+
+  useEffect(() => {
+    if (!showEntrySplash) return undefined;
+    const dismissNow = () => {
+      setEntrySplashFading(true);
+      setShowEntrySplash(false);
+    };
+    window.addEventListener('gg-native-call-intent', dismissNow, { once: true });
+    if (loading) {
+      return () => {
+        window.removeEventListener('gg-native-call-intent', dismissNow);
+      };
+    }
+    const fadeTimer = window.setTimeout(() => {
+      setEntrySplashFading(true);
+    }, 360);
+    const hideTimer = window.setTimeout(() => {
+      setShowEntrySplash(false);
+    }, 560);
+    return () => {
+      window.removeEventListener('gg-native-call-intent', dismissNow);
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [showEntrySplash, loading]);
 
   useEffect(() => {
     void hydrateDeviceGuestStorage();
@@ -1766,6 +1802,15 @@ export default function App() {
           standaloneMessageMode ? 'bg-[#F0F7F8]' : 'bg-[#FDF9FC]'
         }`}
       >
+        {standaloneMessageMode && (
+          <img
+            src="/gg-message-logo.png"
+            alt="GG MESSAGE"
+            width={72}
+            height={72}
+            className="w-[72px] h-[72px] rounded-[20px] object-cover mb-4 shadow-lg"
+          />
+        )}
         <div
           className={`w-10 h-10 rounded-full border-[3px] animate-spin mb-3.5 ${
             standaloneMessageMode
@@ -1779,7 +1824,7 @@ export default function App() {
           }`}
         >
           {standaloneMessageMode
-            ? 'Loading GG MESSAGE...'
+            ? 'GG MESSAGE'
             : 'Loading Glamour Galleria...'}
         </div>
       </div>
@@ -1838,6 +1883,25 @@ export default function App() {
               setApkUpdateInfo(null);
             }}
           />
+        )}
+        {showEntrySplash && standaloneMessageMode && (
+          <div
+            aria-hidden="true"
+            className={`no-print fixed inset-0 z-[10070] flex flex-col items-center justify-center bg-[#F0F7F8] px-6 text-center pointer-events-none transition-opacity duration-200 ${
+              entrySplashFading ? 'opacity-0' : 'opacity-100'
+            }`}
+          >
+            <img
+              src="/gg-message-logo.png"
+              alt="GG MESSAGE"
+              width={84}
+              height={84}
+              className="w-[84px] h-[84px] rounded-[24px] object-cover shadow-xl mb-3"
+            />
+            <div className="text-base font-extrabold tracking-tight text-[#0F4C5C]">
+              GG MESSAGE
+            </div>
+          </div>
         )}
         {exitPromptToast && (
           <div className="no-print fixed bottom-20 left-1/2 -translate-x-1/2 z-[10060] rounded-full bg-[#111b21]/95 text-white px-4 py-2 text-xs font-semibold shadow-xl border border-white/15 pointer-events-none">

@@ -17,6 +17,7 @@ export interface NativeLaunchAction {
 interface GgNativeBridgeApi {
   setSpeakerphone?: (enabled: boolean) => void;
   resetAudioRoute?: () => void;
+  setProximitySensorEnabled?: (enabled: boolean) => void;
   requestStartupPermissions?: () => void;
   requestContactsSync?: () => void;
   fetchGrantedContactsSilent?: () => void;
@@ -51,6 +52,7 @@ declare global {
     __ggOnNativeNotificationPermission?: (state: string) => void;
     __ggOnNativeStartupPermissionsResult?: (json: string) => void;
     __ggOnNativeSimPhoneResult?: (phone: string, error?: string) => void;
+    __ggOnNativeProximityState?: (isNear: boolean) => void;
   }
 }
 
@@ -86,6 +88,75 @@ export function resetNativeAudioRoute(): void {
   } catch {
     // ignore native audio reset failure
   }
+}
+
+export function setNativeProximitySensorEnabled(enabled: boolean): boolean {
+  const bridge = getBridge();
+  if (!bridge?.setProximitySensorEnabled) return false;
+  try {
+    bridge.setProximitySensorEnabled(Boolean(enabled));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeProximitySensorState(
+  onNearChange: (isNear: boolean) => void
+): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+
+  const prevHandler = window.__ggOnNativeProximityState;
+  window.__ggOnNativeProximityState = (isNear: boolean) => {
+    onNearChange(Boolean(isNear));
+  };
+
+  let webSensor: {
+    near?: boolean;
+    addEventListener?: (evt: string, fn: () => void) => void;
+    removeEventListener?: (evt: string, fn: () => void) => void;
+    start?: () => void;
+    stop?: () => void;
+  } | null = null;
+  let onWebReading: (() => void) | null = null;
+
+  try {
+    const ProximityCtor = (
+      window as unknown as {
+        ProximitySensor?: new (opts?: { frequency?: number }) => typeof webSensor;
+      }
+    ).ProximitySensor;
+    if (typeof ProximityCtor === 'function') {
+      const sensor = new ProximityCtor({ frequency: 5 });
+      if (sensor && typeof sensor.start === 'function') {
+        webSensor = sensor;
+        onWebReading = () => {
+          onNearChange(Boolean(sensor.near));
+        };
+        sensor.addEventListener?.('reading', onWebReading);
+        sensor.start();
+      }
+    }
+  } catch {
+    // Web ProximitySensor is optional/experimental
+  }
+
+  return () => {
+    if (window.__ggOnNativeProximityState) {
+      window.__ggOnNativeProximityState = prevHandler;
+    }
+    if (webSensor) {
+      try {
+        if (onWebReading) {
+          webSensor.removeEventListener?.('reading', onWebReading);
+        }
+        webSensor.stop?.();
+      } catch {
+        // ignore web sensor stop error
+      }
+    }
+    onNearChange(false);
+  };
 }
 
 export function requestNativeContacts(): Promise<NativePickedContact[] | null> {

@@ -214,6 +214,10 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -253,6 +257,26 @@ public class MainActivity extends BridgeActivity {
 
     private static volatile boolean appInForeground = false;
     private String pendingLaunchActionJson = null;
+    private PowerManager.WakeLock proximityWakeLock = null;
+    private SensorManager sensorManager = null;
+    private Sensor proximitySensor = null;
+    private boolean proximityEnabled = false;
+
+    private final SensorEventListener proximitySensorListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            if (!proximityEnabled || event == null || event.sensor == null || event.values == null || event.values.length == 0) {
+                return;
+            }
+            float distance = event.values[0];
+            float maxRange = event.sensor.getMaximumRange();
+            boolean isNear = distance < 5.0f && distance < maxRange;
+            emitProximityState(isNear);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
 
     public static boolean isAppInForeground() {
         return appInForeground;
@@ -347,7 +371,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         appInForeground = false;
+        disableProximityScreenOff();
         super.onPause();
+    }
+
+    @Override
+    public void onDestroy() {
+        disableProximityScreenOff();
+        super.onDestroy();
     }
 
     @Override
@@ -595,6 +626,70 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void emitProximityState(boolean isNear) {
+        runOnUiThread(() -> {
+            if (getBridge() == null || getBridge().getWebView() == null) return;
+            String js = "window.__ggOnNativeProximityState && window.__ggOnNativeProximityState(" + (isNear ? "true" : "false") + ");";
+            getBridge().getWebView().evaluateJavascript(js, null);
+        });
+    }
+
+    private synchronized void enableProximityScreenOff() {
+        proximityEnabled = true;
+        try {
+            if (sensorManager == null) {
+                sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+            }
+            if (sensorManager != null) {
+                if (proximitySensor == null) {
+                    proximitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
+                }
+                if (proximitySensor != null) {
+                    sensorManager.unregisterListener(proximitySensorListener);
+                    sensorManager.registerListener(
+                        proximitySensorListener,
+                        proximitySensor,
+                        SensorManager.SENSOR_DELAY_NORMAL
+                    );
+                }
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                int proximityLevel = 32; // PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK
+                boolean supported = Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP || pm.isWakeLockLevelSupported(proximityLevel);
+                if (supported) {
+                    if (proximityWakeLock == null) {
+                        proximityWakeLock = pm.newWakeLock(proximityLevel, "ggmessage:CallProximity");
+                        proximityWakeLock.setReferenceCounted(false);
+                    }
+                    if (!proximityWakeLock.isHeld()) {
+                        proximityWakeLock.acquire(4L * 60L * 60L * 1000L);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private synchronized void disableProximityScreenOff() {
+        proximityEnabled = false;
+        try {
+            if (sensorManager != null) {
+                sensorManager.unregisterListener(proximitySensorListener);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            if (proximityWakeLock != null && proximityWakeLock.isHeld()) {
+                proximityWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+
+        emitProximityState(false);
+    }
+
     @SuppressWarnings("deprecation")
     private void readSimPhoneNumberAsync() {
         new Thread(() -> {
@@ -664,7 +759,7 @@ public class MainActivity extends BridgeActivity {
                 if (cursor != null) {
                     int nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
                     int numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
-                    while (cursor.moveToNext() && array.length() < 1000) {
+                    while (cursor.moveToNext() && array.length() < 2500) {
                         String name = nameIdx >= 0 ? cursor.getString(nameIdx) : "";
                         String phone = numIdx >= 0 ? cursor.getString(numIdx) : "";
                         String cleanPhone = phone == null ? "" : phone.trim();
@@ -714,6 +809,18 @@ public class MainActivity extends BridgeActivity {
                     am.setSpeakerphoneOn(false);
                     am.setMode(AudioManager.MODE_NORMAL);
                 } catch (Exception ignored) {}
+                disableProximityScreenOff();
+            });
+        }
+
+        @JavascriptInterface
+        public void setProximitySensorEnabled(boolean enabled) {
+            runOnUiThread(() -> {
+                if (enabled) {
+                    enableProximityScreenOff();
+                } else {
+                    disableProximityScreenOff();
+                }
             });
         }
 

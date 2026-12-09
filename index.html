@@ -129,6 +129,18 @@
         padding: 9px 16px;
         cursor: pointer;
       }
+      .gg-boot-logo {
+        width: 72px;
+        height: 72px;
+        border-radius: 20px;
+        object-fit: cover;
+        margin-bottom: 16px;
+        box-shadow: 0 10px 25px rgba(15, 76, 92, 0.14);
+        display: none;
+      }
+      .gg-boot-shell.gg-boot-message .gg-boot-logo {
+        display: block;
+      }
       @keyframes gg-spin {
         to {
           transform: rotate(360deg);
@@ -139,6 +151,14 @@
   <body class="bg-[#FDF9FC] text-[#1F122B] antialiased selection:bg-[#EC4899]/20">
     <div id="root">
       <div id="gg-boot-shell" class="gg-boot-shell">
+        <img
+          id="gg-boot-logo"
+          src="/gg-message-logo.png"
+          alt="GG MESSAGE"
+          width="72"
+          height="72"
+          class="gg-boot-logo"
+        />
         <div class="gg-boot-spinner"></div>
         <div id="gg-boot-title" class="gg-boot-title">Loading Glamour Galleria...</div>
         <div id="gg-boot-slow" class="gg-boot-slow">
@@ -168,7 +188,7 @@
             host.indexOf('ge.') === 0
           ) {
             if (shell) shell.classList.add('gg-boot-message');
-            if (title) title.textContent = 'Loading GG MESSAGE...';
+            if (title) title.textContent = 'GG MESSAGE';
           }
           window.setTimeout(function () {
             var slow = document.getElementById('gg-boot-slow');

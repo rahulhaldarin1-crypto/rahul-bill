@@ -213,6 +213,57 @@ export function mapDetailedMediaError(
   };
 }
 
+export function getNetworkAwareVideoConstraints(
+  facingMode: 'user' | 'environment'
+): MediaTrackConstraints {
+  const navConn =
+    typeof navigator !== 'undefined'
+      ? (
+          navigator as Navigator & {
+            connection?: {
+              effectiveType?: string;
+              downlink?: number;
+              saveData?: boolean;
+            };
+          }
+        ).connection
+      : undefined;
+
+  const effectiveType = String(navConn?.effectiveType || '').toLowerCase();
+  const downlink = Number(navConn?.downlink || 0);
+  const saveData = Boolean(navConn?.saveData);
+
+  if (
+    saveData ||
+    effectiveType === 'slow-2g' ||
+    effectiveType === '2g' ||
+    (downlink > 0 && downlink < 0.6)
+  ) {
+    return {
+      facingMode,
+      width: { ideal: 640, min: 160 },
+      height: { ideal: 360, min: 120 },
+      frameRate: { ideal: 20, min: 10 },
+    };
+  }
+
+  if (effectiveType === '3g' || (downlink > 0 && downlink < 2.2)) {
+    return {
+      facingMode,
+      width: { ideal: 1280, min: 160 },
+      height: { ideal: 720, min: 120 },
+      frameRate: { ideal: 24, min: 12 },
+    };
+  }
+
+  return {
+    facingMode,
+    width: { ideal: 1920, min: 160 },
+    height: { ideal: 1080, min: 120 },
+    frameRate: { ideal: 30, min: 12 },
+  };
+}
+
 /**
  * MUST be invoked directly inside a user-gesture handler (click/tap) without
  * preceding async awaits so transient user activation is preserved across
@@ -256,12 +307,7 @@ export async function requestUserMediaStream(
         : {
             audio: audioConstraints,
             video: isVideoCall
-              ? {
-                  facingMode: options?.facingMode || 'user',
-                  width: { ideal: 1280, min: 160 },
-                  height: { ideal: 720, min: 120 },
-                  frameRate: { ideal: 24, min: 10 },
-                }
+              ? getNetworkAwareVideoConstraints(options?.facingMode || 'user')
               : false,
           };
 

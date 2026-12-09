@@ -39,6 +39,7 @@ import {
   Search,
   Send,
   Settings,
+  Share2,
   ShoppingBag,
   Sparkles,
   Star,
@@ -56,6 +57,8 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   Client,
@@ -83,6 +86,11 @@ import {
   uploadVoiceNoteToCloudinary,
 } from '../utils/cloudinary';
 import {
+  formatPeerLastSeen,
+  isPeerCurrentlyOnline,
+  normalizeContactDigitsKey,
+} from '../utils/ggPresence';
+import {
   closeGgIncomingCallNotification,
   closeGgIncomingMessageNotification,
   getGgNotificationPermission,
@@ -104,6 +112,7 @@ import {
 } from '../utils/ggRingtone';
 import {
   formatCallFailureMessage,
+  getNetworkAwareVideoConstraints,
   requestUserMediaStream,
 } from '../utils/mediaPermissions';
 import {
@@ -115,6 +124,8 @@ import {
   requestNativeContacts,
   resetNativeAudioRoute,
   setNativeAudioRoute,
+  setNativeProximitySensorEnabled,
+  subscribeProximitySensorState,
 } from '../utils/nativeAndroidBridge';
 import { isProductBoostActive } from '../utils/smartDiscovery';
 import { CustomerAvatar } from './CustomerAvatar';
@@ -221,7 +232,7 @@ function shapeSdpForAdaptiveBandwidth(sdp: string, mode: GgCallMode): string {
         ['minptime', '10'],
         ['useinbandfec', '1'],
         ['usedtx', '1'],
-        ['maxaveragebitrate', '32000'],
+        ['maxaveragebitrate', '48000'],
       ];
       for (const [key, val] of params) {
         if (!new RegExp(`\\b${key}=`, 'i').test(line)) {
@@ -238,7 +249,10 @@ function shapeSdpForAdaptiveBandwidth(sdp: string, mode: GgCallMode): string {
         line = `${line};x-google-min-bitrate=64`;
       }
       if (!/x-google-start-bitrate=/i.test(line)) {
-        line = `${line};x-google-start-bitrate=150`;
+        line = `${line};x-google-start-bitrate=600`;
+      }
+      if (!/x-google-max-bitrate=/i.test(line)) {
+        line = `${line};x-google-max-bitrate=2500`;
       }
     }
 
@@ -255,13 +269,13 @@ function shapeSdpForAdaptiveBandwidth(sdp: string, mode: GgCallMode): string {
         !sawVideoBandwidth &&
         !nextLine.startsWith('b=AS:')
       ) {
-        out.push('b=AS:192');
+        out.push('b=AS:2500');
         sawVideoBandwidth = true;
       }
     }
 
     if (opusPt && !injectedAudioFmtp && line.startsWith(`a=rtpmap:${opusPt} `)) {
-      out.push(`a=fmtp:${opusPt} minptime=10;useinbandfec=1;usedtx=1;maxaveragebitrate=32000`);
+      out.push(`a=fmtp:${opusPt} minptime=10;useinbandfec=1;usedtx=1;maxaveragebitrate=48000`);
       injectedAudioFmtp = true;
     }
   }
@@ -344,12 +358,22 @@ function getPeerFromThread(
     phoneTail: fromDir?.phoneTail,
     email: fromDir?.email,
     savedContactName: fromDir?.savedContactName,
+    isOnline: fromDir?.isOnline,
+    lastSeen: fromDir?.lastSeen,
+    normalizedPhone: fromDir?.normalizedPhone,
+    phoneDigitsList: fromDir?.phoneDigitsList,
   };
 }
 
 interface ExtractedPhoneEntry {
   name?: string;
   phone: string;
+}
+
+interface SavedPhoneContactEntry {
+  name?: string;
+  phone: string;
+  normalizedKey: string;
 }
 
 function parseVCardOrCsvContacts(rawText: string): ExtractedPhoneEntry[] {
@@ -566,8 +590,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   );
   const [batteryBannerDismissed, setBatteryBannerDismissed] = useState(false);
   const [callQualityLabel, setCallQualityLabel] = useState<
-    '64kbps+' | 'Balanced' | 'HD'
+    '64kbps+' | 'Balanced' | 'Full HD'
   >('Balanced');
+  const [isProximityNear, setIsProximityNear] = useState(false);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'directory'>('chats');
@@ -644,6 +669,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   } | null>(null);
 
   const [syncedContacts, setSyncedContacts] = useState<CustomerChatPeer[]>([]);
+  const [deviceContacts, setDeviceContacts] = useState<SavedPhoneContactEntry[]>([]);
+  const [realtimeDirectoryPeers, setRealtimeDirectoryPeers] = useState<CustomerChatPeer[]>([]);
+  const [liveActivePeerPatch, setLiveActivePeerPatch] = useState<CustomerChatPeer | null>(null);
+  const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
   const [syncingContacts, setSyncingContacts] = useState(false);
   const [contactSyncNotice, setContactSyncNotice] = useState('');
   const [contactSyncError, setContactSyncError] = useState('');
@@ -732,6 +761,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const loggedCallIdsRef = useRef<Set<string>>(new Set());
   const autoAcceptedIdsRef = useRef<Set<string>>(new Set());
 
+  const searchTextRef = useRef(searchText);
+  searchTextRef.current = searchText;
   activeCallRef.current = activeCall;
   callPhaseRef.current = callPhase;
 
@@ -790,8 +821,31 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         savedContactName: existing?.savedContactName || p.savedContactName,
       });
     }
+    for (const p of realtimeDirectoryPeers) {
+      const existing = map.get(p.id);
+      map.set(p.id, {
+        ...(existing || {}),
+        ...p,
+        savedContactName: existing?.savedContactName || p.savedContactName,
+      });
+    }
+    if (liveActivePeerPatch?.id) {
+      const existing = map.get(liveActivePeerPatch.id);
+      map.set(liveActivePeerPatch.id, {
+        ...(existing || {}),
+        ...liveActivePeerPatch,
+        savedContactName:
+          existing?.savedContactName || liveActivePeerPatch.savedContactName,
+      });
+    }
     return map;
-  }, [knownPeersMap, syncedContacts, directoryPeers]);
+  }, [
+    knownPeersMap,
+    syncedContacts,
+    directoryPeers,
+    realtimeDirectoryPeers,
+    liveActivePeerPatch,
+  ]);
 
   const connectionsByPeerId = useMemo(() => {
     const map = new Map<string, GgConnectionRecord>();
@@ -830,6 +884,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           cached?.name ||
           (isReq ? conn.receiverName : conn.requesterName) ||
           'Customer',
+        ggHandle: cached?.ggHandle,
         profilePhotoDataUrl:
           cached?.profilePhotoDataUrl ||
           (isReq ? conn.receiverAvatar : conn.requesterAvatar),
@@ -838,6 +893,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         phoneTail: cached?.phoneTail,
         email: cached?.email,
         savedContactName: cached?.savedContactName,
+        isOnline: cached?.isOnline,
+        lastSeen: cached?.lastSeen,
+        normalizedPhone: cached?.normalizedPhone,
+        phoneDigitsList: cached?.phoneDigitsList,
       });
     }
     return list;
@@ -849,11 +908,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   );
 
   const activePeer = useMemo<CustomerChatPeer | null>(() => {
-    if (activeThread && myId) {
-      return getPeerFromThread(activeThread, myId, directoryById);
+    const basePeer =
+      activeThread && myId
+        ? getPeerFromThread(activeThread, myId, directoryById)
+        : activePeerOverride
+          ? {
+              ...activePeerOverride,
+              ...(directoryById.get(activePeerOverride.id) || {}),
+              savedContactName:
+                activePeerOverride.savedContactName ||
+                directoryById.get(activePeerOverride.id)?.savedContactName,
+            }
+          : null;
+    if (!basePeer) return null;
+    if (liveActivePeerPatch && liveActivePeerPatch.id === basePeer.id) {
+      return {
+        ...basePeer,
+        ...liveActivePeerPatch,
+        savedContactName:
+          basePeer.savedContactName || liveActivePeerPatch.savedContactName,
+      };
     }
-    return activePeerOverride;
-  }, [activeThread, activePeerOverride, myId, directoryById]);
+    return basePeer;
+  }, [activeThread, activePeerOverride, myId, directoryById, liveActivePeerPatch]);
 
   const activeIncomingRing = useMemo(() => {
     if (activeCall || callPhase !== 'idle') return null;
@@ -973,12 +1050,140 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   }, [bottomTab, loadBoostedUpdates]);
 
-  // Load initial customer directory & synced phone contacts once signed in
+  // Keep presence relative labels ("Active now" vs "Last seen ...") accurate over time
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setPresenceNowMs(Date.now());
+    }, 25_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Track signed-in user real-time presence (foreground, heartbeat, pause/background, sign-out)
+  useEffect(() => {
+    if (!myId) return undefined;
+
+    const markOnline = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void api.updateClientPresence(myId, true);
+    };
+    const markOffline = () => {
+      void api.updateClientPresence(myId, false);
+    };
+
+    markOnline();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        markOnline();
+      } else {
+        markOffline();
+      }
+    };
+
+    window.addEventListener('focus', markOnline);
+    window.addEventListener('pageshow', markOnline);
+    window.addEventListener('online', markOnline);
+    window.addEventListener('pagehide', markOffline);
+    window.addEventListener('beforeunload', markOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    const heartbeatId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        markOnline();
+      }
+    }, 35_000);
+
+    let appStateHandle: PluginListenerHandle | null = null;
+    let cancelled = false;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          markOnline();
+        } else {
+          markOffline();
+        }
+      })
+        .then((handle) => {
+          if (cancelled) {
+            void handle.remove();
+          } else {
+            appStateHandle = handle;
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(heartbeatId);
+      window.removeEventListener('focus', markOnline);
+      window.removeEventListener('pageshow', markOnline);
+      window.removeEventListener('online', markOnline);
+      window.removeEventListener('pagehide', markOffline);
+      window.removeEventListener('beforeunload', markOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (appStateHandle) {
+        void appStateHandle.remove().catch(() => undefined);
+      }
+      markOffline();
+    };
+  }, [myId]);
+
+  // Real-time Firestore directory & presence listener (auto-discovers newly joined contacts & online status)
+  useEffect(() => {
+    if (!myId) {
+      setRealtimeDirectoryPeers([]);
+      return undefined;
+    }
+    const unsub = api.subscribeGgDirectoryPeers(
+      myId,
+      (peers) => {
+        setRealtimeDirectoryPeers(peers);
+        if (!searchTextRef.current?.trim()) {
+          setDirectoryPeers(peers);
+          setDirectoryLoading(false);
+        }
+        if (peers.length > 0) {
+          setKnownPeersMap((prev) => {
+            const next = { ...prev };
+            for (const p of peers) {
+              next[p.id] = {
+                ...(next[p.id] || {}),
+                ...p,
+                savedContactName: next[p.id]?.savedContactName || p.savedContactName,
+              };
+            }
+            return next;
+          });
+        }
+      },
+      () => undefined
+    );
+    return () => unsub();
+  }, [myId]);
+
+  // Real-time single-peer listener for currently open chat screen header & profile
+  const activePeerIdForSub = activePeer?.id || '';
+  useEffect(() => {
+    if (!myId || !activePeerIdForSub) {
+      setLiveActivePeerPatch(null);
+      return undefined;
+    }
+    const unsub = api.subscribeGgPeerPresence(activePeerIdForSub, (peerDoc) => {
+      setLiveActivePeerPatch(peerDoc);
+    });
+    return () => unsub();
+  }, [myId, activePeerIdForSub]);
+
+  // Load initial customer directory, device contacts & synced phone contacts once signed in
   useEffect(() => {
     if (!myId) {
       setDirectoryPeers([]);
+      setRealtimeDirectoryPeers([]);
       setKnownPeersMap({});
       setSyncedContacts([]);
+      setDeviceContacts([]);
+      setLiveActivePeerPatch(null);
       setThreads([]);
       setConnections([]);
       setCallHistory([]);
@@ -1004,6 +1209,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       );
     } catch {
       setSyncedContacts([]);
+    }
+    try {
+      const rawDeviceContacts = window.localStorage.getItem(
+        `gg_device_contacts_${myId}`
+      );
+      setDeviceContacts(
+        rawDeviceContacts
+          ? (JSON.parse(rawDeviceContacts) as SavedPhoneContactEntry[])
+          : []
+      );
+    } catch {
+      setDeviceContacts([]);
     }
     void loadDirectory('');
   }, [myId, loadDirectory]);
@@ -1215,7 +1432,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => window.clearInterval(timer);
   }, [callPhase]);
 
-  // Adaptive WebRTC bitrate scaling (64 kbps floor -> HD)
+  // Adaptive WebRTC bitrate scaling (64 kbps floor -> Full HD 1080p)
   useEffect(() => {
     if (callPhase !== 'connected' || !pcRef.current) {
       if (adaptiveStatsTimerRef.current !== null) {
@@ -1227,15 +1444,51 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
 
     const pc = pcRef.current;
-    const applyBitrateTier = async (tier: 'low' | 'balanced' | 'hd') => {
+    const navConn =
+      typeof navigator !== 'undefined'
+        ? (
+            navigator as Navigator & {
+              connection?: {
+                effectiveType?: string;
+                downlink?: number;
+                saveData?: boolean;
+                addEventListener?: (type: string, cb: () => void) => void;
+                removeEventListener?: (type: string, cb: () => void) => void;
+              };
+            }
+          ).connection
+        : undefined;
+
+    const getConnectionTierHint = (): 'low' | 'balanced' | 'fhd' => {
+      const effectiveType = String(navConn?.effectiveType || '').toLowerCase();
+      const downlink = Number(navConn?.downlink || 0);
+      const saveData = Boolean(navConn?.saveData);
+      if (
+        saveData ||
+        effectiveType === 'slow-2g' ||
+        effectiveType === '2g' ||
+        (downlink > 0 && downlink < 0.6)
+      ) {
+        return 'low';
+      }
+      if (effectiveType === '3g' || (downlink > 0 && downlink < 2.2)) {
+        return 'balanced';
+      }
+      return downlink >= 2.2 || effectiveType === '4g' || !effectiveType
+        ? 'fhd'
+        : 'balanced';
+    };
+
+    const applyBitrateTier = async (tier: 'low' | 'balanced' | 'fhd') => {
       setCallQualityLabel(
-        tier === 'low' ? '64kbps+' : tier === 'hd' ? 'HD' : 'Balanced'
+        tier === 'low' ? '64kbps+' : tier === 'fhd' ? 'Full HD' : 'Balanced'
       );
       const audioTarget =
-        tier === 'low' ? 16_000 : tier === 'hd' ? 48_000 : 28_000;
+        tier === 'low' ? 16_000 : tier === 'fhd' ? 48_000 : 32_000;
       const videoTarget =
-        tier === 'low' ? 64_000 : tier === 'hd' ? 1_200_000 : 350_000;
-      const videoScaleDown = tier === 'low' ? 3 : tier === 'hd' ? 1 : 1.5;
+        tier === 'low' ? 110_000 : tier === 'fhd' ? 2_500_000 : 700_000;
+      const videoScaleDown = tier === 'low' ? 3 : tier === 'fhd' ? 1 : 1.5;
+      const maxFramerate = tier === 'low' ? 15 : tier === 'fhd' ? 30 : 24;
 
       for (const sender of pc.getSenders()) {
         const kind = sender.track?.kind;
@@ -1250,6 +1503,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           } else if (kind === 'video') {
             params.encodings[0].maxBitrate = videoTarget;
             params.encodings[0].scaleResolutionDownBy = videoScaleDown;
+            params.encodings[0].maxFramerate = maxFramerate;
             params.degradationPreference = 'maintain-framerate';
           }
           await sender.setParameters(params);
@@ -1259,7 +1513,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     };
 
-    void applyBitrateTier('balanced');
+    void applyBitrateTier(getConnectionTierHint());
 
     const measureAndAdapt = async () => {
       try {
@@ -1301,19 +1555,28 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         }
         adaptiveStatsPrevRef.current = { packetsSent, packetsLost };
 
-        let nextTier: 'low' | 'balanced' | 'hd' = 'balanced';
+        const hintTier = getConnectionTierHint();
+        let nextTier: 'low' | 'balanced' | 'fhd' = hintTier;
         if (
-          lossRatio >= 0.06 ||
-          rtt >= 0.45 ||
-          (availableOut > 0 && availableOut < 140_000)
+          hintTier === 'low' ||
+          lossRatio >= 0.05 ||
+          rtt >= 0.42 ||
+          (availableOut > 0 && availableOut < 180_000)
         ) {
           nextTier = 'low';
         } else if (
-          availableOut >= 700_000 &&
-          lossRatio < 0.02 &&
-          (rtt === 0 || rtt < 0.18)
+          availableOut >= 1_100_000 &&
+          lossRatio < 0.015 &&
+          (rtt === 0 || rtt < 0.16)
         ) {
-          nextTier = 'hd';
+          nextTier = 'fhd';
+        } else if (
+          (availableOut > 0 && availableOut < 900_000) ||
+          lossRatio >= 0.02 ||
+          rtt >= 0.22 ||
+          hintTier === 'balanced'
+        ) {
+          nextTier = 'balanced';
         }
 
         await applyBitrateTier(nextTier);
@@ -1322,11 +1585,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     };
 
+    const handleConnChange = () => {
+      void measureAndAdapt();
+    };
+    navConn?.addEventListener?.('change', handleConnChange);
+
     adaptiveStatsTimerRef.current = window.setInterval(() => {
       void measureAndAdapt();
-    }, 3000);
+    }, 2500);
 
     return () => {
+      navConn?.removeEventListener?.('change', handleConnChange);
       if (adaptiveStatsTimerRef.current !== null) {
         window.clearInterval(adaptiveStatsTimerRef.current);
         adaptiveStatsTimerRef.current = null;
@@ -1437,6 +1706,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     void applyAudioOutputRoute(isLoudspeaker);
   }, [isLoudspeaker, callPhase, applyAudioOutputRoute]);
 
+  // Earpiece audio call proximity sensor: turns screen off when held to ear and restores cleanly
+  useEffect(() => {
+    const shouldMonitorProximity =
+      callPhase !== 'idle' && activeCall?.mode === 'audio' && !isLoudspeaker;
+
+    if (!shouldMonitorProximity) {
+      setIsProximityNear(false);
+      setNativeProximitySensorEnabled(false);
+      return undefined;
+    }
+
+    setNativeProximitySensorEnabled(true);
+    const unsubscribe = subscribeProximitySensorState((near) => {
+      setIsProximityNear(Boolean(near));
+    });
+
+    return () => {
+      unsubscribe();
+      setIsProximityNear(false);
+      setNativeProximitySensorEnabled(false);
+    };
+  }, [callPhase, activeCall?.mode, isLoudspeaker]);
+
   const cleanupCallResources = useCallback(() => {
     stopGgIncomingRingtone();
     stopGgOutgoingRingtone();
@@ -1507,6 +1799,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setAudioRouteNote('Earpiece');
     setHasRemoteVideo(false);
     setCallElapsedSec(0);
+    setIsProximityNear(false);
+    setNativeProximitySensorEnabled(false);
     resetNativeAudioRoute();
   }, []);
 
@@ -2082,9 +2376,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     if (!stream || !pc || activeCall?.mode !== 'video') return;
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
     try {
-      const nextCamStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: nextFacing },
-      });
+      let nextCamStream: MediaStream;
+      try {
+        nextCamStream = await navigator.mediaDevices.getUserMedia({
+          video: getNetworkAwareVideoConstraints(nextFacing),
+        });
+      } catch {
+        nextCamStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: nextFacing },
+        });
+      }
       const newVideoTrack = nextCamStream.getVideoTracks()[0];
       if (!newVideoTrack) return;
 
@@ -2222,6 +2523,45 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     [myId]
   );
 
+  const persistRawDeviceContacts = useCallback(
+    (entries: ExtractedPhoneEntry[]) => {
+      if (!myId || entries.length === 0) return;
+      setDeviceContacts((prev) => {
+        const map = new Map<string, SavedPhoneContactEntry>();
+        for (const item of prev) {
+          if (item.normalizedKey) {
+            map.set(item.normalizedKey, item);
+          }
+        }
+        for (const entry of entries) {
+          const cleanPhone = String(entry.phone || '').trim();
+          const key = normalizeContactDigitsKey(cleanPhone);
+          if (!key) continue;
+          const cleanName = entry.name ? String(entry.name).trim().slice(0, 120) : '';
+          const existing = map.get(key);
+          map.set(key, {
+            name: cleanName || existing?.name || undefined,
+            phone: cleanPhone || existing?.phone || key,
+            normalizedKey: key,
+          });
+        }
+        const merged = Array.from(map.values())
+          .sort((a, b) => (a.name || a.phone).localeCompare(b.name || b.phone))
+          .slice(0, 2500);
+        try {
+          window.localStorage.setItem(
+            `gg_device_contacts_${myId}`,
+            JSON.stringify(merged)
+          );
+        } catch {
+          // ignore localStorage quota overflow on very large phonebooks
+        }
+        return merged;
+      });
+    },
+    [myId]
+  );
+
   const matchAndSavePhoneEntries = useCallback(
     async (entries: ExtractedPhoneEntry[]) => {
       if (!myId) return;
@@ -2229,6 +2569,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         setContactSyncError('No valid phone numbers were found to match.');
         return;
       }
+      persistRawDeviceContacts(entries);
       setContactSyncError('');
       setContactSyncNotice('');
       setSyncingContacts(true);
@@ -2236,13 +2577,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         const matched = await api.matchGgMessageContactsByPhones(myId, entries);
         if (matched.length === 0) {
           setContactSyncNotice(
-            'Checked phone numbers — none of these numbers have a registered GG MESSAGE account yet.'
+            `Saved ${entries.length} phone contact${entries.length > 1 ? 's' : ''}. Invite them below — they will auto-appear here as soon as they join GG MESSAGE.`
           );
           return;
         }
         persistSyncedContacts(matched);
         setContactSyncNotice(
-          `Synced ${matched.length} phone contact${matched.length > 1 ? 's' : ''} active on GG MESSAGE. Tap any contact to chat directly.`
+          `Synced ${matched.length} contact${matched.length > 1 ? 's' : ''} active on GG MESSAGE. Tap any contact to chat directly.`
         );
       } catch (err) {
         setContactSyncError(
@@ -2252,27 +2593,58 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         setSyncingContacts(false);
       }
     },
-    [myId, persistSyncedContacts]
+    [myId, persistRawDeviceContacts, persistSyncedContacts]
   );
 
-  // Silent contact pre-sync when READ_CONTACTS was already granted at startup (no prompt)
+  // Silent contact pre-sync when READ_CONTACTS was already granted + refresh on foreground resume
   useEffect(() => {
-    if (!myId || !isAndroidNativeBridgeAvailable()) return;
-    if (silentContactsSyncedForRef.current === myId) return;
-    silentContactsSyncedForRef.current = myId;
+    if (!myId || !isAndroidNativeBridgeAvailable()) return undefined;
 
-    void fetchGrantedNativeContactsSilent().then((nativeContacts) => {
-      if (!nativeContacts || nativeContacts.length === 0) return;
-      void api
-        .matchGgMessageContactsByPhones(myId, nativeContacts)
-        .then((matched) => {
-          if (matched.length > 0) {
-            persistSyncedContacts(matched);
+    const runSilentContactSync = () => {
+      void fetchGrantedNativeContactsSilent().then((nativeContacts) => {
+        if (!nativeContacts || nativeContacts.length === 0) return;
+        persistRawDeviceContacts(nativeContacts);
+        void api
+          .matchGgMessageContactsByPhones(myId, nativeContacts)
+          .then((matched) => {
+            if (matched.length > 0) {
+              persistSyncedContacts(matched);
+            }
+          })
+          .catch(() => undefined);
+      });
+    };
+
+    if (silentContactsSyncedForRef.current !== myId) {
+      silentContactsSyncedForRef.current = myId;
+      runSilentContactSync();
+    }
+
+    let handle: PluginListenerHandle | null = null;
+    let cancelled = false;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          runSilentContactSync();
+        }
+      })
+        .then((h) => {
+          if (cancelled) {
+            void h.remove();
+          } else {
+            handle = h;
           }
         })
         .catch(() => undefined);
-    });
-  }, [myId, persistSyncedContacts]);
+    }
+
+    return () => {
+      cancelled = true;
+      if (handle) {
+        void handle.remove().catch(() => undefined);
+      }
+    };
+  }, [myId, persistRawDeviceContacts, persistSyncedContacts]);
 
   const isContactPickerSupported = useMemo(() => {
     if (isAndroidNativeBridgeAvailable()) return true;
@@ -2901,13 +3273,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   };
 
+  const handleGgSignOut = useCallback(() => {
+    if (myId) {
+      void api.updateClientPresence(myId, false);
+    }
+    onSignOut?.();
+  }, [myId, onSignOut]);
+
   const handleOverflowAction = (action: GgOverflowMenuAction) => {
     if (action === 'settings') {
       setInboxSubView('settings');
       return;
     }
     if (action === 'logout') {
-      onSignOut?.();
+      handleGgSignOut();
       return;
     }
     setFeaturePanelKey(action);
@@ -2968,18 +3347,101 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     });
   }, [threads, chatFilter, searchText, myId, directoryById]);
 
+  // Live normalized phone -> registered user lookup (re-matches automatically as new users join Firestore)
+  const phoneKeyToLivePeerMap = useMemo(() => {
+    const map = new Map<string, CustomerChatPeer>();
+    for (const peer of directoryById.values()) {
+      if (!peer.id || peer.id === myId) continue;
+      const candidateKeys = new Set<string>();
+      const normKey = normalizeContactDigitsKey(peer.normalizedPhone);
+      if (normKey) candidateKeys.add(normKey);
+      for (const digits of peer.phoneDigitsList || []) {
+        const k = normalizeContactDigitsKey(digits);
+        if (k) candidateKeys.add(k);
+        if (digits.length >= 7) candidateKeys.add(digits);
+      }
+      for (const k of candidateKeys) {
+        if (!map.has(k)) {
+          map.set(k, peer);
+        }
+      }
+    }
+    return map;
+  }, [directoryById, myId]);
+
+  const { matchedRegisteredPhoneContacts, unregisteredPhoneContacts } = useMemo(() => {
+    const matchedMap = new Map<string, CustomerChatPeer>();
+    const unmatchedList: SavedPhoneContactEntry[] = [];
+
+    for (const entry of deviceContacts) {
+      const digitsOnly = entry.phone.replace(/\D/g, '');
+      const livePeer =
+        phoneKeyToLivePeerMap.get(entry.normalizedKey) ||
+        (digitsOnly ? phoneKeyToLivePeerMap.get(digitsOnly) : undefined);
+
+      if (livePeer && livePeer.id !== myId) {
+        if (!matchedMap.has(livePeer.id)) {
+          matchedMap.set(livePeer.id, {
+            ...livePeer,
+            savedContactName: entry.name || livePeer.savedContactName,
+          });
+        }
+      } else {
+        unmatchedList.push(entry);
+      }
+    }
+
+    return {
+      matchedRegisteredPhoneContacts: Array.from(matchedMap.values()),
+      unregisteredPhoneContacts: unmatchedList.sort((a, b) =>
+        (a.name || a.phone).localeCompare(b.name || b.phone)
+      ),
+    };
+  }, [deviceContacts, phoneKeyToLivePeerMap, myId]);
+
   const friendAndSyncedPeers = useMemo<CustomerChatPeer[]>(() => {
     const map = new Map<string, CustomerChatPeer>();
     for (const p of syncedContacts) {
-      if (p.id && p.id !== myId) map.set(p.id, p);
+      if (p.id && p.id !== myId) {
+        const live = directoryById.get(p.id);
+        map.set(p.id, {
+          ...p,
+          ...(live || {}),
+          savedContactName: p.savedContactName || live?.savedContactName,
+        });
+      }
+    }
+    for (const p of matchedRegisteredPhoneContacts) {
+      if (p.id && p.id !== myId) {
+        map.set(p.id, {
+          ...(map.get(p.id) || {}),
+          ...p,
+          savedContactName: p.savedContactName || map.get(p.id)?.savedContactName,
+        });
+      }
     }
     for (const p of connectedPeers) {
       if (p.id && p.id !== myId) {
-        map.set(p.id, { ...(map.get(p.id) || {}), ...p });
+        const existing = map.get(p.id);
+        map.set(p.id, {
+          ...(existing || {}),
+          ...p,
+          savedContactName: existing?.savedContactName || p.savedContactName,
+        });
       }
     }
+
     const q = searchText.trim().toLowerCase();
-    const list = Array.from(map.values());
+    const qDigits = q.replace(/\D/g, '');
+    const list = Array.from(map.values()).sort((a, b) => {
+      const aOnline = isPeerCurrentlyOnline(a, presenceNowMs) ? 1 : 0;
+      const bOnline = isPeerCurrentlyOnline(b, presenceNowMs) ? 1 : 0;
+      if (aOnline !== bOnline) return bOnline - aOnline;
+      return (a.savedContactName || a.name).localeCompare(
+        b.savedContactName || b.name
+      );
+    });
+
     if (!q) return list;
     return list.filter(
       (p) =>
@@ -2987,9 +3449,97 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         p.id.toLowerCase().includes(q) ||
         Boolean(p.ggHandle?.toLowerCase().includes(q)) ||
         Boolean(p.savedContactName?.toLowerCase().includes(q)) ||
-        Boolean(p.email?.toLowerCase().includes(q))
+        Boolean(p.email?.toLowerCase().includes(q)) ||
+        Boolean(
+          qDigits.length >= 4 &&
+            ((p.phoneTail && p.phoneTail.includes(qDigits.slice(-4))) ||
+              (p.phoneDigitsList || []).some((d) => d.includes(qDigits)))
+        )
     );
-  }, [syncedContacts, connectedPeers, myId, searchText]);
+  }, [
+    syncedContacts,
+    matchedRegisteredPhoneContacts,
+    connectedPeers,
+    directoryById,
+    myId,
+    searchText,
+    presenceNowMs,
+  ]);
+
+  const registeredPeerIdsSet = useMemo(
+    () => new Set(friendAndSyncedPeers.map((p) => p.id)),
+    [friendAndSyncedPeers]
+  );
+
+  const otherRegisteredDirectoryPeers = useMemo<CustomerChatPeer[]>(() => {
+    const q = searchText.trim();
+    const source = q ? directoryPeers : realtimeDirectoryPeers.length > 0 ? realtimeDirectoryPeers : directoryPeers;
+    return source
+      .filter((p) => !registeredPeerIdsSet.has(p.id))
+      .sort((a, b) => {
+        const aOnline = isPeerCurrentlyOnline(a, presenceNowMs) ? 1 : 0;
+        const bOnline = isPeerCurrentlyOnline(b, presenceNowMs) ? 1 : 0;
+        if (aOnline !== bOnline) return bOnline - aOnline;
+        return a.name.localeCompare(b.name);
+      });
+  }, [
+    searchText,
+    directoryPeers,
+    realtimeDirectoryPeers,
+    registeredPeerIdsSet,
+    presenceNowMs,
+  ]);
+
+  const filteredUnregisteredContacts = useMemo<SavedPhoneContactEntry[]>(() => {
+    const q = searchText.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    if (!q) return unregisteredPhoneContacts;
+    return unregisteredPhoneContacts.filter((c) => {
+      const nameMatch = Boolean(c.name && c.name.toLowerCase().includes(q));
+      const phoneMatch = c.phone.toLowerCase().includes(q);
+      const digitsMatch =
+        qDigits.length >= 3 && c.phone.replace(/\D/g, '').includes(qDigits);
+      return nameMatch || phoneMatch || digitsMatch;
+    });
+  }, [unregisteredPhoneContacts, searchText]);
+
+  const handleInvitePhoneContact = useCallback(
+    async (entry: SavedPhoneContactEntry) => {
+      const displayTarget = entry.name ? `${entry.name} (${entry.phone})` : entry.phone;
+      const inviteUrl = 'https://message.glamourgalleria.top';
+      const inviteMessage = `Chat & call with me on GG MESSAGE: ${inviteUrl}`;
+
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        try {
+          await navigator.share({
+            title: 'Join GG MESSAGE',
+            text: inviteMessage,
+            url: inviteUrl,
+          });
+          setChatToast(`Invite shared for ${entry.name || entry.phone}.`);
+          return;
+        } catch (err) {
+          const errName =
+            err && typeof err === 'object' && 'name' in err
+              ? String((err as { name?: unknown }).name || '')
+              : '';
+          if (errName === 'AbortError') return;
+        }
+      }
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(inviteMessage);
+          setChatToast(`Invite link copied for ${displayTarget}.`);
+          return;
+        }
+      } catch {
+        // fallback toast below
+      }
+      setChatToast(`Share ${inviteUrl} with ${displayTarget} to invite them to GG MESSAGE.`);
+    },
+    []
+  );
 
   const chatTabSearchResults = useMemo<CustomerChatPeer[]>(() => {
     const q = searchText.trim();
@@ -3008,8 +3558,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         map.set(p.id, { ...(map.get(p.id) || {}), ...p });
       }
     }
-    return Array.from(map.values());
-  }, [searchText, filteredThreads, myId, friendAndSyncedPeers, directoryPeers]);
+    return Array.from(map.values()).sort((a, b) => {
+      const aOnline = isPeerCurrentlyOnline(a, presenceNowMs) ? 1 : 0;
+      const bOnline = isPeerCurrentlyOnline(b, presenceNowMs) ? 1 : 0;
+      if (aOnline !== bOnline) return bOnline - aOnline;
+      return (a.savedContactName || a.name).localeCompare(
+        b.savedContactName || b.name
+      );
+    });
+  }, [
+    searchText,
+    filteredThreads,
+    myId,
+    friendAndSyncedPeers,
+    directoryPeers,
+    presenceNowMs,
+  ]);
 
   const filteredCalls = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -3757,212 +4321,303 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const renderDirectPeerRow = (
     peer: CustomerChatPeer,
     keyPrefix: string
+  ) => {
+    const presence = formatPeerLastSeen(peer, presenceNowMs);
+    const primaryName = peer.savedContactName || peer.name;
+    const secondaryDetails = [
+      peer.savedContactName && peer.savedContactName !== peer.name
+        ? peer.name
+        : null,
+      peer.city && peer.state
+        ? `${peer.city}, ${peer.state}`
+        : peer.city || peer.state,
+      !userPrefs.hidePhoneTail && peer.phoneTail
+        ? `••••${peer.phoneTail}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return (
+      <button
+        key={`${keyPrefix}-${peer.id}`}
+        type="button"
+        onClick={() => void handleOpenDirectChat(peer)}
+        className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F8FAFC] active:bg-[#F1F5F9] transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <CustomerAvatar
+            photoDataUrl={peer.profilePhotoDataUrl}
+            name={primaryName}
+            size={44}
+            showOnlineDot={presence.online}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs sm:text-sm font-bold text-[#111b21] truncate">
+                {primaryName}
+              </span>
+              {peer.savedContactName && peer.savedContactName !== peer.name && (
+                <span className="text-[10px] font-semibold text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] rounded-md px-1.5 py-0.5 truncate shrink-0">
+                  Saved Contact
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] truncate flex items-center gap-1.5 mt-0.5">
+              {presence.online ? (
+                <span className="font-semibold text-[#16A34A] inline-flex items-center gap-1 shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                  <span>Active now</span>
+                </span>
+              ) : presence.label ? (
+                <span className="text-[#667781] truncate">{presence.label}</span>
+              ) : null}
+              {secondaryDetails && (
+                <span className="text-[#667781] truncate">
+                  {presence.label ? `· ${secondaryDetails}` : secondaryDetails}
+                </span>
+              )}
+              {!presence.label && !secondaryDetails && (
+                <span className="text-[#667781] truncate">
+                  {peer.email || 'Active on GG MESSAGE'}
+                </span>
+              )}
+            </div>
+            <div className="text-[10px] font-mono-num text-[#0F4C5C] truncate">
+              ID: {peer.id}
+            </div>
+          </div>
+        </div>
+
+        <span className="inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 py-1.5 text-[11px] font-bold text-white shrink-0">
+          <MessageSquare className="w-3 h-3" />
+          <span>Chat</span>
+        </span>
+      </button>
+    );
+  };
+
+  const renderInviteContactRow = (
+    contact: SavedPhoneContactEntry,
+    keyPrefix: string
   ) => (
-    <button
-      key={`${keyPrefix}-${peer.id}`}
-      type="button"
-      onClick={() => void handleOpenDirectChat(peer)}
-      className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F8FAFC] active:bg-[#F1F5F9] transition-colors cursor-pointer"
+    <div
+      key={`${keyPrefix}-${contact.normalizedKey}`}
+      className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 bg-white hover:bg-[#F8FAFC] transition-colors"
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
         <CustomerAvatar
-          photoDataUrl={peer.profilePhotoDataUrl}
-          name={peer.savedContactName || peer.name}
+          name={contact.name || contact.phone}
           size={42}
         />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs sm:text-sm font-bold text-[#111b21] truncate">
-              {peer.name}
-            </span>
-            {peer.savedContactName && peer.savedContactName !== peer.name && (
-              <span className="text-[10px] font-semibold text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] rounded-md px-1.5 py-0.5 truncate shrink-0">
-                {peer.savedContactName}
-              </span>
-            )}
+          <div className="text-xs sm:text-sm font-semibold text-[#111b21] truncate">
+            {contact.name || contact.phone}
           </div>
-          <div className="text-[11px] text-[#667781] truncate">
-            {[
-              peer.email,
-              peer.city && peer.state
-                ? `${peer.city}, ${peer.state}`
-                : peer.city || peer.state,
-              !userPrefs.hidePhoneTail && peer.phoneTail
-                ? `••••${peer.phoneTail}`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' · ') || 'Registered GG MESSAGE User'}
-          </div>
-          <div className="text-[10px] font-mono-num text-[#0F4C5C] truncate">
-            ID: {peer.id}
+          <div className="text-[11px] font-mono-num text-[#667781] truncate">
+            {contact.phone} · Not on GG MESSAGE
           </div>
         </div>
       </div>
-
-      <span className="inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 py-1.5 text-[11px] font-bold text-white shrink-0">
-        <MessageSquare className="w-3 h-3" />
-        <span>Chat</span>
-      </span>
-    </button>
+      <button
+        type="button"
+        onClick={() => void handleInvitePhoneContact(contact)}
+        className="inline-flex items-center gap-1 rounded-xl border border-[#0F4C5C]/30 bg-[#F0FDFA] px-3 py-1.5 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] shrink-0 cursor-pointer"
+      >
+        <Share2 className="w-3 h-3" />
+        <span>Invite</span>
+      </button>
+    </div>
   );
 
-  const renderDirectoryList = (variant: string) => (
-    <div className="divide-y divide-[#F1F5F9]">
-      {/* Automatic Phone Contact Sync Panel */}
-      <div className="p-3.5 bg-[#F8FAFC] space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-xs font-bold text-[#111b21] flex items-center gap-1.5">
-              <Contact className="w-4 h-4 text-[#0F4C5C] shrink-0" />
-              <span>Phone Contacts on GG MESSAGE</span>
+  const renderDirectoryList = (variant: string) => {
+    const inviteSlice = filteredUnregisteredContacts.slice(0, 250);
+    const hasRegisteredContacts = friendAndSyncedPeers.length > 0;
+    const hasOtherRegistered = otherRegisteredDirectoryPeers.length > 0;
+    const hasInviteContacts = filteredUnregisteredContacts.length > 0;
+
+    return (
+      <div className="divide-y divide-[#F1F5F9]">
+        {/* Automatic Phone Contact Sync Panel */}
+        <div className="p-3.5 bg-[#F8FAFC] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-[#111b21] flex items-center gap-1.5">
+                <Contact className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                <span>Phone Contacts on GG MESSAGE</span>
+              </div>
+              <p className="text-[11px] text-[#667781] mt-0.5">
+                Registered GG MESSAGE accounts appear first, followed by contacts you can invite.
+              </p>
             </div>
-            <p className="text-[11px] text-[#667781] mt-0.5">
-              Match saved mobile numbers (+91 / 10-digit) to start chatting directly.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={syncingContacts}
-              onClick={() => void handleSyncDeviceContacts()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
-            >
-              {syncingContacts ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <UserPlus className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {isContactPickerSupported ? 'Sync Phone Contacts' : 'Sync Contacts'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowContactFallback((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#D1D5DB] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#111b21] hover:bg-[#F3F4F6] cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5 text-[#0F4C5C]" />
-              <span>{showContactFallback ? 'Hide Import' : 'Import / Paste'}</span>
-            </button>
-          </div>
-        </div>
-
-        <input
-          ref={contactFileInputRef}
-          type="file"
-          accept=".vcf,.csv,text/vcard,text/csv,text/plain"
-          onChange={(e) => void handleContactFileImport(e)}
-          className="sr-only"
-        />
-
-        {showContactFallback && (
-          <div className="rounded-xl border border-[#E5E7EB] bg-white p-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#374151]">
-                Import phone contacts (.VCF or .CSV) or enter mobile numbers:
-              </span>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 disabled={syncingContacts}
-                onClick={() => contactFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F4C5C]/30 bg-[#F0FDFA] px-2.5 py-1.5 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer"
+                onClick={() => void handleSyncDeviceContacts()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Choose .VCF / .CSV</span>
+                {syncingContacts ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <UserPlus className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isContactPickerSupported ? 'Sync Phone Contacts' : 'Sync Contacts'}
+                </span>
               </button>
-            </div>
-            <form
-              onSubmit={(e) => void handleManualPhoneSync(e)}
-              className="flex flex-col sm:flex-row gap-2"
-            >
-              <input
-                type="text"
-                value={manualPhonesInput}
-                onChange={(e) => setManualPhonesInput(e.target.value)}
-                placeholder="Paste numbers (e.g. 9876543210, +91 9123456789)"
-                className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-[#F9FAFB] px-3 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
-              />
               <button
-                type="submit"
-                disabled={syncingContacts || !manualPhonesInput.trim()}
-                className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer shrink-0"
+                type="button"
+                onClick={() => setShowContactFallback((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#D1D5DB] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#111b21] hover:bg-[#F3F4F6] cursor-pointer"
               >
-                Find Accounts
+                <Upload className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                <span>{showContactFallback ? 'Hide Import' : 'Import / Paste'}</span>
               </button>
-            </form>
-          </div>
-        )}
-
-        {(contactSyncNotice || contactSyncError) && (
-          <div
-            className={`rounded-xl border px-3 py-2 text-[11px] font-semibold flex items-center justify-between gap-2 ${
-              contactSyncError
-                ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
-                : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
-            }`}
-          >
-            <span>{contactSyncError || contactSyncNotice}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setContactSyncError('');
-                setContactSyncNotice('');
-              }}
-              aria-label="Dismiss contact sync message"
-              className="cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Synced Phone Contacts & Friends (Direct Chat on 1-Tap) */}
-      {friendAndSyncedPeers.length > 0 && (
-        <div>
-          <div className="px-3.5 py-2 bg-[#F0FDFA] text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
-            Friends &amp; Synced Contacts ({friendAndSyncedPeers.length})
-          </div>
-          <div className="divide-y divide-[#F1F5F9]">
-            {friendAndSyncedPeers.map((peer) =>
-              renderDirectPeerRow(peer, `${variant}-friend`)
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Universal Search / Registered Directory (Direct Chat on 1-Tap) */}
-      <div>
-        <div className="px-3.5 py-2 bg-white text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
-          {searchText.trim()
-            ? `Search Results (${directoryPeers.length})`
-            : `All Registered Customers (${directoryPeers.length})`}
-        </div>
-        {directoryLoading && directoryPeers.length === 0 ? (
-          <div className="p-6 text-center text-xs text-[#667781]">
-            Finding registered customers...
-          </div>
-        ) : directoryPeers.length === 0 ? (
-          <div className="p-6 text-center space-y-2">
-            <Users className="w-9 h-9 text-[#94A3B8] mx-auto" />
-            <div className="text-xs font-bold text-[#111b21]">
-              No matching customers found
             </div>
-            <p className="text-[11px] text-[#667781]">
-              Search by mobile number (+91 or 10 digits), Gmail/email, full name, or customer ID.
-            </p>
           </div>
-        ) : (
-          <div className="divide-y divide-[#F1F5F9]">
-            {directoryPeers.map((peer) =>
-              renderDirectPeerRow(peer, `${variant}-dir`)
-            )}
+
+          <input
+            ref={contactFileInputRef}
+            type="file"
+            accept=".vcf,.csv,text/vcard,text/csv,text/plain"
+            onChange={(e) => void handleContactFileImport(e)}
+            className="sr-only"
+          />
+
+          {showContactFallback && (
+            <div className="rounded-xl border border-[#E5E7EB] bg-white p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#374151]">
+                  Import phone contacts (.VCF or .CSV) or enter mobile numbers:
+                </span>
+                <button
+                  type="button"
+                  disabled={syncingContacts}
+                  onClick={() => contactFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F4C5C]/30 bg-[#F0FDFA] px-2.5 py-1.5 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Choose .VCF / .CSV</span>
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => void handleManualPhoneSync(e)}
+                className="flex flex-col sm:flex-row gap-2"
+              >
+                <input
+                  type="text"
+                  value={manualPhonesInput}
+                  onChange={(e) => setManualPhonesInput(e.target.value)}
+                  placeholder="Paste numbers (e.g. 9876543210, +91 9123456789)"
+                  className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-[#F9FAFB] px-3 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={syncingContacts || !manualPhonesInput.trim()}
+                  className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  Find Accounts
+                </button>
+              </form>
+            </div>
+          )}
+
+          {(contactSyncNotice || contactSyncError) && (
+            <div
+              className={`rounded-xl border px-3 py-2 text-[11px] font-semibold flex items-center justify-between gap-2 ${
+                contactSyncError
+                  ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+                  : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+              }`}
+            >
+              <span>{contactSyncError || contactSyncNotice}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setContactSyncError('');
+                  setContactSyncNotice('');
+                }}
+                aria-label="Dismiss contact sync message"
+                className="cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 1. Registered Phone Contacts & Connected Friends (Shown FIRST like WhatsApp) */}
+        {hasRegisteredContacts && (
+          <div>
+            <div className="px-3.5 py-2 bg-[#F0FDFA] text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+              Contacts on GG MESSAGE ({friendAndSyncedPeers.length})
+            </div>
+            <div className="divide-y divide-[#F1F5F9]">
+              {friendAndSyncedPeers.map((peer) =>
+                renderDirectPeerRow(peer, `${variant}-friend`)
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 2. Other Registered GG MESSAGE Users */}
+        <div>
+          <div className="px-3.5 py-2 bg-white text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
+            {searchText.trim()
+              ? `Other Registered Results (${otherRegisteredDirectoryPeers.length})`
+              : `Discover GG MESSAGE Users (${otherRegisteredDirectoryPeers.length})`}
+          </div>
+          {directoryLoading &&
+          !hasRegisteredContacts &&
+          !hasOtherRegistered &&
+          !hasInviteContacts ? (
+            <div className="p-6 text-center text-xs text-[#667781]">
+              Finding registered customers...
+            </div>
+          ) : !hasOtherRegistered ? (
+            !hasRegisteredContacts &&
+            !hasInviteContacts && (
+              <div className="p-6 text-center space-y-2">
+                <Users className="w-9 h-9 text-[#94A3B8] mx-auto" />
+                <div className="text-xs font-bold text-[#111b21]">
+                  No matching customers found
+                </div>
+                <p className="text-[11px] text-[#667781]">
+                  Search by mobile number (+91 or 10 digits), Gmail/email, full name, or customer ID.
+                </p>
+              </div>
+            )
+          ) : (
+            <div className="divide-y divide-[#F1F5F9]">
+              {otherRegisteredDirectoryPeers.map((peer) =>
+                renderDirectPeerRow(peer, `${variant}-dir`)
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Remaining Phone Contacts Not Yet on GG MESSAGE (With Invite Action) */}
+        {hasInviteContacts && (
+          <div>
+            <div className="px-3.5 py-2 bg-[#F8FAFC] text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
+              Invite to GG MESSAGE ({filteredUnregisteredContacts.length})
+            </div>
+            <div className="divide-y divide-[#F1F5F9]">
+              {inviteSlice.map((contact) =>
+                renderInviteContactRow(contact, `${variant}-invite`)
+              )}
+              {filteredUnregisteredContacts.length > inviteSlice.length && (
+                <div className="px-3.5 py-2.5 text-[11px] text-[#667781] bg-[#F8FAFC] text-center">
+                  Showing first {inviteSlice.length} contacts — use search above to find any saved contact.
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="w-full max-w-6xl mx-auto flex-1 min-h-0 h-full flex flex-col gap-2 overflow-hidden">
@@ -4241,7 +4896,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               setQrModalOpen(true);
             }}
             onOpenStoreOrders={onOpenProfile}
-            onSignOut={onSignOut}
+            onSignOut={handleGgSignOut}
           />
         ) : inboxSubView === 'new-chat' ? (
           /* NEW CHAT / FIND REGISTERED CUSTOMERS SCREEN */
@@ -4263,7 +4918,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     Select contact
                   </h2>
                   <p className="text-[11px] text-[#667781] truncate">
-                    {directoryPeers.length} registered customers
+                    {friendAndSyncedPeers.length + otherRegisteredDirectoryPeers.length} on GG MESSAGE
+                    {unregisteredPhoneContacts.length > 0
+                      ? ` · ${unregisteredPhoneContacts.length} inviteable`
+                      : ''}
                   </p>
                 </div>
               </div>
@@ -4507,6 +5165,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             myId,
                             directoryById
                           );
+                          const peerOnline = isPeerCurrentlyOnline(
+                            peer,
+                            presenceNowMs
+                          );
                           const isSelected = activeThreadId === thread.id;
                           const unread =
                             Number(thread.unreadCountByUser?.[myId]) || 0;
@@ -4530,12 +5192,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 photoDataUrl={peer.profilePhotoDataUrl}
                                 name={peer.savedContactName || peer.name}
                                 size={48}
+                                showOnlineDot={peerOnline}
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-sm font-bold text-[#111b21] truncate">
-                                    {peer.savedContactName || peer.name}
-                                  </span>
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-sm font-bold text-[#111b21] truncate">
+                                      {peer.savedContactName || peer.name}
+                                    </span>
+                                    {peerOnline && (
+                                      <span className="text-[10px] font-semibold text-[#16A34A] shrink-0">
+                                        Active now
+                                      </span>
+                                    )}
+                                  </div>
                                   <span
                                     className={`text-[11px] font-mono-num shrink-0 ${
                                       unread > 0
@@ -4573,7 +5243,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 : `Matching Profiles (${chatTabSearchResults.length})`}
                             </div>
                             {chatTabSearchResults.length === 0 && !directoryLoading ? (
-                              filteredThreads.length === 0 && (
+                              filteredThreads.length === 0 &&
+                              filteredUnregisteredContacts.length === 0 && (
                                 <div className="p-6 text-center text-xs text-[#667781]">
                                   No customer matched &ldquo;{searchText.trim()}&rdquo;. Check phone digits, Gmail, or name.
                                 </div>
@@ -4583,6 +5254,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 {chatTabSearchResults.map((peer) =>
                                   renderDirectPeerRow(peer, 'chats-search')
                                 )}
+                              </div>
+                            )}
+
+                            {filteredUnregisteredContacts.length > 0 && (
+                              <div>
+                                <div className="px-3.5 py-2 bg-[#F8FAFC] text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
+                                  Invite Phone Contacts ({filteredUnregisteredContacts.length})
+                                </div>
+                                <div className="divide-y divide-[#F1F5F9]">
+                                  {filteredUnregisteredContacts
+                                    .slice(0, 50)
+                                    .map((contact) =>
+                                      renderInviteContactRow(contact, 'chats-invite')
+                                    )}
+                                </div>
                               </div>
                             )}
                           </div>
@@ -5268,7 +5954,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               }}
               onUnstarMessage={handleUnstarMessage}
               onOpenStoreOrders={onOpenProfile}
-              onSignOut={onSignOut}
+              onSignOut={handleGgSignOut}
               batteryOptIgnored={batteryOptIgnored}
               onRequestBatteryOptimization={
                 isAndroidNativeBridgeAvailable()
@@ -5340,6 +6026,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
                 {threads.map((thread) => {
                   const peer = getPeerFromThread(thread, myId, directoryById);
+                  const peerOnline = isPeerCurrentlyOnline(peer, presenceNowMs);
                   const isSelected = activeThreadId === thread.id;
                   const unread = Number(thread.unreadCountByUser?.[myId]) || 0;
                   return (
@@ -5363,14 +6050,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     >
                       <CustomerAvatar
                         photoDataUrl={peer.profilePhotoDataUrl}
-                        name={peer.name}
+                        name={peer.savedContactName || peer.name}
                         size={40}
+                        showOnlineDot={peerOnline}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#111b21] truncate">
-                            {peer.name}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-bold text-[#111b21] truncate">
+                              {peer.savedContactName || peer.name}
+                            </span>
+                            {peerOnline && (
+                              <span className="text-[10px] font-semibold text-[#16A34A] shrink-0">
+                                Online
+                              </span>
+                            )}
+                          </div>
                           {unread > 0 && (
                             <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
                               {unread}
@@ -5430,39 +6125,63 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   </button>
 
                   {/* Clickable Peer Profile Trigger -> Opens Contact Profile View */}
-                  <button
-                    type="button"
-                    onClick={() => setContactProfileOpen(true)}
-                    className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-xl py-0.5 px-1 hover:bg-white/10 transition-colors cursor-pointer"
-                    title={`View ${activePeer.name} profile`}
-                  >
-                    <CustomerAvatar
-                      photoDataUrl={activePeer.profilePhotoDataUrl}
-                      name={activePeer.name}
-                      size={40}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-sm sm:text-[15px] font-bold text-white truncate leading-tight">
-                          {activePeer.savedContactName || activePeer.name}
-                        </span>
-                        {isPeerMuted && (
-                          <BellOff className="w-3.5 h-3.5 text-teal-200 shrink-0" />
-                        )}
-                        {isPeerBlocked && (
-                          <Ban className="w-3.5 h-3.5 text-rose-300 shrink-0" />
-                        )}
-                      </div>
-                      <div className="text-[11px] font-mono-num text-teal-100/90 truncate mt-0.5">
-                        {formatGgHandle(
-                          activePeer.ggHandle,
-                          activePeer.name,
-                          activePeer.id
-                        )}
-                        {activePeer.city ? ` · ${activePeer.city}` : ''}
-                      </div>
-                    </div>
-                  </button>
+                  {(() => {
+                    const activePeerPresence = formatPeerLastSeen(
+                      activePeer,
+                      presenceNowMs
+                    );
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setContactProfileOpen(true)}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-xl py-0.5 px-1 hover:bg-white/10 transition-colors cursor-pointer"
+                        title={`View ${activePeer.name} profile`}
+                      >
+                        <CustomerAvatar
+                          photoDataUrl={activePeer.profilePhotoDataUrl}
+                          name={activePeer.savedContactName || activePeer.name}
+                          size={40}
+                          showOnlineDot={activePeerPresence.online}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-sm sm:text-[15px] font-bold text-white truncate leading-tight">
+                              {activePeer.savedContactName || activePeer.name}
+                            </span>
+                            {isPeerMuted && (
+                              <BellOff className="w-3.5 h-3.5 text-teal-200 shrink-0" />
+                            )}
+                            {isPeerBlocked && (
+                              <Ban className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] text-teal-100/95 truncate mt-0.5">
+                            {activePeerPresence.online ? (
+                              <>
+                                <span className="w-2 h-2 rounded-full bg-[#4ADE80] shrink-0" />
+                                <span className="font-semibold text-[#BBF7D0]">
+                                  Active now
+                                </span>
+                              </>
+                            ) : activePeerPresence.label ? (
+                              <span className="truncate">
+                                {activePeerPresence.label}
+                              </span>
+                            ) : (
+                              <span className="font-mono-num truncate">
+                                {formatGgHandle(
+                                  activePeer.ggHandle,
+                                  activePeer.name,
+                                  activePeer.id
+                                )}
+                                {activePeer.city ? ` · ${activePeer.city}` : ''}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })()}
                 </div>
 
                 {/* Audio Call + Video Call + Three-Dot Chat Menu */}
@@ -6239,27 +6958,44 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     </div>
 
                     <div className="flex-1 overflow-y-auto p-5 space-y-4">
-                      <div className="flex flex-col items-center text-center space-y-2">
-                        <CustomerAvatar
-                          photoDataUrl={activePeer.profilePhotoDataUrl}
-                          name={activePeer.name}
-                          size={84}
-                        />
-                        <div>
-                          <div className="text-lg font-bold text-[#111b21]">
-                            {activePeer.savedContactName || activePeer.name}
-                          </div>
-                          <div className="text-xs font-bold text-[#0F4C5C]">
-                            {formatGgHandle(
-                              activePeer.ggHandle,
-                              activePeer.name,
-                              activePeer.id
-                            )}
-                          </div>
-                          <div className="text-[11px] font-mono-num text-[#667781] mt-0.5">
-                            ID: {activePeer.id}
-                          </div>
-                        </div>
+                      {(() => {
+                        const modalPresence = formatPeerLastSeen(
+                          activePeer,
+                          presenceNowMs
+                        );
+                        return (
+                          <div className="flex flex-col items-center text-center space-y-2">
+                            <CustomerAvatar
+                              photoDataUrl={activePeer.profilePhotoDataUrl}
+                              name={activePeer.savedContactName || activePeer.name}
+                              size={84}
+                              showOnlineDot={modalPresence.online}
+                            />
+                            <div>
+                              <div className="text-lg font-bold text-[#111b21]">
+                                {activePeer.savedContactName || activePeer.name}
+                              </div>
+                              {modalPresence.online ? (
+                                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#16A34A] mt-0.5">
+                                  <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
+                                  <span>Active now</span>
+                                </div>
+                              ) : modalPresence.label ? (
+                                <div className="text-xs text-[#667781] mt-0.5">
+                                  {modalPresence.label}
+                                </div>
+                              ) : null}
+                              <div className="text-xs font-bold text-[#0F4C5C] mt-0.5">
+                                {formatGgHandle(
+                                  activePeer.ggHandle,
+                                  activePeer.name,
+                                  activePeer.id
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono-num text-[#667781] mt-0.5">
+                                ID: {activePeer.id}
+                              </div>
+                            </div>
 
                         <div className="text-xs text-[#54656f] space-y-0.5">
                           {(activePeer.city || activePeer.state) && (
@@ -6275,8 +7011,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               Mobile ending ••••{activePeer.phoneTail}
                             </div>
                           )}
+                          </div>
                         </div>
-                      </div>
+                          );
+                        })()}
 
                       <div className="grid grid-cols-2 gap-2.5">
                         <button
@@ -7157,6 +7895,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 </div>
               </div>
             )}
+
+            {isProximityNear &&
+              activeCall?.mode === 'audio' &&
+              !isLoudspeaker && (
+                <div
+                  aria-hidden="true"
+                  className="fixed inset-0 z-[20000] bg-black select-none touch-none"
+                />
+              )}
           </>,
           document.body
         )}
