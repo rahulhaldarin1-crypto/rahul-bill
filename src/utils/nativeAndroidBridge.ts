@@ -892,12 +892,22 @@ export function initCapacitorResumeOtaCheck(): () => void {
     );
   };
 
+  const normalizeAssetPath = (raw: string): string => {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    try {
+      return new URL(clean, window.location.origin).pathname;
+    } catch {
+      return clean;
+    }
+  };
+
   const checkLiveBundleVersion = async () => {
     if (cancelled || checkInFlight) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     const now = Date.now();
-    if (lastCheckedAt > 0 && now - lastCheckedAt < 30_000) return;
+    if (lastCheckedAt > 0 && now - lastCheckedAt < 15_000) return;
     if (isUserInSensitiveActivity()) return;
 
     lastCheckedAt = now;
@@ -910,8 +920,8 @@ export function initCapacitorResumeOtaCheck(): () => void {
       const currentStyle = document.querySelector<HTMLLinkElement>(
         'link[rel="stylesheet"][href*="/assets/index-"]'
       );
-      const currentJs = currentScript?.getAttribute('src') || '';
-      const currentCss = currentStyle?.getAttribute('href') || '';
+      const currentJs = normalizeAssetPath(currentScript?.getAttribute('src') || '');
+      const currentCss = normalizeAssetPath(currentStyle?.getAttribute('href') || '');
       if (!currentJs) return;
 
       const resp = await fetch(`/index.html?gg_ota=${now}`, { cache: 'no-store' });
@@ -919,8 +929,8 @@ export function initCapacitorResumeOtaCheck(): () => void {
       const html = await resp.text();
       const jsMatch = html.match(/\/assets\/index-[^"'\s>]+\.js/);
       const cssMatch = html.match(/\/assets\/index-[^"'\s>]+\.css/);
-      const nextJs = jsMatch?.[0] || '';
-      const nextCss = cssMatch?.[0] || '';
+      const nextJs = normalizeAssetPath(jsMatch?.[0] || '');
+      const nextCss = normalizeAssetPath(cssMatch?.[0] || '');
 
       const bundleChanged =
         (Boolean(nextJs) && nextJs !== currentJs) ||
@@ -960,6 +970,15 @@ export function initCapacitorResumeOtaCheck(): () => void {
     void checkLiveBundleVersion();
   }, 1400);
 
+  const onOnlineOrVisible = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+    void checkLiveBundleVersion();
+  };
+  window.addEventListener('online', onOnlineOrVisible);
+  document.addEventListener('visibilitychange', onOnlineOrVisible);
+
   void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
     if (isActive) {
       void checkLiveBundleVersion();
@@ -977,6 +996,8 @@ export function initCapacitorResumeOtaCheck(): () => void {
   return () => {
     cancelled = true;
     window.clearTimeout(initialTimer);
+    window.removeEventListener('online', onOnlineOrVisible);
+    document.removeEventListener('visibilitychange', onOnlineOrVisible);
     if (listenerHandle) {
       void listenerHandle.remove().catch(() => undefined);
     }

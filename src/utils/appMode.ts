@@ -33,6 +33,26 @@ export function getAppMode(): AppMode {
   if (viteDefined) {
     return normalizeAppMode(viteDefined);
   }
+  if (typeof window !== 'undefined') {
+    const hostname = String(window.location?.hostname || '')
+      .trim()
+      .toLowerCase();
+    if (
+      hostname === 'message.glamourgalleria.top' ||
+      hostname.startsWith('message.') ||
+      hostname === 'ge.glamourgalleria.top' ||
+      hostname.startsWith('ge.')
+    ) {
+      return 'message';
+    }
+    if (
+      hostname === 'admin.glamourgalleria.top' ||
+      hostname.startsWith('admin.') ||
+      hostname.startsWith('ggadminpanel')
+    ) {
+      return 'admin';
+    }
+  }
   if (isNativeCapacitorApp()) {
     return 'admin';
   }
@@ -63,6 +83,18 @@ export function isStandaloneGgMessageHost(): boolean {
 
 export function resolveApiUrl(path: string): string {
   if (!path.startsWith('/')) return path;
+  if (typeof window !== 'undefined' && window.location) {
+    const protocol = String(window.location.protocol || '').toLowerCase();
+    const hostname = String(window.location.hostname || '').toLowerCase();
+    const isRemoteHttpPage =
+      (protocol === 'https:' || protocol === 'http:') &&
+      Boolean(hostname) &&
+      hostname !== 'localhost' &&
+      hostname !== '127.0.0.1';
+    if (isRemoteHttpPage) {
+      return path;
+    }
+  }
   if (isNativeCapacitorApp()) {
     const mode = getAppMode();
     if (mode === 'admin') return `${ADMIN_API_ORIGIN}${path}`;

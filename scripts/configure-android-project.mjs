@@ -36,8 +36,31 @@ if (!fs.existsSync(androidDir)) {
   );
 }
 
-// 1. Update android/app/build.gradle namespace, applicationId & optional version metadata
+// 1. Update android/app/build.gradle namespace, applicationId & version metadata
+let manifestVersionCode = TARGET.mode === 'message' ? 2 : 1;
+let manifestVersionName = TARGET.mode === 'message' ? '1.1.0' : '1.0.0';
+if (TARGET.mode === 'message') {
+  const apkManifestPath = path.resolve(process.cwd(), 'public', 'apk-version.json');
+  if (fs.existsSync(apkManifestPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(apkManifestPath, 'utf8'));
+      const jsonCode = Number.parseInt(String(parsed?.latestVersionCode ?? ''), 10);
+      const jsonName = String(parsed?.latestVersionName || '').trim();
+      if (Number.isInteger(jsonCode) && jsonCode > 0) {
+        manifestVersionCode = jsonCode;
+      }
+      if (jsonName) {
+        manifestVersionName = jsonName;
+      }
+    } catch {
+      // keep safe fallback 2 / 1.1.0
+    }
+  }
+}
+
 const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+let appliedVersionCode = manifestVersionCode;
+let appliedVersionName = manifestVersionName;
 if (fs.existsSync(buildGradlePath)) {
   let gradle = fs.readFileSync(buildGradlePath, 'utf8');
   gradle = gradle
@@ -45,14 +68,16 @@ if (fs.existsSync(buildGradlePath)) {
     .replace(/namespace\s+["'][^"']+["']/g, `namespace "${TARGET.appId}"`);
 
   const envVersionCode = Number.parseInt(String(process.env.GG_ANDROID_VERSION_CODE || '').trim(), 10);
-  if (Number.isInteger(envVersionCode) && envVersionCode > 0) {
-    gradle = gradle.replace(/versionCode\s+\d+/g, `versionCode ${envVersionCode}`);
-  }
+  appliedVersionCode =
+    Number.isInteger(envVersionCode) && envVersionCode > 0 ? envVersionCode : manifestVersionCode;
+  gradle = gradle.replace(/versionCode\s+\d+/g, `versionCode ${appliedVersionCode}`);
+
   const envVersionName = String(process.env.GG_ANDROID_VERSION_NAME || '').trim();
-  if (envVersionName) {
+  appliedVersionName = (envVersionName || manifestVersionName).replace(/"/g, '');
+  if (appliedVersionName) {
     gradle = gradle.replace(
       /versionName\s+["'][^"']+["']/g,
-      `versionName "${envVersionName.replace(/"/g, '')}"`
+      `versionName "${appliedVersionName}"`
     );
   }
 
@@ -261,6 +286,8 @@ public class MainActivity extends BridgeActivity {
     private SensorManager sensorManager = null;
     private Sensor proximitySensor = null;
     private boolean proximityEnabled = false;
+    private boolean clearedInitialCache = false;
+    private long lastPausedAtMs = 0L;
 
     private final SensorEventListener proximitySensorListener = new SensorEventListener() {
         @Override
@@ -357,7 +384,25 @@ public class MainActivity extends BridgeActivity {
             WebSettings settings = webView.getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setJavaScriptCanOpenWindowsAutomatically(true);
+            settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
             webView.addJavascriptInterface(new GgNativeBridge(), "GgNativeBridge");
+
+            if (!clearedInitialCache) {
+                clearedInitialCache = true;
+                webView.clearCache(true);
+                String currentUrl = webView.getUrl();
+                String serverUrl = getBridge().getServerUrl();
+                String targetBase = (currentUrl != null && currentUrl.startsWith("https://"))
+                    ? currentUrl
+                    : (serverUrl != null ? serverUrl : "");
+                if (targetBase.startsWith("https://") &&
+                    targetBase.contains("glamourgalleria.top") &&
+                    !targetBase.contains("gg_boot=")) {
+                    String sep = targetBase.contains("?") ? "&" : "?";
+                    webView.stopLoading();
+                    webView.loadUrl(targetBase + sep + "gg_boot=" + System.currentTimeMillis());
+                }
+            }
         }
     }
 
@@ -366,11 +411,22 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         appInForeground = true;
         GgCallMonitorService.stopActiveRingtone();
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                WebSettings settings = webView.getSettings();
+                settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+                if (lastPausedAtMs > 0L && (System.currentTimeMillis() - lastPausedAtMs) > 15_000L) {
+                    webView.clearCache(true);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override
     public void onPause() {
         appInForeground = false;
+        lastPausedAtMs = System.currentTimeMillis();
         disableProximityScreenOff();
         super.onPause();
     }
@@ -1039,6 +1095,8 @@ public class MainActivity extends BridgeActivity {
                 try {
                     if (getBridge() != null && getBridge().getWebView() != null) {
                         WebView webView = getBridge().getWebView();
+                        WebSettings settings = webView.getSettings();
+                        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
                         webView.clearCache(true);
                         String clean = targetUrl == null ? "" : targetUrl.trim();
                         if (clean.startsWith("https://")) {
@@ -1539,6 +1597,6 @@ public class GgCallActionReceiver extends BroadcastReceiver {
 }
 
 console.log(
-  `Configured Android project for mode="${TARGET.mode}" (${TARGET.appId} / ${TARGET.appName})`
+  `Configured Android project for mode="${TARGET.mode}" (${TARGET.appId} / ${TARGET.appName}, versionCode=${appliedVersionCode}, versionName=${appliedVersionName})`
 );
 

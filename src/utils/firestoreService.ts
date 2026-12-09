@@ -608,6 +608,97 @@ function sanitizePublicSettings(settings: BusinessSettings): BusinessSettings {
   return rest as BusinessSettings;
 }
 
+async function postOtpApiJson<T extends Record<string, unknown>>(
+  relativePath: string,
+  fallbackPath: string | null,
+  body: Record<string, unknown>,
+  timeoutMs = 20000
+): Promise<{ ok: boolean; status: number; data: T & { error?: string; hint?: string } }> {
+  const candidates: string[] = [];
+  const primary = resolveApiUrl(relativePath);
+  candidates.push(primary);
+  if (primary !== relativePath) {
+    candidates.push(relativePath);
+  }
+  if (fallbackPath && !candidates.includes(fallbackPath)) {
+    candidates.push(fallbackPath);
+  }
+
+  let lastNetworkError: Error | null = null;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const url = candidates[i];
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller !== null
+        ? globalThis.setTimeout(() => controller.abort(), timeoutMs)
+        : null;
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timer !== null) globalThis.clearTimeout(timer);
+
+      if (response.status === 404 && i < candidates.length - 1) {
+        continue;
+      }
+
+      const rawText = await response.text().catch(() => '');
+      let parsed: Record<string, unknown> = {};
+      if (rawText) {
+        try {
+          const obj = JSON.parse(rawText);
+          if (obj && typeof obj === 'object') {
+            parsed = obj as Record<string, unknown>;
+          }
+        } catch {
+          // non-JSON response (e.g. gateway HTML)
+        }
+      }
+      return {
+        ok: response.ok,
+        status: response.status,
+        data: parsed as T & { error?: string; hint?: string },
+      };
+    } catch (err: unknown) {
+      if (timer !== null) globalThis.clearTimeout(timer);
+      if (err instanceof Error && err.name === 'AbortError') {
+        lastNetworkError = new Error(
+          'Email OTP request timed out. Please check your connection and try again.'
+        );
+      } else {
+        lastNetworkError =
+          err instanceof Error ? err : new Error(String(err || 'Network error'));
+      }
+      if (i < candidates.length - 1) {
+        continue;
+      }
+    }
+  }
+
+  const offline =
+    typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (offline) {
+    throw new Error(
+      'You appear to be offline. Please check your internet connection and tap Send OTP again.'
+    );
+  }
+  if (
+    lastNetworkError &&
+    !lastNetworkError.message.toLowerCase().includes('failed to fetch') &&
+    !lastNetworkError.message.toLowerCase().includes('load failed')
+  ) {
+    throw lastNetworkError;
+  }
+  throw new Error(
+    'Unable to reach the Email OTP service (/api/otp). Please check your connection or verify the /api/otp serverless route and SMTP environment variables are active.'
+  );
+}
+
 async function assertVerifiedEmailOtp(
   otpId: string | undefined,
   expectedEmail: string,
@@ -7688,22 +7779,21 @@ export const firestoreService = {
       // ignore non-blocking cooldown read fallback; server also checks cooldown
     }
 
-    const response = await fetch(resolveApiUrl('/api/otp?action=send'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'send', email: targetEmail, purpose }),
-    });
-    const payload = (await response.json().catch(() => ({}))) as {
+    const { ok, status, data: payload } = await postOtpApiJson<{
       otpId?: string;
       email?: string;
       otpHash?: string;
       expiresAt?: string;
       resendAvailableAt?: string;
       challengeToken?: string;
-      error?: string;
-    };
+    }>('/api/otp?action=send', '/api/otp/send', {
+      action: 'send',
+      email: targetEmail,
+      purpose,
+    });
+
     if (
-      !response.ok ||
+      !ok ||
       !payload.otpId ||
       !payload.email ||
       !payload.otpHash ||
@@ -7711,9 +7801,14 @@ export const firestoreService = {
       !payload.resendAvailableAt ||
       !payload.challengeToken
     ) {
-      throw new Error(
-        payload.error || 'Could not send 6-digit Email OTP. Please try again.'
-      );
+      const baseError = String(payload.error || '').trim();
+      const hint = String(payload.hint || '').trim();
+      const detail = baseError
+        ? hint && !baseError.includes(hint)
+          ? `${baseError} ${hint}`
+          : baseError
+        : `Could not send 6-digit Email OTP (HTTP ${status || 'error'}). Please check your email and server SMTP settings.`;
+      throw new Error(detail);
     }
 
     const now = new Date().toISOString();
@@ -7840,25 +7935,19 @@ export const firestoreService = {
       );
     }
 
-    const response = await fetch(resolveApiUrl('/api/otp?action=verify'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'verify',
-        otpId: cleanOtpId,
-        email: targetEmail,
-        purpose: params.purpose,
-        code: cleanCode,
-        challengeToken: params.challengeToken,
-      }),
-    });
-    const resData = (await response.json().catch(() => ({}))) as {
+    const { ok, status, data: resData } = await postOtpApiJson<{
       verified?: boolean;
-      error?: string;
-    };
+    }>('/api/otp?action=verify', '/api/otp/verify', {
+      action: 'verify',
+      otpId: cleanOtpId,
+      email: targetEmail,
+      purpose: params.purpose,
+      code: cleanCode,
+      challengeToken: params.challengeToken,
+    });
 
     const now = new Date().toISOString();
-    if (!response.ok || !resData.verified) {
+    if (!ok || !resData.verified) {
       const nextAttempts = record.attempts + 1;
       try {
         await updateDoc(ref, {
@@ -7873,7 +7962,10 @@ export const firestoreService = {
         remaining > 0
           ? ` (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`
           : ' (Attempt limit reached — please Resend OTP)';
-      throw new Error((resData.error || 'Incorrect 6-digit OTP code.') + suffix);
+      throw new Error(
+        (resData.error || `Incorrect 6-digit OTP code (HTTP ${status || 'error'}).`) +
+          suffix
+      );
     }
 
     try {

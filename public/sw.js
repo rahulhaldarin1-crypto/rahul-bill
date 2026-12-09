@@ -4,7 +4,7 @@
  * are never served stale or corrupted with an HTML fallback.
  */
 
-const CACHE_NAME = 'glamour-galleria-shell-v6';
+const CACHE_NAME = 'glamour-galleria-shell-v7';
 const SHELL_URLS = [
   '/offline.html',
   '/manifest.json',
@@ -30,7 +30,7 @@ self.addEventListener('install', (event) => {
       .then(async (cache) => {
         await cache.addAll(SHELL_URLS).catch(() => undefined);
         try {
-          const rootResp = await fetch('/', { cache: 'no-cache' });
+          const rootResp = await fetch('/', { cache: 'no-store' });
           const ct = (rootResp.headers.get('content-type') || '').toLowerCase();
           if (rootResp.ok && rootResp.type === 'basic' && ct.includes('text/html')) {
             await cache.put('/', rootResp);
@@ -79,6 +79,7 @@ function shouldBypassRequest(request) {
     url.pathname === '/robots.txt' ||
     url.pathname === '/sitemap.xml' ||
     url.pathname === '/apk-version.json' ||
+    url.pathname === '/index.html' ||
     url.pathname.startsWith('/__/') ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/assets/')
@@ -86,12 +87,15 @@ function shouldBypassRequest(request) {
     return true;
   }
 
-  // Never intercept OAuth/redirect query callbacks
+  // Never intercept OAuth/redirect or live cache-busting query callbacks
   if (
     url.searchParams.has('code') ||
     url.searchParams.has('state') ||
     url.searchParams.has('apiKey') ||
-    url.searchParams.has('authuser')
+    url.searchParams.has('authuser') ||
+    url.searchParams.has('gg_ota') ||
+    url.searchParams.has('gg_boot') ||
+    url.searchParams.has('gg_v')
   ) {
     return true;
   }
@@ -108,7 +112,7 @@ self.addEventListener('fetch', (event) => {
   // Navigation requests: Network-first so mobile browsers always receive the latest hashed CSS/JS refs
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request, { cache: 'no-cache' })
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
           if (

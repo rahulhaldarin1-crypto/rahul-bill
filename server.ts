@@ -622,15 +622,26 @@ async function startServer(): Promise<void> {
       }
 
       const smtpHost = String(process.env.SMTP_HOST || '').trim();
-      const smtpPort = Number(process.env.SMTP_PORT || 587);
+      const rawPort = String(process.env.SMTP_PORT || '587').trim();
+      const smtpPort = Number(rawPort || 587);
       const smtpUser = String(process.env.SMTP_USER || '').trim();
       const smtpPass = String(process.env.SMTP_PASS || '').trim();
       const fromEmail = String(process.env.OTP_FROM_EMAIL || smtpUser).trim();
 
-      if (!smtpHost || !smtpUser || !smtpPass || !fromEmail || !Number.isFinite(smtpPort)) {
+      const missingEnv: string[] = [];
+      if (!smtpHost) missingEnv.push('SMTP_HOST');
+      if (!smtpUser) missingEnv.push('SMTP_USER');
+      if (!smtpPass) missingEnv.push('SMTP_PASS');
+      if (!fromEmail) missingEnv.push('OTP_FROM_EMAIL');
+      if (!Number.isFinite(smtpPort) || smtpPort <= 0) missingEnv.push('SMTP_PORT');
+
+      if (missingEnv.length > 0) {
         res.status(503).json({
-          error:
-            'Email OTP service is not configured yet. Please configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and OTP_FROM_EMAIL environment variables.',
+          error: `Email OTP service is not configured yet (Missing: ${missingEnv.join(', ')}).`,
+          code: 'SMTP_NOT_CONFIGURED',
+          missingEnv,
+          smtpConfigured: false,
+          hint: 'Add SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and OTP_FROM_EMAIL in your server/Vercel environment variables to enable live Email OTP delivery.',
         });
         return;
       }
@@ -667,29 +678,50 @@ async function startServer(): Promise<void> {
         host: smtpHost,
         port: smtpPort,
         secure: smtpPort === 465,
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
         auth: {
           user: smtpUser,
           pass: smtpPass,
         },
       });
 
-      await transporter.sendMail({
-        from: `"${brandTitle}" <${fromEmail}>`,
-        to: targetEmail,
-        subject: `${brandTitle} - Your 6-Digit OTP (${purposeLabel})`,
-        text: `Your ${brandTitle} 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for ${expiryMinutes} minutes. Do not share this code with anyone.`,
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid ${borderHex}; border-radius: 16px; background: ${bgHex}; color: #1F122B;">
-            <h2 style="margin: 0 0 8px; color: ${accentHex}; font-size: 20px;">${escapeHtml(brandTitle)}</h2>
-            <p style="margin: 0 0 16px; font-size: 13px; color: #5B4B6B;">${escapeHtml(purposeLabel)}</p>
-            <p style="margin: 0 0 12px; font-size: 14px;">Use the 6-digit OTP below to complete your verification:</p>
-            <div style="margin: 16px 0; padding: 14px 20px; background: #FFFFFF; border: 1px solid ${borderHex}; border-radius: 12px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: ${accentHex}; font-family: monospace;">
-              ${escapeHtml(code)}
+      try {
+        await transporter.sendMail({
+          from: `"${brandTitle}" <${fromEmail}>`,
+          to: targetEmail,
+          subject: `${brandTitle} - Your 6-Digit OTP (${purposeLabel})`,
+          text: `Your ${brandTitle} 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for ${expiryMinutes} minutes. Do not share this code with anyone.`,
+          html: `
+            <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid ${borderHex}; border-radius: 16px; background: ${bgHex}; color: #1F122B;">
+              <h2 style="margin: 0 0 8px; color: ${accentHex}; font-size: 20px;">${escapeHtml(brandTitle)}</h2>
+              <p style="margin: 0 0 16px; font-size: 13px; color: #5B4B6B;">${escapeHtml(purposeLabel)}</p>
+              <p style="margin: 0 0 12px; font-size: 14px;">Use the 6-digit OTP below to complete your verification:</p>
+              <div style="margin: 16px 0; padding: 14px 20px; background: #FFFFFF; border: 1px solid ${borderHex}; border-radius: 12px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: ${accentHex}; font-family: monospace;">
+                ${escapeHtml(code)}
+              </div>
+              <p style="margin: 0; font-size: 12px; color: #6B5B7B;">This code expires in <strong>${expiryMinutes} minutes</strong>. If you did not request this code, you can safely ignore this email.</p>
             </div>
-            <p style="margin: 0; font-size: 12px; color: #6B5B7B;">This code expires in <strong>${expiryMinutes} minutes</strong>. If you did not request this code, you can safely ignore this email.</p>
-          </div>
-        `,
-      });
+          `,
+        });
+      } catch (mailErr: unknown) {
+        const errObj =
+          mailErr && typeof mailErr === 'object'
+            ? (mailErr as { code?: string; responseCode?: number; message?: string })
+            : {};
+        const errCode = String(
+          errObj.code || (errObj.responseCode ? `SMTP_${errObj.responseCode}` : 'SMTP_SEND_FAILED')
+        );
+        const errDetail = String(errObj.message || 'SMTP connection failed').slice(0, 180);
+        console.error('OTP SMTP sendMail error:', errCode, errDetail);
+        res.status(502).json({
+          error: `Email delivery failed (${errCode}). Check your SMTP credentials and try again.`,
+          code: errCode,
+          hint: 'Verify SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS (Gmail App Password), and OTP_FROM_EMAIL in server environment variables.',
+        });
+        return;
+      }
 
       otpCooldownMap.set(cooldownKey, resendAvailableAtMs);
 
@@ -807,6 +839,15 @@ async function startServer(): Promise<void> {
     res.json({ verified: true, otpId, email: targetEmail, purpose });
   };
 
+  app.get('/api/otp', (_req: Request, res: Response) => {
+    const smtpConfigured = Boolean(
+      String(process.env.SMTP_HOST || '').trim() &&
+        String(process.env.SMTP_USER || '').trim() &&
+        String(process.env.SMTP_PASS || '').trim() &&
+        String(process.env.OTP_FROM_EMAIL || process.env.SMTP_USER || '').trim()
+    );
+    res.json({ ok: true, service: 'gg-otp', smtpConfigured });
+  });
   app.post('/api/otp/send', handleOtpSend);
   app.post('/api/otp/verify', handleOtpVerify);
   app.post('/api/otp', async (req: Request, res: Response) => {

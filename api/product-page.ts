@@ -886,6 +886,7 @@ async function getHtmlTemplate(origin: string): Promise<string> {
     try {
       const resp = await fetch(`${origin}/index.html`, {
         headers: { Accept: 'text/html' },
+        cache: 'no-store',
         signal: controller.signal,
       });
       if (resp.ok) {
@@ -1388,6 +1389,10 @@ export default async function handler(
         ? 'no-cache, no-store, must-revalidate'
         : 'public, max-age=0, s-maxage=60, stale-while-revalidate=300'
     );
+    if (isGgMessageHost) {
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
     if (String(req?.method || 'GET').toUpperCase() === 'HEAD') {
       res.status(200).end();
       return;

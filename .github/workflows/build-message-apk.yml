@@ -42,7 +42,8 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
-          node scripts/configure-android-project.mjs message || true
+          node scripts/configure-android-project.mjs message
+          grep -E "versionCode|versionName|applicationId" android/app/build.gradle
 
       - name: Apply GG MESSAGE display launcher icon
         run: |
