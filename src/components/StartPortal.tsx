@@ -221,6 +221,7 @@ interface StartPortalProps {
   blockedSellerIds?: string[];
   sellersLoaded?: boolean;
   isCatalogLoading?: boolean;
+  isRestoringCustomerSession?: boolean;
   catalogLoadError?: boolean;
   onRetryCatalog?: () => void;
   sellerPaymentProfiles?: Record<string, SellerPublicPaymentProfile>;
@@ -474,6 +475,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
   blockedSellerIds = [],
   sellersLoaded = false,
   isCatalogLoading = false,
+  isRestoringCustomerSession = false,
   catalogLoadError = false,
   onRetryCatalog,
   sellerPaymentProfiles = {},
@@ -5700,6 +5702,7 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         ) : portalView === 'gg-message' ? (
           <GgMessageView
             loggedInCustomer={loggedInCustomer}
+            isRestoringSession={isRestoringCustomerSession}
             incomingCalls={incomingGgCalls}
             autoAcceptCallId={pendingAcceptCallId}
             onConsumeAutoAcceptCall={() => setPendingAcceptCallId(null)}

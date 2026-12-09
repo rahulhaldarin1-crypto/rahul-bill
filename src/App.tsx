@@ -72,10 +72,13 @@ import {
   WorkspaceData,
 } from './types/business';
 import {
+  getCachedCustomerProfile,
   getCustomerSessionId,
   getSellerSessionId,
+  hydrateCustomerSessionStorage,
   hydrateDeviceGuestStorage,
   setAdminUnlockedStored,
+  setCachedCustomerProfile,
   setCustomerSessionId,
 } from './utils/adminAuth';
 import {
@@ -87,6 +90,7 @@ import {
 import { api } from './utils/api';
 import {
   checkForNativeApkUpdate,
+  clearNativeUserSession,
   initCapacitorBackButtonListener,
   initCapacitorResumeOtaCheck,
   type NativeApkUpdateInfo,
@@ -140,7 +144,17 @@ export default function App() {
   const [customerProductReviews, setCustomerProductReviews] = useState<
     ProductReview[]
   >([]);
-  const [isolatedCustomer, setIsolatedCustomer] = useState<Client | null>(null);
+  const [isolatedCustomer, setIsolatedCustomer] = useState<Client | null>(() => {
+    if (adminOnlyMode) return null;
+    const initialId = getCustomerSessionId();
+    return initialId ? getCachedCustomerProfile(initialId) : null;
+  });
+  const [customerSessionHydrated, setCustomerSessionHydrated] = useState<boolean>(
+    () => adminOnlyMode
+  );
+  const [customerSessionVerified, setCustomerSessionVerified] = useState<boolean>(
+    () => adminOnlyMode
+  );
   const [isolatedCustomerOrders, setIsolatedCustomerOrders] = useState<CustomerOrder[]>([]);
   const [isolatedCustomerBills, setIsolatedCustomerBills] = useState<Invoice[]>([]);
   const [isolatedCustomerSubscriptions, setIsolatedCustomerSubscriptions] = useState<
@@ -294,6 +308,9 @@ export default function App() {
   });
   const [entrySplashFading, setEntrySplashFading] = useState(false);
 
+  const customerSessionChecking =
+    !adminOnlyMode && (!customerSessionHydrated || !customerSessionVerified);
+
   useEffect(() => {
     if (!showEntrySplash) return undefined;
     const dismissNow = () => {
@@ -301,7 +318,7 @@ export default function App() {
       setShowEntrySplash(false);
     };
     window.addEventListener('gg-native-call-intent', dismissNow, { once: true });
-    if (loading) {
+    if (loading || customerSessionChecking) {
       return () => {
         window.removeEventListener('gg-native-call-intent', dismissNow);
       };
@@ -317,10 +334,96 @@ export default function App() {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(hideTimer);
     };
-  }, [showEntrySplash, loading]);
+  }, [showEntrySplash, loading, customerSessionChecking]);
 
   useEffect(() => {
-    void hydrateDeviceGuestStorage();
+    if (adminOnlyMode) {
+      void hydrateDeviceGuestStorage();
+      return;
+    }
+
+    let active = true;
+    const restorePersistedSession = async () => {
+      try {
+        const { sessionId: restoredId, profile: restoredProfile } =
+          await hydrateCustomerSessionStorage();
+        if (!active) return;
+
+        if (restoredId) {
+          if (restoredProfile) {
+            setIsolatedCustomer((prev) => prev || restoredProfile);
+          }
+          setCustomerSessionIdState((prev) => prev || restoredId);
+          setCustomerSessionHydrated(true);
+          return;
+        }
+
+        await getRedirectResult(auth).catch(() => null);
+        if (!active) return;
+
+        const currentUser = await new Promise<import('./firebase').FirebaseAuthUser | null>(
+          (resolve) => {
+            if (auth.currentUser) {
+              resolve(auth.currentUser);
+              return;
+            }
+            let done = false;
+            let unsub: (() => void) | undefined;
+            const finish = (u: import('./firebase').FirebaseAuthUser | null) => {
+              if (done) return;
+              done = true;
+              window.clearTimeout(timer);
+              unsub?.();
+              resolve(u);
+            };
+            const timer = window.setTimeout(() => finish(auth.currentUser), 1200);
+            unsub = onAuthStateChanged(auth, (u) => finish(u));
+          }
+        );
+        if (!active) return;
+
+        if (currentUser?.uid) {
+          try {
+            const resolved = await api.resolveGoogleCustomerAccount({
+              uid: currentUser.uid,
+              email: currentUser.email,
+              displayName: currentUser.displayName,
+              photoURL: currentUser.photoURL,
+            });
+            if (!active) return;
+            if (!resolved.needsOnboarding && resolved.client) {
+              setIsolatedCustomer(resolved.client);
+              setCustomerSessionId(resolved.client.id);
+              setCachedCustomerProfile(resolved.client);
+              setCustomerSessionIdState(resolved.client.id);
+              setCustomerSessionVerified(true);
+              setCustomerSessionHydrated(true);
+              return;
+            }
+          } catch {
+            // ignore transient Google lookup error during startup restore
+          }
+        }
+
+        if (active) {
+          setCustomerSessionVerified(true);
+          setCustomerSessionHydrated(true);
+        }
+      } catch {
+        if (active) {
+          setCustomerSessionVerified(true);
+          setCustomerSessionHydrated(true);
+        }
+      }
+    };
+
+    void restorePersistedSession();
+    return () => {
+      active = false;
+    };
+  }, [adminOnlyMode]);
+
+  useEffect(() => {
     const cleanupBack = initCapacitorBackButtonListener((msg) => {
       setExitPromptToast(msg);
       window.setTimeout(() => {
@@ -823,20 +926,37 @@ export default function App() {
 
   // In Customer Mode, subscribe ONLY to the logged-in customer's own client record, orders, and bills
   useEffect(() => {
-    if (adminOnlyMode) return;
+    if (adminOnlyMode || !customerSessionHydrated) return;
     if (!customerSessionId) {
       setIsolatedCustomer(null);
       setIsolatedCustomerOrders([]);
       setIsolatedCustomerBills([]);
       setIsolatedCustomerSubscriptions([]);
+      setCustomerSessionVerified(true);
       return;
     }
 
     let active = true;
+    let firstEmissionDone = false;
+    const hasCachedSnapshot = Boolean(getCachedCustomerProfile(customerSessionId));
+    const fallbackMs =
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 150
+        : hasCachedSnapshot
+          ? 1800
+          : 5000;
+    const verifyTimeout = window.setTimeout(() => {
+      if (active && !firstEmissionDone) {
+        setCustomerSessionVerified(true);
+      }
+    }, fallbackMs);
+
     const unsubscribe = api.subscribeCustomerAccount(
       customerSessionId,
       (client) => {
         if (!active) return;
+        firstEmissionDone = true;
+        window.clearTimeout(verifyTimeout);
         if (!client) {
           setIsolatedCustomer(null);
           setIsolatedCustomerOrders([]);
@@ -844,9 +964,12 @@ export default function App() {
           setIsolatedCustomerSubscriptions([]);
           setCustomerSessionId(null);
           setCustomerSessionIdState(null);
+          setCustomerSessionVerified(true);
           return;
         }
         setIsolatedCustomer(client);
+        setCachedCustomerProfile(client);
+        setCustomerSessionVerified(true);
       },
       (orders) => {
         if (active) setIsolatedCustomerOrders(orders);
@@ -855,7 +978,12 @@ export default function App() {
         if (active) setIsolatedCustomerBills(bills);
       },
       () => {
-        // ignore transient snapshot errors
+        // Preserve cached session if offline/transient error prevents Firestore snapshot
+        if (active) {
+          firstEmissionDone = true;
+          window.clearTimeout(verifyTimeout);
+          setCustomerSessionVerified(true);
+        }
       }
     );
 
@@ -871,10 +999,11 @@ export default function App() {
 
     return () => {
       active = false;
+      window.clearTimeout(verifyTimeout);
       unsubscribe();
       unsubSubscriptions();
     };
-  }, [adminOnlyMode, customerSessionId]);
+  }, [adminOnlyMode, customerSessionId, customerSessionHydrated]);
 
   const navigateTo = useCallback(
     (
@@ -1698,23 +1827,30 @@ export default function App() {
     (client: Client) => {
       setIsolatedCustomer(client);
       setCustomerSessionId(client.id);
+      setCachedCustomerProfile(client);
       setCustomerSessionIdState(client.id);
+      setCustomerSessionHydrated(true);
+      setCustomerSessionVerified(true);
     },
     []
   );
 
   const handleCustomerLogout = useCallback(() => {
     void signOut(auth).catch(() => undefined);
+    clearNativeUserSession();
     setCustomerSessionId(null);
     setCustomerSessionIdState(null);
     setIsolatedCustomer(null);
     setIsolatedCustomerOrders([]);
     setIsolatedCustomerBills([]);
     setIsolatedCustomerSubscriptions([]);
+    setCustomerSessionHydrated(true);
+    setCustomerSessionVerified(true);
   }, []);
 
   const handleCustomerUpdated = useCallback((client: Client) => {
     setIsolatedCustomer(client);
+    setCachedCustomerProfile(client);
   }, []);
 
   const handleSubscriptionCreated = useCallback((sub: DeliverySubscription) => {
@@ -1795,7 +1931,7 @@ export default function App() {
   // Keep workspaceLoaded read cleanly for admin-mode sanity checks
   void workspaceLoaded;
 
-  if (loading) {
+  if (loading || (standaloneMessageMode && customerSessionChecking)) {
     return (
       <div
         className={`min-h-screen flex flex-col items-center justify-center px-6 text-center ${
@@ -1843,6 +1979,7 @@ export default function App() {
           blockedSellerIds={blockedSellerIds}
           sellersLoaded={sellersLoaded}
           isCatalogLoading={loading || (!storefrontCatalogSynced && !storefrontLoadError)}
+          isRestoringCustomerSession={customerSessionChecking}
           catalogLoadError={storefrontLoadError}
           onRetryCatalog={() => {
             setStorefrontLoadError(false);

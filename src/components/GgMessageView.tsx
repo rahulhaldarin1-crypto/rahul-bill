@@ -286,6 +286,7 @@ function shapeSdpForAdaptiveBandwidth(sdp: string, mode: GgCallMode): string {
 
 interface GgMessageViewProps {
   loggedInCustomer: Client | null;
+  isRestoringSession?: boolean;
   incomingCalls?: GgCallSession[];
   autoAcceptCallId?: string | null;
   onConsumeAutoAcceptCall?: () => void;
@@ -567,6 +568,7 @@ const GgVoiceMessageBubble: React.FC<GgVoiceMessageBubbleProps> = ({
 
 export const GgMessageView: React.FC<GgMessageViewProps> = ({
   loggedInCustomer,
+  isRestoringSession = false,
   incomingCalls = [],
   autoAcceptCallId = null,
   onConsumeAutoAcceptCall,
@@ -4731,7 +4733,19 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           </div>
         )}
 
-        {!loggedInCustomer ? (
+        {!loggedInCustomer && isRestoringSession ? (
+          <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-[#F0F7F8]">
+            <img
+              src="/gg-message-logo.png"
+              alt="GG MESSAGE"
+              width={72}
+              height={72}
+              className="w-[72px] h-[72px] rounded-[20px] object-cover shadow-md"
+            />
+            <div className="w-8 h-8 rounded-full border-[3px] border-[#0F4C5C]/20 border-t-[#0F4C5C] animate-spin" />
+            <div className="text-sm font-bold text-[#0F4C5C]">GG MESSAGE</div>
+          </div>
+        ) : !loggedInCustomer ? (
           /* Sign In / Register Above Google Sign-In Gate */
           <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-6 sm:p-10 flex flex-col items-center justify-center text-center space-y-4">
             <img

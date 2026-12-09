@@ -1,4 +1,6 @@
 import { Preferences } from '@capacitor/preferences';
+import type { Client } from '../types/business';
+import { getNativeSignedInUserId } from './nativeAndroidBridge';
 
 const ADMIN_LOCK_SALT = 'gg-admin-lock';
 const ADMIN_LOCK_HASH =
@@ -104,6 +106,7 @@ const ADMIN_UNLOCKED_KEY = 'gg_admin_unlocked_persistent_v2';
 const LEGACY_ADMIN_SESSION_KEY = 'gg_admin_unlocked_session_v1';
 const LEGACY_ADMIN_KEY = 'gg_admin_unlocked_v1';
 const CUSTOMER_SESSION_KEY = 'gg_customer_client_id_persistent_v2';
+const CUSTOMER_PROFILE_SNAPSHOT_KEY = 'gg_customer_profile_snapshot_v2';
 const LEGACY_CUSTOMER_KEY = 'gg_customer_client_id_v1';
 const SELLER_SESSION_KEY = 'gg_seller_session_id_v1';
 
@@ -150,11 +153,81 @@ export function getCustomerSessionId(): string | null {
     if (legacy && legacy.trim()) {
       const clean = legacy.trim();
       localStorage.setItem(CUSTOMER_SESSION_KEY, clean);
+      mirrorPreferenceSet(CUSTOMER_SESSION_KEY, clean);
       return clean;
+    }
+    const nativeId = getNativeSignedInUserId();
+    if (nativeId) {
+      localStorage.setItem(CUSTOMER_SESSION_KEY, nativeId);
+      mirrorPreferenceSet(CUSTOMER_SESSION_KEY, nativeId);
+      return nativeId;
     }
     return null;
   } catch {
+    return getNativeSignedInUserId();
+  }
+}
+
+function buildSafeCustomerSnapshot(client: Client): Client {
+  return {
+    id: String(client.id || '').trim(),
+    name: String(client.name || '').trim(),
+    mobile: String(client.mobile || ''),
+    whatsapp: String(client.whatsapp || ''),
+    phone: client.phone,
+    normalizedPhone: client.normalizedPhone,
+    email: client.email,
+    kycEmail: client.kycEmail,
+    kycVerified: client.kycVerified,
+    kycVerifiedAt: client.kycVerifiedAt,
+    profilePhotoDataUrl: client.profilePhotoDataUrl,
+    ggHandle: client.ggHandle,
+    authProvider: client.authProvider,
+    authUid: client.authUid,
+    deviceId: client.deviceId,
+    isGuest: client.isGuest,
+    profileCompleted: client.profileCompleted,
+    referralCode: client.referralCode,
+    address: String(client.address || ''),
+    city: String(client.city || ''),
+    state: String(client.state || ''),
+    pinCode: String(client.pinCode || ''),
+    detectedCountry: client.detectedCountry,
+    isOnline: client.isOnline,
+    lastSeen: client.lastSeen,
+    createdAt: client.createdAt || new Date().toISOString(),
+    updatedAt: client.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function getCachedCustomerProfile(expectedClientId?: string | null): Client | null {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_PROFILE_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<Client>;
+    const id = String(parsed?.id || '').trim();
+    if (!id) return null;
+    if (expectedClientId && expectedClientId.trim() && id !== expectedClientId.trim()) {
+      return null;
+    }
+    return buildSafeCustomerSnapshot(parsed as Client);
+  } catch {
     return null;
+  }
+}
+
+export function setCachedCustomerProfile(client: Client | null): void {
+  try {
+    if (client && String(client.id || '').trim()) {
+      const serialized = JSON.stringify(buildSafeCustomerSnapshot(client));
+      localStorage.setItem(CUSTOMER_PROFILE_SNAPSHOT_KEY, serialized);
+      mirrorPreferenceSet(CUSTOMER_PROFILE_SNAPSHOT_KEY, serialized);
+    } else {
+      localStorage.removeItem(CUSTOMER_PROFILE_SNAPSHOT_KEY);
+      mirrorPreferenceRemove(CUSTOMER_PROFILE_SNAPSHOT_KEY);
+    }
+  } catch {
+    // ignore storage failures
   }
 }
 
@@ -163,9 +236,13 @@ export function setCustomerSessionId(clientId: string | null): void {
     sessionStorage.removeItem(LEGACY_CUSTOMER_KEY);
     localStorage.removeItem(LEGACY_CUSTOMER_KEY);
     if (clientId && clientId.trim()) {
-      localStorage.setItem(CUSTOMER_SESSION_KEY, clientId.trim());
+      const clean = clientId.trim();
+      localStorage.setItem(CUSTOMER_SESSION_KEY, clean);
+      mirrorPreferenceSet(CUSTOMER_SESSION_KEY, clean);
     } else {
       localStorage.removeItem(CUSTOMER_SESSION_KEY);
+      mirrorPreferenceRemove(CUSTOMER_SESSION_KEY);
+      setCachedCustomerProfile(null);
     }
   } catch {
     // ignore storage failures
@@ -248,9 +325,11 @@ export function setStoredDeviceGuestProfile(
 
 export async function hydrateDeviceGuestStorage(): Promise<StoredDeviceGuestProfile | null> {
   try {
-    const [prefDeviceId, prefProfile] = await Promise.all([
+    const [prefDeviceId, prefProfile, prefSessionId, prefClientSnap] = await Promise.all([
       Preferences.get({ key: GG_DEVICE_INSTALL_ID_KEY }).catch(() => ({ value: null })),
       Preferences.get({ key: GG_DEVICE_GUEST_PROFILE_KEY }).catch(() => ({ value: null })),
+      Preferences.get({ key: CUSTOMER_SESSION_KEY }).catch(() => ({ value: null })),
+      Preferences.get({ key: CUSTOMER_PROFILE_SNAPSHOT_KEY }).catch(() => ({ value: null })),
     ]);
 
     const localDeviceId = localStorage.getItem(GG_DEVICE_INSTALL_ID_KEY);
@@ -266,10 +345,41 @@ export async function hydrateDeviceGuestStorage(): Promise<StoredDeviceGuestProf
     } else if (localProfileRaw?.trim() && !prefProfile?.value?.trim()) {
       mirrorPreferenceSet(GG_DEVICE_GUEST_PROFILE_KEY, localProfileRaw.trim());
     }
+
+    const localSessionId = localStorage.getItem(CUSTOMER_SESSION_KEY)?.trim() || '';
+    const prefSessionVal = prefSessionId?.value?.trim() || '';
+    const nativeUid = getNativeSignedInUserId() || '';
+    const resolvedSessionId = localSessionId || prefSessionVal || nativeUid;
+    if (resolvedSessionId) {
+      if (!localSessionId) {
+        localStorage.setItem(CUSTOMER_SESSION_KEY, resolvedSessionId);
+      }
+      if (!prefSessionVal) {
+        mirrorPreferenceSet(CUSTOMER_SESSION_KEY, resolvedSessionId);
+      }
+    }
+
+    const localClientRaw = localStorage.getItem(CUSTOMER_PROFILE_SNAPSHOT_KEY)?.trim() || '';
+    const prefClientRaw = prefClientSnap?.value?.trim() || '';
+    if (!localClientRaw && prefClientRaw) {
+      localStorage.setItem(CUSTOMER_PROFILE_SNAPSHOT_KEY, prefClientRaw);
+    } else if (localClientRaw && !prefClientRaw) {
+      mirrorPreferenceSet(CUSTOMER_PROFILE_SNAPSHOT_KEY, localClientRaw);
+    }
   } catch {
     // ignore preference hydration failures
   }
   return getStoredDeviceGuestProfile();
+}
+
+export async function hydrateCustomerSessionStorage(): Promise<{
+  sessionId: string | null;
+  profile: Client | null;
+}> {
+  await hydrateDeviceGuestStorage();
+  const sessionId = getCustomerSessionId();
+  const profile = sessionId ? getCachedCustomerProfile(sessionId) : null;
+  return { sessionId, profile };
 }
 
 export function getSellerSessionId(): string | null {

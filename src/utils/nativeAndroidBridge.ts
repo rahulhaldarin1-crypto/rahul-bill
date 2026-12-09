@@ -39,6 +39,7 @@ interface GgNativeBridgeApi {
   cancelMessageNotification?: (threadId: string) => void;
   syncSignedInUser?: (userId: string, userName: string) => void;
   clearSignedInUser?: () => void;
+  getSignedInUserId?: () => string;
   consumePendingLaunchIntent?: () => string;
   getAppVersionInfo?: () => string;
   openExternalUrl?: (url: string) => boolean;
@@ -651,6 +652,17 @@ export function clearNativeUserSession(): void {
     bridge.clearSignedInUser();
   } catch {
     // ignore
+  }
+}
+
+export function getNativeSignedInUserId(): string | null {
+  const bridge = getBridge();
+  if (!bridge?.getSignedInUserId) return null;
+  try {
+    const clean = String(bridge.getSignedInUserId() || '').trim();
+    return clean || null;
+  } catch {
+    return null;
   }
 }
 

@@ -1048,6 +1048,17 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public String getSignedInUserId() {
+            try {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                String uid = prefs.getString(PREF_UID, "");
+                return uid == null ? "" : uid.trim();
+            } catch (Exception ignored) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
         public String consumePendingLaunchIntent() {
             String out = pendingLaunchActionJson;
             pendingLaunchActionJson = null;
