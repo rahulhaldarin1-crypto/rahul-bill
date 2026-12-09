@@ -4,7 +4,10 @@ import {
   Camera,
   CheckCircle2,
   Loader2,
+  Mail,
   Phone,
+  RefreshCw,
+  ShieldCheck,
   SkipForward,
   User,
   UserCheck,
@@ -19,6 +22,10 @@ import {
   validateGuestDisplayName,
 } from '../utils/calculations';
 import { uploadMediaToCloudinary } from '../utils/cloudinary';
+import {
+  maskEmailForDisplay,
+  normalizeRecoveryEmail,
+} from '../utils/customerPhoneAuth';
 import { requestNativeSimPhoneNumber } from '../utils/nativeAndroidBridge';
 import { CustomerAvatar } from './CustomerAvatar';
 
@@ -47,7 +54,7 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
   accent = 'teal',
   autoDetectSim = true,
 }) => {
-  const [step, setStep] = useState<'phone' | 'name' | 'photo'>('phone');
+  const [step, setStep] = useState<'phone' | 'email_otp' | 'name' | 'photo'>('phone');
   const [countryCode, setCountryCode] = useState<string>('+91');
   const [phoneInput, setPhoneInput] = useState<string>('');
   const [fullPhone, setFullPhone] = useState<string>('');
@@ -59,6 +66,17 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
   const [photoUrl, setPhotoUrl] = useState<string>('');
   const [uploadingPhoto, setUploadingPhoto] = useState<boolean>(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+
+  const [otpSession, setOtpSession] = useState<{
+    otpId: string;
+    email: string;
+    challengeToken: string;
+    resendAvailableAt: string;
+  } | null>(null);
+  const [otpInput, setOtpInput] = useState<string>('');
+  const [otpCooldownSec, setOtpCooldownSec] = useState<number>(0);
+  const [resendingOtp, setResendingOtp] = useState<boolean>(false);
+  const [verifiedLoginOtpId, setVerifiedLoginOtpId] = useState<string>('');
 
   const [busy, setBusy] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
@@ -96,6 +114,37 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
     };
   }, [autoDetectSim]);
 
+  useEffect(() => {
+    if (!otpSession?.resendAvailableAt) {
+      setOtpCooldownSec(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const targetMs = Date.parse(otpSession.resendAvailableAt);
+      if (Number.isNaN(targetMs)) {
+        setOtpCooldownSec(0);
+        return;
+      }
+      setOtpCooldownSec(Math.max(0, Math.ceil((targetMs - Date.now()) / 1000)));
+    };
+    updateRemaining();
+    const id = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(id);
+  }, [otpSession?.resendAvailableAt]);
+
+  const sendLoginOtpToKycEmail = async (kycEmail: string) => {
+    const cleanEmail = normalizeRecoveryEmail(kycEmail);
+    const res = await api.sendEmailOtp(cleanEmail, 'gg_phone_login');
+    setOtpSession({
+      otpId: res.otpId,
+      email: res.email,
+      challengeToken: res.challengeToken,
+      resendAvailableAt: res.resendAvailableAt,
+    });
+    setOtpInput('');
+    setVerifiedLoginOtpId('');
+  };
+
   const handlePhoneContinue = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -111,6 +160,10 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
       setFullPhone(normalized);
       const matched = await api.lookupClientByFullPhone(normalized);
       setExistingClient(matched);
+      setVerifiedLoginOtpId('');
+      setOtpSession(null);
+      setOtpInput('');
+
       if (matched) {
         setNameInput(String(matched.name || '').trim());
         setPhotoUrl(String(matched.profilePhotoDataUrl || '').trim());
@@ -118,10 +171,80 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
         setNameInput('');
         setPhotoUrl('');
       }
-      setStep('name');
+
+      if (matched && matched.kycVerified && matched.kycEmail?.trim()) {
+        await sendLoginOtpToKycEmail(matched.kycEmail);
+        setStep('email_otp');
+      } else {
+        setStep('name');
+      }
     } catch (err: unknown) {
       setError(
         formatApiError(err, 'Could not verify your mobile number. Please try again.')
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendLoginOtp = async () => {
+    const targetEmail = otpSession?.email || existingClient?.kycEmail || '';
+    if (!targetEmail || resendingOtp || busy || otpCooldownSec > 0) return;
+    setError('');
+    setResendingOtp(true);
+    try {
+      await sendLoginOtpToKycEmail(targetEmail);
+    } catch (err: unknown) {
+      setError(
+        formatApiError(err, 'Could not resend OTP. Please wait a moment and retry.')
+      );
+    } finally {
+      setResendingOtp(false);
+    }
+  };
+
+  const handleVerifyEmailOtpContinue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!otpSession || !existingClient) {
+      setError('Verification session expired. Please enter your phone number again.');
+      return;
+    }
+    const cleanCode = otpInput.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setError('Please enter the 6-digit OTP sent to your verified email.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const verified = await api.verifyEmailOtp({
+        otpId: otpSession.otpId,
+        email: otpSession.email,
+        purpose: 'gg_phone_login',
+        code: cleanCode,
+        challengeToken: otpSession.challengeToken,
+      });
+      setVerifiedLoginOtpId(verified.otpId);
+
+      const existingName = String(existingClient.name || '').trim();
+      const nameCheck = validateGuestDisplayName(existingName, 'Name');
+      if (nameCheck.valid) {
+        const client = await api.completePhoneSignInOrRegister({
+          fullPhone,
+          name: nameCheck.cleaned,
+          profilePhotoDataUrl: String(existingClient.profilePhotoDataUrl || '').trim(),
+          existingClientId: existingClient.id,
+          kycLoginOtpId: verified.otpId,
+        });
+        onAuthenticated(client);
+        return;
+      }
+
+      setStep('name');
+    } catch (err: unknown) {
+      setError(
+        formatApiError(err, 'Invalid or expired OTP. Please check your email and try again.')
       );
     } finally {
       setBusy(false);
@@ -188,6 +311,7 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
         profilePhotoDataUrl:
           selectedPhotoUrl !== undefined ? selectedPhotoUrl : photoUrl,
         existingClientId: existingClient?.id,
+        kycLoginOtpId: verifiedLoginOtpId || undefined,
       });
       onAuthenticated(client);
     } catch (err: unknown) {
@@ -199,6 +323,10 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
     }
   };
 
+  const requiresKycStep = Boolean(
+    existingClient?.kycVerified && existingClient?.kycEmail?.trim()
+  );
+
   return (
     <div className="w-full rounded-2xl border border-[#E5E7EB] bg-white p-4 text-left space-y-3.5 shadow-xs">
       <div className="flex items-center justify-between gap-2">
@@ -206,12 +334,23 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
           {(onBack || step !== 'phone') && (
             <button
               type="button"
-              disabled={busy || uploadingPhoto}
+              disabled={busy || uploadingPhoto || resendingOtp}
               onClick={() => {
                 setError('');
                 if (step === 'photo') {
                   setStep('name');
                 } else if (step === 'name') {
+                  if (requiresKycStep && !verifiedLoginOtpId) {
+                    setStep('email_otp');
+                  } else {
+                    setOtpSession(null);
+                    setVerifiedLoginOtpId('');
+                    setStep('phone');
+                  }
+                } else if (step === 'email_otp') {
+                  setOtpSession(null);
+                  setOtpInput('');
+                  setVerifiedLoginOtpId('');
                   setStep('phone');
                 } else {
                   onBack?.();
@@ -227,25 +366,32 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
             <h3 className="text-sm font-bold text-[#111b21] truncate">
               {step === 'phone'
                 ? 'Sign In / Register'
-                : step === 'name'
-                  ? 'Confirm Your Name'
-                  : 'Profile Photo'}
+                : step === 'email_otp'
+                  ? 'Verify KYC Email OTP'
+                  : step === 'name'
+                    ? 'Confirm Your Name'
+                    : 'Profile Photo'}
             </h3>
             <p className="text-[11px] text-[#667781] truncate">
               {step === 'phone'
                 ? 'Step 1 of 3 · Mobile Number'
-                : step === 'name'
-                  ? 'Step 2 of 3 · Display Name'
-                  : 'Step 3 of 3 · Photo (Optional)'}
+                : step === 'email_otp'
+                  ? '2-Step KYC Protection · Email OTP'
+                  : step === 'name'
+                    ? 'Step 2 of 3 · Display Name'
+                    : 'Step 3 of 3 · Photo (Optional)'}
             </p>
           </div>
         </div>
         {fullPhone && step !== 'phone' && (
           <button
             type="button"
-            disabled={busy || uploadingPhoto}
+            disabled={busy || uploadingPhoto || resendingOtp}
             onClick={() => {
               setError('');
+              setOtpSession(null);
+              setOtpInput('');
+              setVerifiedLoginOtpId('');
               setStep('phone');
             }}
             className={`rounded-lg border px-2 py-1 text-[10px] font-mono-num font-bold cursor-pointer ${badgeClass}`}
@@ -349,6 +495,87 @@ export const GgPhoneAuthFlow: React.FC<GgPhoneAuthFlowProps> = ({
               <CheckCircle2 className="w-4 h-4" />
             )}
             <span>{busy ? 'Checking...' : 'Continue'}</span>
+          </button>
+        </form>
+      )}
+
+      {step === 'email_otp' && (
+        <form onSubmit={handleVerifyEmailOtpContinue} noValidate className="space-y-3">
+          <div className="rounded-xl border border-[#BAE6FD] bg-[#F0F9FF] px-3.5 py-2.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[#0C4A6E]">
+              <ShieldCheck className="w-4 h-4 text-[#0284C7] shrink-0" />
+              <span>KYC Security Check</span>
+            </div>
+            <p className="text-[11px] text-[#0369A1] leading-relaxed">
+              We sent a 6-digit login OTP to your verified email{' '}
+              <span className="font-mono-num font-bold">
+                {maskEmailForDisplay(otpSession?.email || existingClient?.kycEmail || '')}
+              </span>
+              . Enter the code below to sign in.
+            </p>
+          </div>
+
+          <div>
+            <label
+              htmlFor="gg-phone-auth-email-otp"
+              className="block text-xs font-semibold text-[#374151] mb-1"
+            >
+              6-Digit Email OTP
+            </label>
+            <div
+              className={`flex items-center rounded-xl border border-[#D1D5DB] bg-[#F9FAFB] overflow-hidden focus-within:bg-white ${focusClass}`}
+            >
+              <span className="pl-3 text-[#0F4C5C] shrink-0">
+                <Mail className="w-4 h-4" />
+              </span>
+              <input
+                id="gg-phone-auth-email-otp"
+                type="text"
+                autoFocus
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={otpInput}
+                onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="Enter 6-digit OTP"
+                className="w-full min-w-0 bg-transparent px-3 py-2.5 text-sm font-mono-num tracking-widest text-[#111b21] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={resendingOtp || busy || otpCooldownSec > 0}
+              onClick={() => void handleResendLoginOtp()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D1D5DB] bg-white px-3 py-2 text-xs font-semibold text-[#374151] hover:bg-[#F3F4F6] cursor-pointer disabled:opacity-50"
+            >
+              {resendingOtp ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {resendingOtp
+                  ? 'Sending...'
+                  : otpCooldownSec > 0
+                    ? `Resend OTP (${otpCooldownSec}s)`
+                    : 'Resend OTP'}
+              </span>
+            </button>
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy || resendingOtp || otpInput.trim().length < 6}
+            className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shadow-xs cursor-pointer disabled:opacity-60 ${primaryBtnClass}`}
+          >
+            {busy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ShieldCheck className="w-4 h-4" />
+            )}
+            <span>{busy ? 'Verifying...' : 'Verify & Sign In'}</span>
           </button>
         </form>
       )}

@@ -36,7 +36,10 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'mobile', 'createdAt', 'updatedAt'])
         && data.id is string && data.id.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
-        && data.mobile is string && data.mobile.size() >= 0 && data.mobile.size() <= 40;
+        && data.mobile is string && data.mobile.size() >= 0 && data.mobile.size() <= 40
+        && (!('kycVerified' in data) || data.kycVerified is bool)
+        && (!('kycEmail' in data) || (data.kycEmail is string && data.kycEmail.size() <= 160))
+        && (!('kycVerifiedAt' in data) || (data.kycVerifiedAt is string && data.kycVerifiedAt.size() <= 60));
     }
 
     function isValidProduct(data) {
@@ -224,8 +227,9 @@ service cloud.firestore {
     function isValidEmailOtp(data) {
       return data.keys().hasAll(['id', 'email', 'purpose', 'otpHash', 'expiresAt', 'attempts', 'maxAttempts', 'verified', 'createdAt', 'updatedAt'])
         && data.id is string && data.id.size() <= 128
-        && data.email is string && data.email.size() >= 10 && data.email.size() <= 160
-        && data.purpose in ['customer_register', 'seller_register', 'customer_forgot_password', 'seller_forgot_password', 'admin_login']
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.purpose in ['customer_register', 'seller_register', 'customer_forgot_password', 'seller_forgot_password', 'admin_login', 'gg_kyc_verify', 'gg_phone_login']
+        && (!('targetPurpose' in data) || data.targetPurpose in ['customer_register', 'seller_register', 'customer_forgot_password', 'seller_forgot_password', 'admin_login', 'gg_kyc_verify', 'gg_phone_login'])
         && data.otpHash is string && data.otpHash.size() >= 32 && data.otpHash.size() <= 128
         && data.expiresAt is string && data.expiresAt.size() <= 60
         && data.attempts is number && data.attempts >= 0 && data.attempts <= 20

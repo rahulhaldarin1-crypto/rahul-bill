@@ -343,6 +343,9 @@ export interface Client {
   ggMutedPeerIds?: string[];
   isOnline?: boolean;
   lastSeen?: string;
+  kycVerified?: boolean;
+  kycEmail?: string;
+  kycVerifiedAt?: string;
   passwordHash?: string;
   passwordSalt?: string;
   runningPasswordEnc?: string;
@@ -818,12 +821,15 @@ export type EmailOtpPurpose =
   | 'seller_register'
   | 'customer_forgot_password'
   | 'seller_forgot_password'
-  | 'admin_login';
+  | 'admin_login'
+  | 'gg_kyc_verify'
+  | 'gg_phone_login';
 
 export interface EmailOtpRecord {
   id: string;
   email: string;
   purpose: EmailOtpPurpose;
+  targetPurpose?: EmailOtpPurpose;
   otpHash: string;
   expiresAt: string;
   attempts: number;
@@ -965,7 +971,9 @@ export interface CustomerChatPeer {
   isOnline?: boolean;
   lastSeen?: string;
   normalizedPhone?: string;
+  fullPhone?: string;
   phoneDigitsList?: string[];
+  kycVerified?: boolean;
 }
 
 export type GgConnectionStatus = 'pending' | 'accepted' | 'rejected';

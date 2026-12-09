@@ -95,7 +95,7 @@ import {
   resolveBangladeshConfig,
   useBangladeshDetection,
 } from '../utils/region';
-import { CustomerAvatar } from './CustomerAvatar';
+import { CustomerAvatar, ProfilePhotoLightbox } from './CustomerAvatar';
 import { ScaledInvoicePreview } from './ScaledInvoicePreview';
 import { SubscriptionPurchaseModal } from './SubscriptionPurchaseModal';
 
@@ -154,6 +154,7 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
 
   const [activeTab, setActiveTab] = useState<CustomerDashboardTab>(initialTab);
   const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
   const [profileError, setProfileError] = useState('');
 
   // Editable Saved Delivery Address in Account
@@ -1056,21 +1057,31 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
               photoDataUrl={client.profilePhotoDataUrl}
               name={client.name}
               size={64}
+              onClick={() => setPhotoLightboxOpen(true)}
+              ariaLabel={`View ${client.name} profile photo`}
             />
             <div className="min-w-0 space-y-1">
-              <h1 className="font-display-serif text-xl sm:text-2xl font-bold text-[#1F122B] truncate">
-                {client.name}
-              </h1>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5B4B6B]">
-                {displayCustomerPhone(client.mobile) && (
-                  <span className="inline-flex items-center gap-1 font-mono-num font-semibold">
-                    <Phone className="w-3.5 h-3.5 text-[#7E22CE]" />
-                    {displayCustomerPhone(client.mobile)}
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="font-display-serif text-xl sm:text-2xl font-bold text-[#1F122B] truncate">
+                  {client.name}
+                </h1>
+                {client.kycVerified && client.kycEmail && (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>KYC Verified</span>
                   </span>
                 )}
-                {client.email && (
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5B4B6B]">
+                {(client.normalizedPhone || displayCustomerPhone(client.mobile)) && (
+                  <span className="inline-flex items-center gap-1 font-mono-num font-semibold text-[#1F122B]">
+                    <Phone className="w-3.5 h-3.5 text-[#7E22CE]" />
+                    {client.normalizedPhone || displayCustomerPhone(client.mobile)}
+                  </span>
+                )}
+                {(client.kycEmail || (client.email && !isInternalCustomerAuthEmail(client.email) ? client.email : '')) && (
                   <span className="text-xs text-[#6B5B7B]">
-                    {client.email}
+                    {client.kycEmail || client.email}
                   </span>
                 )}
                 {client.address && (
@@ -1175,6 +1186,14 @@ export const CustomerDashboardView: React.FC<CustomerDashboardViewProps> = ({
             </button>
           </div>
         </div>
+
+        <ProfilePhotoLightbox
+          open={photoLightboxOpen}
+          photoDataUrl={client.profilePhotoDataUrl}
+          name={client.name}
+          subtitle={client.normalizedPhone || displayCustomerPhone(client.mobile)}
+          onClose={() => setPhotoLightboxOpen(false)}
+        />
 
         {addressSuccess && (
           <div className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2 text-xs font-semibold text-[#15803D] flex items-center gap-2">

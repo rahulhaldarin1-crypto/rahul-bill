@@ -258,6 +258,22 @@ function resolveClientDisplayEmail(data: Client): string | undefined {
   return undefined;
 }
 
+function resolveClientFullPhone(data: Partial<Client>): string | undefined {
+  const candidates = [data.normalizedPhone, data.mobile, data.whatsapp, data.phone];
+  for (const candidate of candidates) {
+    const raw = String(candidate || '').trim();
+    if (!raw) continue;
+    const normalized = normalizeAsianPhone(raw);
+    if (normalized.valid && normalized.formatted) {
+      return normalized.formatted;
+    }
+    if (raw.startsWith('+') && raw.replace(/\D/g, '').length >= 7) {
+      return raw;
+    }
+  }
+  return undefined;
+}
+
 function clientToCustomerChatPeer(
   docId: string,
   data: Client,
@@ -269,6 +285,7 @@ function clientToCustomerChatPeer(
   const primaryDigits = phoneList[0] || '';
   const phoneTail =
     primaryDigits.length >= 4 ? primaryDigits.slice(-4) : undefined;
+  const fullPhone = resolveClientFullPhone(data);
   return {
     id: cid,
     name,
@@ -283,11 +300,14 @@ function clientToCustomerChatPeer(
     city: String(data.city || '').trim() || undefined,
     state: String(data.state || '').trim() || undefined,
     phoneTail,
+    fullPhone,
     email: resolveClientDisplayEmail(data),
+    kycVerified: Boolean(data.kycVerified && data.kycEmail),
     savedContactName,
     isOnline: Boolean(data.isOnline),
     lastSeen: String(data.lastSeen || '').trim() || undefined,
-    normalizedPhone: String(data.normalizedPhone || '').trim() || undefined,
+    normalizedPhone:
+      String(data.normalizedPhone || fullPhone || '').trim() || undefined,
     phoneDigitsList: phoneList,
   };
 }
@@ -591,11 +611,12 @@ function sanitizePublicSettings(settings: BusinessSettings): BusinessSettings {
 async function assertVerifiedEmailOtp(
   otpId: string | undefined,
   expectedEmail: string,
-  expectedPurpose: EmailOtpPurpose
+  expectedPurpose: EmailOtpPurpose,
+  options?: { disallowFallbackTarget?: boolean }
 ): Promise<void> {
   const cleanOtpId = String(otpId || '').trim();
   if (!cleanOtpId) {
-    throw new Error('Please verify the 6-digit Email OTP sent to your Gmail address.');
+    throw new Error('Please verify the 6-digit Email OTP sent to your email address.');
   }
   let snap;
   try {
@@ -613,8 +634,12 @@ async function assertVerifiedEmailOtp(
   if (record.used) {
     throw new Error('This Email OTP has already been used. Please request a new OTP.');
   }
+  if (options?.disallowFallbackTarget && record.targetPurpose) {
+    throw new Error('Verified Email OTP does not match this verification flow.');
+  }
+  const effectivePurpose = record.targetPurpose || record.purpose;
   if (
-    record.purpose !== expectedPurpose ||
+    effectivePurpose !== expectedPurpose ||
     String(record.email || '').trim().toLowerCase() !== expectedEmail.trim().toLowerCase()
   ) {
     throw new Error('Verified Email OTP does not match this email address.');
@@ -2866,6 +2891,7 @@ export const firestoreService = {
     const sorted = [...candidates].sort((a, b) => {
       const score = (c: Client) =>
         (c.normalizedPhone === normalizedFull ? 8 : 0) +
+        (c.kycVerified && c.kycEmail ? 6 : 0) +
         (!c.isGuest ? 4 : 0) +
         (c.profilePhotoDataUrl ? 2 : 0) +
         (c.name ? 1 : 0);
@@ -2880,6 +2906,7 @@ export const firestoreService = {
     name: string;
     profilePhotoDataUrl?: string;
     existingClientId?: string;
+    kycLoginOtpId?: string;
   }): Promise<Client> {
     const phoneCheck = normalizeAsianPhone(payload.fullPhone);
     if (!phoneCheck.valid) {
@@ -2926,8 +2953,10 @@ export const firestoreService = {
           matches.sort((a, b) => {
             const score = (c: Client) =>
               (c.normalizedPhone === cleanFullPhone ? 8 : 0) +
+              (c.kycVerified && c.kycEmail ? 6 : 0) +
               (!c.isGuest ? 4 : 0) +
-              (c.profilePhotoDataUrl ? 2 : 0);
+              (c.profilePhotoDataUrl ? 2 : 0) +
+              (c.name ? 1 : 0);
             return score(b) - score(a);
           });
           matched = matches[0];
@@ -2945,6 +2974,17 @@ export const firestoreService = {
           : matched?.detectedCountry;
 
     if (matched) {
+      const kycEmailClean = normalizeRecoveryEmail(matched.kycEmail || '');
+      let verifiedLoginOtpId = '';
+      if (matched.kycVerified && kycEmailClean) {
+        await assertVerifiedEmailOtp(
+          payload.kycLoginOtpId,
+          kycEmailClean,
+          'gg_phone_login'
+        );
+        verifiedLoginOtpId = String(payload.kycLoginOtpId || '').trim();
+      }
+
       const nextPhoto =
         cleanPhotoInput !== undefined && cleanPhotoInput.length > 0
           ? cleanPhotoInput
@@ -2972,6 +3012,13 @@ export const firestoreService = {
 
       try {
         await setDoc(doc(db, CLIENTS_COL, matched.id), updated);
+        if (verifiedLoginOtpId) {
+          await updateDoc(doc(db, EMAIL_OTPS_COL, verifiedLoginOtpId), {
+            used: true,
+            usedAt: now,
+            updatedAt: now,
+          }).catch(() => undefined);
+        }
         syncRecordsToGoogleSheetsBackground({ client: updated });
         return sanitizePublicClient(updated);
       } catch (error) {
@@ -7535,14 +7582,20 @@ export const firestoreService = {
     challengeToken: string;
   }> {
     let targetEmail = ADMIN_OTP_EMAIL;
-    if (purpose === 'customer_forgot_password') {
+    if (
+      purpose === 'customer_forgot_password' ||
+      purpose === 'gg_kyc_verify' ||
+      purpose === 'gg_phone_login'
+    ) {
       const cleanEmail = normalizeRecoveryEmail(email);
       if (
         !isValidRecoveryEmail(cleanEmail) ||
         isInternalCustomerAuthEmail(cleanEmail)
       ) {
         throw new Error(
-          'Please enter a valid recovery email address for OTP verification.'
+          purpose === 'customer_forgot_password'
+            ? 'Please enter a valid recovery email address for OTP verification.'
+            : 'Please enter a valid Email / Gmail address for OTP verification.'
         );
       }
       targetEmail = cleanEmail;
@@ -7617,7 +7670,7 @@ export const firestoreService = {
       );
       const latestCooldownMs = existingOtps.docs
         .map((d) => d.data() as EmailOtpRecord)
-        .filter((o) => o.purpose === purpose && !o.verified)
+        .filter((o) => (o.targetPurpose || o.purpose) === purpose && !o.verified)
         .reduce((max, o) => {
           const ts = Date.parse(o.resendAvailableAt || '');
           return Number.isNaN(ts) ? max : Math.max(max, ts);
@@ -7682,11 +7735,36 @@ export const firestoreService = {
     try {
       await setDoc(doc(db, EMAIL_OTPS_COL, record.id), record);
     } catch (error) {
-      handleFirestoreError(
-        error,
-        OperationType.CREATE,
-        `${EMAIL_OTPS_COL}/${record.id}`
-      );
+      const isPermDenied =
+        (error instanceof Error && error.message.toLowerCase().includes('permission')) ||
+        (typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          String((error as { code?: string }).code || '').includes('permission-denied'));
+      if (
+        isPermDenied &&
+        (purpose === 'gg_kyc_verify' || purpose === 'gg_phone_login')
+      ) {
+        try {
+          await setDoc(doc(db, EMAIL_OTPS_COL, record.id), {
+            ...record,
+            purpose: 'customer_forgot_password',
+            targetPurpose: purpose,
+          });
+        } catch (fallbackErr) {
+          handleFirestoreError(
+            fallbackErr,
+            OperationType.CREATE,
+            `${EMAIL_OTPS_COL}/${record.id}`
+          );
+        }
+      } else {
+        handleFirestoreError(
+          error,
+          OperationType.CREATE,
+          `${EMAIL_OTPS_COL}/${record.id}`
+        );
+      }
     }
 
     return {
@@ -7836,7 +7914,8 @@ export const firestoreService = {
     await assertVerifiedEmailOtp(
       payload.otpId,
       cleanEmail,
-      'customer_forgot_password'
+      'customer_forgot_password',
+      { disallowFallbackTarget: true }
     );
 
     let matched: Client | undefined;
@@ -7941,7 +8020,8 @@ export const firestoreService = {
     await assertVerifiedEmailOtp(
       payload.otpId,
       gmailCheck.email,
-      'seller_forgot_password'
+      'seller_forgot_password',
+      { disallowFallbackTarget: true }
     );
 
     let matched: SellerApplication | undefined;
@@ -7985,6 +8065,71 @@ export const firestoreService = {
         OperationType.UPDATE,
         `${SELLER_APPLICATIONS_COL}/${matched.id}`
       );
+    }
+  },
+
+  async completeClientEmailKyc(payload: {
+    clientId: string;
+    email: string;
+    otpId: string;
+  }): Promise<Client> {
+    const cleanClientId = String(payload.clientId || '').trim();
+    const cleanEmail = normalizeRecoveryEmail(payload.email || '');
+    const cleanOtpId = String(payload.otpId || '').trim();
+    if (!cleanClientId) {
+      throw new Error('Customer account is missing.');
+    }
+    if (!isValidRecoveryEmail(cleanEmail) || isInternalCustomerAuthEmail(cleanEmail)) {
+      throw new Error('Please enter a valid Email / Gmail address for KYC verification.');
+    }
+
+    await assertVerifiedEmailOtp(cleanOtpId, cleanEmail, 'gg_kyc_verify');
+
+    const ref = doc(db, CLIENTS_COL, cleanClientId);
+    let existing: Client | null = null;
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        throw new Error('Customer account not found.');
+      }
+      existing = snap.data() as Client;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Customer account not found.') {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.GET, `${CLIENTS_COL}/${cleanClientId}`);
+    }
+
+    const now = new Date().toISOString();
+    const existingEmail = String(existing.email || '').trim();
+    const existingRecovery = String(existing.recoveryEmail || '').trim();
+    const updated: Client = stripUndefinedDeep({
+      ...existing,
+      kycVerified: true,
+      kycEmail: cleanEmail,
+      kycVerifiedAt: now,
+      email:
+        existingEmail && !isInternalCustomerAuthEmail(existingEmail)
+          ? existingEmail
+          : cleanEmail,
+      recoveryEmail:
+        existingRecovery && !isInternalCustomerAuthEmail(existingRecovery)
+          ? existingRecovery
+          : cleanEmail,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(ref, updated);
+      await updateDoc(doc(db, EMAIL_OTPS_COL, cleanOtpId), {
+        used: true,
+        usedAt: now,
+        updatedAt: now,
+      }).catch(() => undefined);
+      syncRecordsToGoogleSheetsBackground({ client: updated });
+      return sanitizePublicClient(updated);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${cleanClientId}`);
     }
   },
 

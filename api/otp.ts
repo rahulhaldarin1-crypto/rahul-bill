@@ -7,23 +7,32 @@ const OTP_EXPIRY_MS = 5 * 60 * 1000;
 const CUSTOMER_RECOVERY_OTP_EXPIRY_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
 
+const OTP_MAX_VERIFY_ATTEMPTS = 5;
+
 const ALLOWED_OTP_PURPOSES = new Set([
   'customer_register',
   'seller_register',
   'customer_forgot_password',
   'seller_forgot_password',
   'admin_login',
+  'gg_kyc_verify',
+  'gg_phone_login',
 ]);
 
 const ALLOWED_CORS_ORIGINS = new Set([
   'https://localhost',
   'http://localhost',
   'capacitor://localhost',
+  'https://message.glamourgalleria.top',
+  'https://ge.glamourgalleria.top',
   'https://admin.glamourgalleria.top',
   'https://glamourgalleria.top',
   'https://ggadminpanel-jade.vercel.app',
   'https://glamour-galleria.vercel.app',
 ]);
+
+const otpCooldownMap = new Map<string, number>();
+const otpVerifyAttemptsMap = new Map<string, number>();
 
 function applyCorsHeaders(req: VercelRequest, res: VercelResponse): void {
   const originHeader = req.headers.origin;
@@ -167,16 +176,32 @@ async function handleSendOtp(
       ? ADMIN_OTP_EMAIL
       : String(body.email || '').trim().toLowerCase();
 
-  if (purpose === 'customer_forgot_password') {
+  if (
+    purpose === 'customer_forgot_password' ||
+    purpose === 'gg_kyc_verify' ||
+    purpose === 'gg_phone_login'
+  ) {
     if (!isValidGeneralEmail(targetEmail)) {
       res.status(400).json({
-        error: 'Please provide a valid recovery email address for OTP verification.',
+        error: 'Please provide a valid email address for OTP verification.',
       });
       return;
     }
   } else if (!/^[a-z0-9._%+-]+@gmail\.com$/i.test(targetEmail)) {
     res.status(400).json({
       error: 'Please enter a valid @gmail.com email address for OTP verification.',
+    });
+    return;
+  }
+
+  const nowMs = Date.now();
+  const cooldownKey = `${purpose}:${targetEmail}`;
+  const nextAllowedMs = otpCooldownMap.get(cooldownKey) || 0;
+  if (nextAllowedMs > nowMs) {
+    const waitSec = Math.ceil((nextAllowedMs - nowMs) / 1000);
+    res.status(429).json({
+      error: `Please wait ${waitSec}s before requesting another OTP.`,
+      retryAfterSec: waitSec,
     });
     return;
   }
@@ -195,7 +220,6 @@ async function handleSendOtp(
     return;
   }
 
-  const nowMs = Date.now();
   const expiryMs =
     purpose === 'customer_forgot_password'
       ? CUSTOMER_RECOVERY_OTP_EXPIRY_MS
@@ -217,8 +241,15 @@ async function handleSendOtp(
     customer_forgot_password: 'Customer Password Reset',
     seller_forgot_password: 'Seller Password Reset',
     admin_login: 'Admin Panel Sign-In Verification',
+    gg_kyc_verify: 'GG MESSAGE Email KYC Verification',
+    gg_phone_login: 'GG MESSAGE Account Sign-In Verification',
   };
   const purposeLabel = purposeLabelMap[purpose] || 'Verification';
+  const isGgMessagePurpose = purpose === 'gg_kyc_verify' || purpose === 'gg_phone_login';
+  const brandTitle = isGgMessagePurpose ? 'GG MESSAGE' : 'Glamour Galleria';
+  const accentHex = isGgMessagePurpose ? '#0F4C5C' : '#7E22CE';
+  const borderHex = isGgMessagePurpose ? '#CCFBF1' : '#EFE2F5';
+  const bgHex = isGgMessagePurpose ? '#F0F7F8' : '#FDF9FC';
 
   const transporter = nodemailer.createTransport({
     host: smtpHost,
@@ -231,22 +262,24 @@ async function handleSendOtp(
   });
 
   await transporter.sendMail({
-    from: `"Glamour Galleria" <${fromEmail}>`,
+    from: `"${brandTitle}" <${fromEmail}>`,
     to: targetEmail,
-    subject: `Glamour Galleria - Your 6-Digit OTP (${purposeLabel})`,
-    text: `Your Glamour Galleria 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for ${expiryMinutes} minutes. Do not share this code with anyone.`,
+    subject: `${brandTitle} - Your 6-Digit OTP (${purposeLabel})`,
+    text: `Your ${brandTitle} 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for ${expiryMinutes} minutes. Do not share this code with anyone.`,
     html: `
-      <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #EFE2F5; border-radius: 16px; background: #FDF9FC; color: #1F122B;">
-        <h2 style="margin: 0 0 8px; color: #6D28D9; font-size: 20px;">Glamour Galleria</h2>
+      <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid ${borderHex}; border-radius: 16px; background: ${bgHex}; color: #1F122B;">
+        <h2 style="margin: 0 0 8px; color: ${accentHex}; font-size: 20px;">${escapeHtml(brandTitle)}</h2>
         <p style="margin: 0 0 16px; font-size: 13px; color: #5B4B6B;">${escapeHtml(purposeLabel)}</p>
         <p style="margin: 0 0 12px; font-size: 14px;">Use the 6-digit OTP below to complete your verification:</p>
-        <div style="margin: 16px 0; padding: 14px 20px; background: #FFFFFF; border: 1px solid #D8B4FE; border-radius: 12px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #7E22CE; font-family: monospace;">
+        <div style="margin: 16px 0; padding: 14px 20px; background: #FFFFFF; border: 1px solid ${borderHex}; border-radius: 12px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: ${accentHex}; font-family: monospace;">
           ${escapeHtml(code)}
         </div>
         <p style="margin: 0; font-size: 12px; color: #6B5B7B;">This code expires in <strong>${expiryMinutes} minutes</strong>. If you did not request this code, you can safely ignore this email.</p>
       </div>
     `,
   });
+
+  otpCooldownMap.set(cooldownKey, resendAvailableAtMs);
 
   const challengeToken = signOtpChallenge(
     {
@@ -322,6 +355,15 @@ function handleVerifyOtp(
     return;
   }
 
+  const currentAttempts = otpVerifyAttemptsMap.get(otpId) || 0;
+  if (currentAttempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+    res.status(429).json({
+      verified: false,
+      error: 'Maximum verification attempts (5) exceeded. Please request a new OTP.',
+    });
+    return;
+  }
+
   const candidateHash = crypto
     .createHash('sha256')
     .update(`${challenge.salt}:${targetEmail}:${purpose}:${code}`)
@@ -333,6 +375,7 @@ function handleVerifyOtp(
     candidateBuf.length !== expectedBuf.length ||
     !crypto.timingSafeEqual(candidateBuf, expectedBuf)
   ) {
+    otpVerifyAttemptsMap.set(otpId, currentAttempts + 1);
     res.status(400).json({
       verified: false,
       error: 'Incorrect 6-digit OTP code. Please check your email and try again.',
@@ -340,6 +383,7 @@ function handleVerifyOtp(
     return;
   }
 
+  otpVerifyAttemptsMap.delete(otpId);
   res.json({ verified: true, otpId, email: targetEmail, purpose });
 }
 

@@ -23,16 +23,19 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mail,
   MessageSquare,
   Palette,
   Phone,
   PhoneIncoming,
   PhoneMissed,
   QrCode,
+  RefreshCw,
   ScanLine,
   Search,
   Share2,
   Shield,
+  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
@@ -61,9 +64,15 @@ import {
   deriveDefaultGgHandle,
   formatDateDDMMYYYY,
   formatGgHandle,
+  normalizeAsianPhone,
   resizeImageFileToDataUrl,
   stripPlus91Prefix,
 } from '../utils/calculations';
+import {
+  isInternalCustomerAuthEmail,
+  isValidRecoveryEmail,
+  normalizeRecoveryEmail,
+} from '../utils/customerPhoneAuth';
 import { uploadMediaToCloudinary } from '../utils/cloudinary';
 import {
   playGgMessageTapSound,
@@ -71,7 +80,7 @@ import {
   unlockGgAudio,
 } from '../utils/ggRingtone';
 import { requestUserMediaStream } from '../utils/mediaPermissions';
-import { CustomerAvatar } from './CustomerAvatar';
+import { CustomerAvatar, ProfilePhotoLightbox } from './CustomerAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type GgOverflowMenuAction =
@@ -90,6 +99,7 @@ export type GgSettingsSectionId =
   | 'subscriptions'
   | 'linked-devices'
   | 'account'
+  | 'kyc'
   | 'privacy'
   | 'lists'
   | 'chats'
@@ -826,7 +836,24 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
+  const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
   const handle = useMemo(() => deriveDefaultGgHandle(customer), [customer]);
+  const fullPhoneDisplay = useMemo(() => {
+    const candidates = [
+      customer.normalizedPhone,
+      customer.mobile,
+      customer.whatsapp,
+      customer.phone,
+    ];
+    for (const c of candidates) {
+      const raw = String(c || '').trim();
+      if (!raw) continue;
+      const check = normalizeAsianPhone(raw);
+      if (check.valid && check.formatted) return check.formatted;
+      if (raw.startsWith('+')) return raw;
+    }
+    return '';
+  }, [customer.normalizedPhone, customer.mobile, customer.whatsapp, customer.phone]);
 
   const settingsRows: Array<{
     id: GgSettingsSectionId;
@@ -858,6 +885,15 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
         label: 'Account',
         subtitle: `Customer ID: ${customer.id}`,
         icon: KeyRound,
+      },
+      {
+        id: 'kyc',
+        label: 'KYC Verification',
+        subtitle:
+          customer.kycVerified && customer.kycEmail
+            ? `KYC Verified · ${customer.kycEmail}`
+            : 'Verify your Email/Gmail with OTP for 2-step login security',
+        icon: ShieldCheck,
       },
       {
         id: 'privacy',
@@ -947,6 +983,8 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
     ],
     [
       customer.id,
+      customer.kycVerified,
+      customer.kycEmail,
       prefs,
       soundsMuted,
       notifPermission,
@@ -1011,37 +1049,47 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
 
       {/* Scrollable Body */}
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-        {/* Top User Profile Card (Tap to open Customer Profile keyed by customerId) */}
+        {/* Top User Profile Card (Avatar opens lightbox; name card opens Customer Profile) */}
         <div className="px-4 py-3.5 border-b border-[#E5E7EB] bg-white flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              void unlockGgAudio();
-              playGgMessageTapSound();
-              onOpenCustomerProfile();
-            }}
-            className="flex items-center gap-3.5 min-w-0 flex-1 text-left group cursor-pointer"
-          >
+          <div className="flex items-center gap-3.5 min-w-0 flex-1">
             <CustomerAvatar
               photoDataUrl={customer.profilePhotoDataUrl}
               name={customer.name}
               size={56}
+              onClick={() => setPhotoLightboxOpen(true)}
+              ariaLabel={`View ${customer.name} profile photo`}
             />
-            <div className="min-w-0 flex-1">
-              <div className="text-base font-bold text-[#111b21] truncate group-hover:text-[#0F4C5C] transition-colors">
-                {customer.name}
+            <button
+              type="button"
+              onClick={() => {
+                void unlockGgAudio();
+                playGgMessageTapSound();
+                onOpenCustomerProfile();
+              }}
+              className="min-w-0 flex-1 text-left group cursor-pointer"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-base font-bold text-[#111b21] truncate group-hover:text-[#0F4C5C] transition-colors">
+                  {customer.name}
+                </span>
+                {customer.kycVerified && customer.kycEmail && (
+                  <span className="inline-flex items-center gap-0.5 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] px-1.5 py-0.5 text-[10px] font-bold text-[#047857] shrink-0">
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>KYC</span>
+                  </span>
+                )}
               </div>
               <div className="text-xs font-semibold text-[#0F4C5C] truncate mt-0.5">
                 {handle} · <span className="font-mono-num">ID: {customer.id}</span>
               </div>
               <div className="text-xs text-[#667781] truncate mt-0.5">
-                {[customer.city, customer.mobile].filter(Boolean).join(' · ') ||
+                {[fullPhoneDisplay, customer.city].filter(Boolean).join(' · ') ||
                   (customer.isGuest || customer.authProvider === 'guest'
                     ? 'Guest profile · Tap to edit name, handle & photo'
                     : 'Tap to view & edit profile details')}
               </div>
-            </div>
-          </button>
+            </button>
+          </div>
 
           <div className="flex items-center gap-1 shrink-0">
             <button
@@ -1064,6 +1112,14 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
             </button>
           </div>
         </div>
+
+        <ProfilePhotoLightbox
+          open={photoLightboxOpen}
+          photoDataUrl={customer.profilePhotoDataUrl}
+          name={customer.name}
+          subtitle={fullPhoneDisplay || handle}
+          onClose={() => setPhotoLightboxOpen(false)}
+        />
 
         {/* Structured Settings List */}
         <div className="divide-y divide-[#F1F5F9]">
@@ -1106,6 +1162,270 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
   );
 };
 
+/* ---------------- KYC EMAIL + OTP VERIFICATION CARD ---------------- */
+
+export const GgEmailKycCard: React.FC<{
+  customer: Client;
+  onClientUpdated?: (updated: Client) => void;
+}> = ({ customer, onClientUpdated }) => {
+  const defaultEmailCandidate = useMemo(() => {
+    const raw = String(
+      customer.kycEmail || customer.email || customer.recoveryEmail || ''
+    ).trim();
+    return raw && !isInternalCustomerAuthEmail(raw) ? raw : '';
+  }, [customer.kycEmail, customer.email, customer.recoveryEmail]);
+
+  const [emailInput, setEmailInput] = useState(defaultEmailCandidate);
+  const [otpInput, setOtpInput] = useState('');
+  const [otpSession, setOtpSession] = useState<{
+    otpId: string;
+    email: string;
+    challengeToken: string;
+    resendAvailableAt: string;
+  } | null>(null);
+  const [cooldownSec, setCooldownSec] = useState(0);
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [kycError, setKycError] = useState('');
+  const [kycSuccess, setKycSuccess] = useState('');
+
+  useEffect(() => {
+    if (!otpSession?.resendAvailableAt) {
+      setCooldownSec(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const targetMs = Date.parse(otpSession.resendAvailableAt);
+      if (Number.isNaN(targetMs)) {
+        setCooldownSec(0);
+        return;
+      }
+      const rem = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      setCooldownSec(rem);
+    };
+    updateRemaining();
+    const id = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(id);
+  }, [otpSession?.resendAvailableAt]);
+
+  const handleSendKycOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setKycError('');
+    setKycSuccess('');
+    const cleanEmail = normalizeRecoveryEmail(emailInput);
+    if (!isValidRecoveryEmail(cleanEmail) || isInternalCustomerAuthEmail(cleanEmail)) {
+      setKycError('Please enter a valid Email / Gmail address.');
+      return;
+    }
+    setSendingOtp(true);
+    try {
+      const res = await api.sendEmailOtp(cleanEmail, 'gg_kyc_verify');
+      setOtpSession({
+        otpId: res.otpId,
+        email: res.email,
+        challengeToken: res.challengeToken,
+        resendAvailableAt: res.resendAvailableAt,
+      });
+      setOtpInput('');
+      setKycSuccess(`6-digit OTP sent to ${res.email}. Enter it below to verify KYC.`);
+    } catch (err) {
+      setKycError(formatApiError(err, 'Could not send KYC OTP. Please try again.'));
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleVerifyKycOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKycError('');
+    setKycSuccess('');
+    if (!otpSession) {
+      setKycError('Please send an OTP to your Email first.');
+      return;
+    }
+    const cleanCode = otpInput.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setKycError('Please enter the 6-digit numeric OTP from your email.');
+      return;
+    }
+    setVerifyingOtp(true);
+    try {
+      await api.verifyEmailOtp({
+        otpId: otpSession.otpId,
+        email: otpSession.email,
+        purpose: 'gg_kyc_verify',
+        code: cleanCode,
+        challengeToken: otpSession.challengeToken,
+      });
+      const updated = await api.completeClientEmailKyc({
+        clientId: customer.id,
+        email: otpSession.email,
+        otpId: otpSession.otpId,
+      });
+      setOtpSession(null);
+      setOtpInput('');
+      setKycSuccess('Email KYC Verification completed! Future phone logins will verify via OTP.');
+      onClientUpdated?.(updated);
+    } catch (err) {
+      setKycError(formatApiError(err, 'Could not verify OTP. Please check the code and retry.'));
+    } finally {
+      setVerifyingOtp(false);
+    }
+  };
+
+  const isVerified = Boolean(customer.kycVerified && customer.kycEmail);
+
+  return (
+    <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5 space-y-3">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+              isVerified
+                ? 'bg-[#ECFDF5] text-[#047857]'
+                : 'bg-[#F0FDFA] text-[#0F4C5C]'
+            }`}
+          >
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h4 className="text-sm font-bold text-[#111b21]">
+              KYC Verification
+            </h4>
+            <p className="text-xs text-[#667781]">
+              {isVerified
+                ? 'Your account is protected with verified Email OTP login.'
+                : 'Verify your Email / Gmail with OTP to enable 2-step login protection.'}
+            </p>
+          </div>
+        </div>
+        {isVerified && (
+          <span className="inline-flex items-center gap-1 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-bold text-[#047857] shrink-0">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>KYC Verified</span>
+          </span>
+        )}
+      </div>
+
+      {kycError && (
+        <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2.5 text-xs font-semibold text-[#BE123C]">
+          {kycError}
+        </div>
+      )}
+
+      {kycSuccess && (
+        <div className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-xs font-semibold text-[#15803D]">
+          {kycSuccess}
+        </div>
+      )}
+
+      {isVerified ? (
+        <div className="rounded-xl border border-[#A7F3D0] bg-[#F0FDF4]/70 p-3.5 space-y-1">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#065F46]">
+            <Mail className="w-4 h-4 shrink-0" />
+            <span className="truncate">{customer.kycEmail}</span>
+          </div>
+          <div className="text-[11px] text-[#047857]">
+            {customer.kycVerifiedAt && !Number.isNaN(Date.parse(customer.kycVerifiedAt))
+              ? `Verified on ${formatDateDDMMYYYY(new Date(customer.kycVerifiedAt))} · `
+              : ''}
+            Future phone-number sign-ins on new devices will send an OTP to this verified email.
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <form onSubmit={(e) => void handleSendKycOtp(e)} noValidate className="space-y-2.5">
+            <div>
+              <label
+                htmlFor={`gg-kyc-email-${customer.id}`}
+                className="block text-xs font-semibold text-[#374151] mb-1"
+              >
+                Email / Gmail Address
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id={`gg-kyc-email-${customer.id}`}
+                  type="email"
+                  required
+                  disabled={sendingOtp || verifyingOtp}
+                  value={emailInput}
+                  onChange={(e) => {
+                    setEmailInput(e.target.value);
+                    if (otpSession && normalizeRecoveryEmail(e.target.value) !== otpSession.email) {
+                      setOtpSession(null);
+                      setOtpInput('');
+                    }
+                  }}
+                  placeholder="yourname@gmail.com"
+                  className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={sendingOtp || verifyingOtp || (Boolean(otpSession) && cooldownSec > 0)}
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60 shrink-0"
+                >
+                  {sendingOtp ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : otpSession ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : (
+                    <Mail className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {sendingOtp
+                      ? 'Sending...'
+                      : otpSession
+                        ? cooldownSec > 0
+                          ? `Resend (${cooldownSec}s)`
+                          : 'Resend OTP'
+                        : 'Send OTP'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {otpSession && (
+            <form
+              onSubmit={(e) => void handleVerifyKycOtp(e)}
+              noValidate
+              className="rounded-xl border border-[#BAE6FD] bg-[#F0F9FF]/70 p-3.5 space-y-2.5"
+            >
+              <div className="text-xs font-semibold text-[#0C4A6E]">
+                Enter the 6-digit code sent to <span className="font-bold">{otpSession.email}</span>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="one-time-code"
+                  value={otpInput}
+                  onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit OTP"
+                  className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-sm font-mono-num tracking-widest text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={verifyingOtp || sendingOtp || otpInput.trim().length < 6}
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#047857] px-4 py-2 text-xs font-bold text-white hover:bg-[#065F46] cursor-pointer disabled:opacity-60 shrink-0"
+                >
+                  {verifyingOtp ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  <span>{verifyingOtp ? 'Verifying...' : 'Verify OTP'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
+
 /* ---------------- REUSABLE PROFILE EDITOR CARD + FORM (Profile Screen & Tools Tab) ---------------- */
 
 interface GgProfileEditorFormProps {
@@ -1124,6 +1444,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
   onOpenStoreOrders,
 }) => {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(customer.name || '');
   const [handleDraft, setHandleDraft] = useState(() => deriveDefaultGgHandle(customer));
   const [whatsappDraft, setWhatsappDraft] = useState(() =>
@@ -1139,6 +1460,23 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
   const [profileNotice, setProfileNotice] = useState('');
   const [profileError, setProfileError] = useState('');
   const [copiedId, setCopiedId] = useState(false);
+
+  const fullPhoneDisplay = useMemo(() => {
+    const candidates = [
+      customer.normalizedPhone,
+      customer.mobile,
+      customer.whatsapp,
+      customer.phone,
+    ];
+    for (const c of candidates) {
+      const raw = String(c || '').trim();
+      if (!raw) continue;
+      const check = normalizeAsianPhone(raw);
+      if (check.valid && check.formatted) return check.formatted;
+      if (raw.startsWith('+')) return raw;
+    }
+    return '';
+  }, [customer.normalizedPhone, customer.mobile, customer.whatsapp, customer.phone]);
 
   useEffect(() => {
     setNameDraft(customer.name || '');
@@ -1263,6 +1601,8 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
               photoDataUrl={customer.profilePhotoDataUrl}
               name={customer.name}
               size={68}
+              onClick={() => setPhotoLightboxOpen(true)}
+              ariaLabel={`View ${customer.name} profile photo`}
             />
             <input
               ref={avatarInputRef}
@@ -1284,17 +1624,31 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
           </div>
 
           <div className="min-w-0 space-y-0.5">
-            <h3 className="text-base sm:text-lg font-bold text-[#111b21] truncate">
-              {customer.name}
-            </h3>
+            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <h3 className="text-base sm:text-lg font-bold text-[#111b21] truncate">
+                {customer.name}
+              </h3>
+              {customer.kycVerified && customer.kycEmail && (
+                <span className="inline-flex items-center gap-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-bold text-[#047857] shrink-0">
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>KYC Verified</span>
+                </span>
+              )}
+            </div>
             <div className="text-xs font-bold text-[#0F4C5C] truncate">
               {currentHandle}
             </div>
             <div className="text-[11px] font-mono-num text-[#667781] truncate">
               ID: {customer.id}
             </div>
+            {fullPhoneDisplay && (
+              <div className="inline-flex items-center gap-1 text-xs font-mono-num font-bold text-[#111b21] truncate">
+                <Phone className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                <span>{fullPhoneDisplay}</span>
+              </div>
+            )}
             <div className="text-[11px] text-[#667781] truncate">
-              {[customer.mobile, customer.email].filter(Boolean).join(' · ') ||
+              {(customer.kycEmail || (customer.email && !isInternalCustomerAuthEmail(customer.email) ? customer.email : '')) ||
                 (customer.isGuest || customer.authProvider === 'guest'
                   ? 'Guest account · Edit your name, handle or photo'
                   : '')}
@@ -1399,6 +1753,20 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {fullPhoneDisplay && (
+            <div className="sm:col-span-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-[#667781]">
+                  Registered Mobile Number
+                </div>
+                <div className="text-xs font-mono-num font-bold text-[#111b21] mt-0.5">
+                  {fullPhoneDisplay}
+                </div>
+              </div>
+              <Phone className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-semibold text-[#374151] mb-1">
               Display Name
@@ -1503,6 +1871,17 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
           </button>
         </div>
       </form>
+
+      {/* KYC Email + OTP Verification */}
+      <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
+
+      <ProfilePhotoLightbox
+        open={photoLightboxOpen}
+        photoDataUrl={customer.profilePhotoDataUrl}
+        name={customer.name}
+        subtitle={fullPhoneDisplay || currentHandle}
+        onClose={() => setPhotoLightboxOpen(false)}
+      />
     </div>
   );
 };
@@ -1765,6 +2144,7 @@ interface GgFeaturePanelModalProps {
   onOpenPeerChat: (peer: CustomerChatPeer) => void;
   onUnstarMessage: (msgId: string) => void;
   onOpenStoreOrders?: () => void;
+  onClientUpdated?: (updated: Client) => void;
   onSignOut?: () => void;
   batteryOptIgnored?: boolean;
   onRequestBatteryOptimization?: () => void;
@@ -1791,6 +2171,7 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
   onOpenPeerChat,
   onUnstarMessage,
   onOpenStoreOrders,
+  onClientUpdated,
   onSignOut,
   batteryOptIgnored = true,
   onRequestBatteryOptimization,
@@ -1816,6 +2197,7 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
     payments: 'Payments & Billing',
     subscriptions: 'Subscriptions (GG Pass)',
     account: 'Account',
+    kyc: 'KYC Verification',
     privacy: 'Privacy Controls',
     chats: 'Chat Settings',
     appearance: 'Appearance & Wallpaper',
@@ -2269,6 +2651,10 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
             </div>
           )}
 
+          {panelKey === 'kyc' && (
+            <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
+          )}
+
           {panelKey === 'account' && (
             <div className="space-y-3">
               <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-4 space-y-1">
@@ -2276,6 +2662,11 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
                 <div className="text-xs font-mono-num text-[#0F4C5C]">
                   ID: {customer.id}
                 </div>
+                {(customer.normalizedPhone || customer.mobile) && (
+                  <div className="text-xs font-mono-num text-[#374151]">
+                    {customer.normalizedPhone || customer.mobile}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -2285,7 +2676,7 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
                 }}
                 className="min-h-[44px] w-full rounded-xl bg-[#0F4C5C] px-4 py-2.5 text-xs font-bold text-white cursor-pointer"
               >
-                Manage Customer Profile &amp; Contacts
+                Manage Customer Profile &amp; KYC
               </button>
               {onSignOut && (
                 <button

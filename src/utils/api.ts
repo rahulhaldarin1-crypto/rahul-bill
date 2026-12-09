@@ -728,6 +728,14 @@ export const api = {
     return firestoreService.resetSellerPasswordWithOtp(payload);
   },
 
+  completeClientEmailKyc(payload: {
+    clientId: string;
+    email: string;
+    otpId: string;
+  }) {
+    return firestoreService.completeClientEmailKyc(payload);
+  },
+
   recordAdminOtpVerified(otpId: string) {
     return firestoreService.recordAdminOtpVerified(otpId);
   },
@@ -1293,6 +1301,7 @@ export const api = {
     name: string;
     profilePhotoDataUrl?: string;
     existingClientId?: string;
+    kycLoginOtpId?: string;
   }) {
     return firestoreService.completePhoneSignInOrRegister(payload);
   },

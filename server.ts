@@ -487,6 +487,8 @@ async function startServer(): Promise<void> {
     'customer_forgot_password',
     'seller_forgot_password',
     'admin_login',
+    'gg_kyc_verify',
+    'gg_phone_login',
   ]);
   const otpSecretSource = process.env.OTP_SECRET || process.env.SMTP_PASS || '';
   const OTP_SIGNING_SECRET: Buffer = otpSecretSource
@@ -589,10 +591,14 @@ async function startServer(): Promise<void> {
           ? ADMIN_OTP_EMAIL
           : String(body.email || '').trim().toLowerCase();
 
-      if (purpose === 'customer_forgot_password') {
+      if (
+        purpose === 'customer_forgot_password' ||
+        purpose === 'gg_kyc_verify' ||
+        purpose === 'gg_phone_login'
+      ) {
         if (!isValidGeneralEmail(targetEmail)) {
           res.status(400).json({
-            error: 'Please provide a valid recovery email address for OTP verification.',
+            error: 'Please provide a valid email address for OTP verification.',
           });
           return;
         }
@@ -647,8 +653,15 @@ async function startServer(): Promise<void> {
         customer_forgot_password: 'Customer Password Reset',
         seller_forgot_password: 'Seller Password Reset',
         admin_login: 'Admin Panel Sign-In Verification',
+        gg_kyc_verify: 'GG MESSAGE Email KYC Verification',
+        gg_phone_login: 'GG MESSAGE Account Sign-In Verification',
       };
       const purposeLabel = purposeLabelMap[purpose] || 'Verification';
+      const isGgMessagePurpose = purpose === 'gg_kyc_verify' || purpose === 'gg_phone_login';
+      const brandTitle = isGgMessagePurpose ? 'GG MESSAGE' : 'Glamour Galleria';
+      const accentHex = isGgMessagePurpose ? '#0F4C5C' : '#7E22CE';
+      const borderHex = isGgMessagePurpose ? '#CCFBF1' : '#EFE2F5';
+      const bgHex = isGgMessagePurpose ? '#F0F7F8' : '#FDF9FC';
 
       const transporter = nodemailer.createTransport({
         host: smtpHost,
@@ -661,16 +674,16 @@ async function startServer(): Promise<void> {
       });
 
       await transporter.sendMail({
-        from: `"Glamour Galleria" <${fromEmail}>`,
+        from: `"${brandTitle}" <${fromEmail}>`,
         to: targetEmail,
-        subject: `Glamour Galleria - Your 6-Digit OTP (${purposeLabel})`,
-        text: `Your Glamour Galleria 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for ${expiryMinutes} minutes. Do not share this code with anyone.`,
+        subject: `${brandTitle} - Your 6-Digit OTP (${purposeLabel})`,
+        text: `Your ${brandTitle} 6-digit verification code for ${purposeLabel} is: ${code}\n\nThis code is valid for ${expiryMinutes} minutes. Do not share this code with anyone.`,
         html: `
-          <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #EFE2F5; border-radius: 16px; background: #FDF9FC; color: #1F122B;">
-            <h2 style="margin: 0 0 8px; color: #6D28D9; font-size: 20px;">Glamour Galleria</h2>
+          <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid ${borderHex}; border-radius: 16px; background: ${bgHex}; color: #1F122B;">
+            <h2 style="margin: 0 0 8px; color: ${accentHex}; font-size: 20px;">${escapeHtml(brandTitle)}</h2>
             <p style="margin: 0 0 16px; font-size: 13px; color: #5B4B6B;">${escapeHtml(purposeLabel)}</p>
             <p style="margin: 0 0 12px; font-size: 14px;">Use the 6-digit OTP below to complete your verification:</p>
-            <div style="margin: 16px 0; padding: 14px 20px; background: #FFFFFF; border: 1px solid #D8B4FE; border-radius: 12px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #7E22CE; font-family: monospace;">
+            <div style="margin: 16px 0; padding: 14px 20px; background: #FFFFFF; border: 1px solid ${borderHex}; border-radius: 12px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: ${accentHex}; font-family: monospace;">
               ${escapeHtml(code)}
             </div>
             <p style="margin: 0; font-size: 12px; color: #6B5B7B;">This code expires in <strong>${expiryMinutes} minutes</strong>. If you did not request this code, you can safely ignore this email.</p>

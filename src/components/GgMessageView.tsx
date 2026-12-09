@@ -40,6 +40,7 @@ import {
   Send,
   Settings,
   Share2,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Star,
@@ -128,7 +129,7 @@ import {
   subscribeProximitySensorState,
 } from '../utils/nativeAndroidBridge';
 import { isProductBoostActive } from '../utils/smartDiscovery';
-import { CustomerAvatar } from './CustomerAvatar';
+import { CustomerAvatar, ProfilePhotoLightbox } from './CustomerAvatar';
 import { GgPhoneAuthFlow } from './GgPhoneAuthFlow';
 import {
   GgAppThemePreset,
@@ -666,6 +667,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [lightboxMedia, setLightboxMedia] = useState<{
     url: string;
     type: MediaResourceType;
+  } | null>(null);
+  const [profilePhotoLightbox, setProfilePhotoLightbox] = useState<{
+    photoDataUrl?: string;
+    name: string;
+    subtitle?: string;
   } | null>(null);
 
   const [syncedContacts, setSyncedContacts] = useState<CustomerChatPeer[]>([]);
@@ -3643,7 +3649,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const currentGgMsgLayer: GgMsgSubLayer = useMemo(() => {
     if (callPhase !== 'idle' && !isCallMinimized) return 'call';
     if (activeIncomingRing) return 'incoming-ring';
-    if (lightboxMedia) return 'lightbox';
+    if (lightboxMedia || profilePhotoLightbox) return 'lightbox';
     if (hasChatModalOpen) return 'chat-modal';
     if (activePeer) return 'chat';
     if (hasInboxModalOpen) return 'inbox-modal';
@@ -3657,6 +3663,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     isCallMinimized,
     activeIncomingRing,
     lightboxMedia,
+    profilePhotoLightbox,
     hasChatModalOpen,
     activePeer,
     hasInboxModalOpen,
@@ -3688,6 +3695,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   hasChatModalRef.current = hasChatModalOpen;
   const lightboxMediaRef = useRef(lightboxMedia);
   lightboxMediaRef.current = lightboxMedia;
+  const profilePhotoLightboxRef = useRef(profilePhotoLightbox);
+  profilePhotoLightboxRef.current = profilePhotoLightbox;
 
   const buildLayerSnapshot = useCallback(
     (layer: GgMsgSubLayer): GgMsgHistoryState => ({
@@ -3888,6 +3897,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
       if (prevLayer === 'lightbox') {
         setLightboxMedia(null);
+        setProfilePhotoLightbox(null);
       }
       if (prevLayer === 'chat-modal') {
         closeAllChatModals();
@@ -3911,6 +3921,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
+          setProfilePhotoLightbox(null);
         } else if (sub.layer === 'settings') {
           closeAllChatModals();
           closeAllInboxModals();
@@ -3918,6 +3929,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
+          setProfilePhotoLightbox(null);
         } else if (sub.layer === 'profile') {
           closeAllChatModals();
           closeAllInboxModals();
@@ -3925,6 +3937,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
+          setProfilePhotoLightbox(null);
         } else if (sub.layer === 'tab') {
           closeAllChatModals();
           closeAllInboxModals();
@@ -3935,6 +3948,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
+          setProfilePhotoLightbox(null);
         } else if (sub.layer === 'chat') {
           setSidebarTab(sub.sidebarTab || sidebarTabRef.current || 'chats');
           if (
@@ -3947,6 +3961,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             setActivePeerOverride(sub.peer || null);
           }
           setLightboxMedia(null);
+          setProfilePhotoLightbox(null);
         } else if (sub.layer === 'base') {
           closeAllChatModals();
           closeAllInboxModals();
@@ -3957,6 +3972,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           setActiveThreadId(null);
           setActivePeerOverride(null);
           setLightboxMedia(null);
+          setProfilePhotoLightbox(null);
         }
       } else {
         if (prevLayer === 'call' && callPhaseRef.current !== 'idle') {
@@ -3998,6 +4014,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         closeAllChatModals();
         closeAllInboxModals();
         setLightboxMedia(null);
+        setProfilePhotoLightbox(null);
         setActiveThreadId(null);
         setActivePeerOverride(null);
         setInboxSubView('main');
@@ -4018,6 +4035,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         hasInboxModalRef.current ||
         hasChatModalRef.current ||
         lightboxMediaRef.current ||
+        profilePhotoLightboxRef.current ||
         Boolean(activePeerRef.current) ||
         inboxSubViewRef.current !== 'main' ||
         bottomTabRef.current !== 'chats' ||
@@ -4027,6 +4045,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         closeAllInboxModals();
         closeAllChatModals();
         setLightboxMedia(null);
+        setProfilePhotoLightbox(null);
         if (activePeerRef.current) {
           setActiveThreadId(null);
           setActivePeerOverride(null);
@@ -5954,6 +5973,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               }}
               onUnstarMessage={handleUnstarMessage}
               onOpenStoreOrders={onOpenProfile}
+              onClientUpdated={onClientUpdated}
               onSignOut={handleGgSignOut}
               batteryOptIgnored={batteryOptIgnored}
               onRequestBatteryOptimization={
@@ -6963,17 +6983,43 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           activePeer,
                           presenceNowMs
                         );
+                        const peerDisplayName =
+                          activePeer.savedContactName || activePeer.name;
+                        const peerFullPhone =
+                          activePeer.fullPhone || activePeer.normalizedPhone;
                         return (
                           <div className="flex flex-col items-center text-center space-y-2">
                             <CustomerAvatar
                               photoDataUrl={activePeer.profilePhotoDataUrl}
-                              name={activePeer.savedContactName || activePeer.name}
+                              name={peerDisplayName}
                               size={84}
                               showOnlineDot={modalPresence.online}
+                              onClick={() =>
+                                setProfilePhotoLightbox({
+                                  photoDataUrl: activePeer.profilePhotoDataUrl,
+                                  name: peerDisplayName,
+                                  subtitle:
+                                    peerFullPhone ||
+                                    formatGgHandle(
+                                      activePeer.ggHandle,
+                                      activePeer.name,
+                                      activePeer.id
+                                    ),
+                                })
+                              }
+                              ariaLabel={`View ${peerDisplayName} profile photo`}
                             />
                             <div>
-                              <div className="text-lg font-bold text-[#111b21]">
-                                {activePeer.savedContactName || activePeer.name}
+                              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                <span className="text-lg font-bold text-[#111b21]">
+                                  {peerDisplayName}
+                                </span>
+                                {activePeer.kycVerified && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-bold text-[#047857]">
+                                    <ShieldCheck className="w-3 h-3" />
+                                    <span>KYC Verified</span>
+                                  </span>
+                                )}
                               </div>
                               {modalPresence.online ? (
                                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#16A34A] mt-0.5">
@@ -6997,7 +7043,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               </div>
                             </div>
 
-                        <div className="text-xs text-[#54656f] space-y-0.5">
+                        <div className="text-xs text-[#54656f] space-y-1">
+                          {peerFullPhone ? (
+                            <div className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-3 py-1 font-mono-num font-bold text-[#111b21]">
+                              <Phone className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                              <span>{peerFullPhone}</span>
+                            </div>
+                          ) : (
+                            !userPrefs.hidePhoneTail &&
+                            activePeer.phoneTail && (
+                              <div className="font-mono-num">
+                                Mobile ending ••••{activePeer.phoneTail}
+                              </div>
+                            )
+                          )}
                           {(activePeer.city || activePeer.state) && (
                             <div>
                               {[activePeer.city, activePeer.state]
@@ -7006,11 +7065,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             </div>
                           )}
                           {activePeer.email && <div>{activePeer.email}</div>}
-                          {!userPrefs.hidePhoneTail && activePeer.phoneTail && (
-                            <div className="font-mono-num">
-                              Mobile ending ••••{activePeer.phoneTail}
-                            </div>
-                          )}
                           </div>
                         </div>
                           );
@@ -7940,6 +7994,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           </div>,
           document.body
         )}
+
+      {/* Full-Screen Profile Photo Lightbox */}
+      <ProfilePhotoLightbox
+        open={Boolean(profilePhotoLightbox)}
+        photoDataUrl={profilePhotoLightbox?.photoDataUrl}
+        name={profilePhotoLightbox?.name}
+        subtitle={profilePhotoLightbox?.subtitle}
+        onClose={() =>
+          stepBackInsideGgMessage(() => setProfilePhotoLightbox(null))
+        }
+      />
     </div>
   );
 };
