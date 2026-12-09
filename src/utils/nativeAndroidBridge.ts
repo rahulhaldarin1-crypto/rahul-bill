@@ -44,6 +44,9 @@ interface GgNativeBridgeApi {
   getAppVersionInfo?: () => string;
   openExternalUrl?: (url: string) => boolean;
   clearWebCacheAndReload?: (targetUrl: string) => void;
+  downloadAndInstallApk?: (apkUrl: string, versionName: string) => boolean;
+  installPendingApk?: () => boolean;
+  canRequestPackageInstalls?: () => boolean;
 }
 
 declare global {
@@ -54,6 +57,7 @@ declare global {
     __ggOnNativeStartupPermissionsResult?: (json: string) => void;
     __ggOnNativeSimPhoneResult?: (phone: string, error?: string) => void;
     __ggOnNativeProximityState?: (isNear: boolean) => void;
+    __ggOnNativeApkUpdateStatus?: (json: string) => void;
   }
 }
 
@@ -804,6 +808,80 @@ export async function getInstalledNativeAppVersion(): Promise<NativeAppVersionIn
   }
 
   return null;
+}
+
+export interface NativeApkUpdateStatus {
+  state: 'idle' | 'downloading' | 'permission_required' | 'installing' | 'error';
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+
+export function hasNativeInAppApkUpdater(): boolean {
+  const bridge = getBridge();
+  return Boolean(bridge?.downloadAndInstallApk);
+}
+
+export function subscribeNativeApkUpdateStatus(
+  onStatus: (status: NativeApkUpdateStatus) => void
+): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const prevHandler = window.__ggOnNativeApkUpdateStatus;
+  window.__ggOnNativeApkUpdateStatus = (json: string) => {
+    try {
+      const parsed = JSON.parse(json || '{}') as Partial<NativeApkUpdateStatus>;
+      const rawState = parsed.state;
+      const state: NativeApkUpdateStatus['state'] =
+        rawState === 'downloading' ||
+        rawState === 'permission_required' ||
+        rawState === 'installing' ||
+        rawState === 'error'
+          ? rawState
+          : 'idle';
+      onStatus({
+        state,
+        progress: Math.max(0, Math.min(100, Number(parsed.progress) || 0)),
+        downloadedBytes: Math.max(0, Number(parsed.downloadedBytes) || 0),
+        totalBytes: Math.max(0, Number(parsed.totalBytes) || 0),
+        message: String(parsed.message || '').trim(),
+      });
+    } catch {
+      // ignore malformed native update status JSON
+    }
+  };
+  return () => {
+    window.__ggOnNativeApkUpdateStatus = prevHandler;
+  };
+}
+
+export function startNativeApkUpdate(
+  apkUrl: string,
+  versionName = ''
+): boolean {
+  const clean = String(apkUrl || '').trim();
+  if (!clean.startsWith('https://')) {
+    return false;
+  }
+  const bridge = getBridge();
+  if (bridge?.downloadAndInstallApk) {
+    try {
+      return Boolean(bridge.downloadAndInstallApk(clean, String(versionName || '').trim()));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function retryNativePendingApkInstall(): boolean {
+  const bridge = getBridge();
+  if (!bridge?.installPendingApk) return false;
+  try {
+    return Boolean(bridge.installPendingApk());
+  } catch {
+    return false;
+  }
 }
 
 export function openNativeExternalUrl(url: string): boolean {

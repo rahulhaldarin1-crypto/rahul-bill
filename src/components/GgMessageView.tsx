@@ -640,6 +640,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [directoryPeers, setDirectoryPeers] = useState<CustomerChatPeer[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [exactPhoneSearchStatus, setExactPhoneSearchStatus] = useState<
+    'idle' | 'searching' | 'found' | 'not_found'
+  >('idle');
+  const [exactPhoneMatchPeer, setExactPhoneMatchPeer] =
+    useState<CustomerChatPeer | null>(null);
   const [connections, setConnections] = useState<GgConnectionRecord[]>([]);
   const [connectionBusyPeerId, setConnectionBusyPeerId] = useState<string | null>(
     null
@@ -997,31 +1002,60 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     onConsumeOpenThread,
   ]);
 
+  const parsedPhoneSearch = useMemo(
+    () => api.parseExactGgPhoneQuery(searchText),
+    [searchText]
+  );
+
   const loadDirectory = useCallback(
     async (queryText = '') => {
       if (!myId) return;
+      const trimmed = String(queryText || '').trim();
+      const parsed = api.parseExactGgPhoneQuery(trimmed);
       setDirectoryLoading(true);
       try {
-        const list = await api.searchGgMessagePeers(myId, queryText);
-        setDirectoryPeers(list);
-        if (list.length > 0) {
-          setKnownPeersMap((prev) => {
-            const next = { ...prev };
-            for (const p of list) {
-              next[p.id] = p;
+        if (deviceContacts.length > 0) {
+          const matched = await api.matchGgMessageContactsByPhones(
+            myId,
+            deviceContacts.map((c) => ({ name: c.name, phone: c.phone }))
+          );
+          if (matched.length > 0) {
+            setSyncedContacts(matched);
+            setKnownPeersMap((prev) => {
+              const next = { ...prev };
+              for (const p of matched) {
+                next[p.id] = p;
+              }
+              return next;
+            });
+          }
+        }
+        if (parsed.isCompletePhone) {
+          setExactPhoneSearchStatus('searching');
+          const match = await api.findExactGgPeerByPhone(myId, trimmed);
+          if (searchTextRef.current.trim() === trimmed) {
+            setExactPhoneMatchPeer(match);
+            setExactPhoneSearchStatus(match ? 'found' : 'not_found');
+            if (match) {
+              setKnownPeersMap((prev) => ({
+                ...prev,
+                [match.id]: { ...(prev[match.id] || {}), ...match },
+              }));
             }
-            return next;
-          });
+          }
+        } else {
+          setExactPhoneMatchPeer(null);
+          setExactPhoneSearchStatus('idle');
         }
       } catch (err) {
         setChatError(
-          formatApiError(err, 'Could not load registered customers right now.')
+          formatApiError(err, 'Could not refresh contacts right now.')
         );
       } finally {
         setDirectoryLoading(false);
       }
     },
-    [myId]
+    [myId, deviceContacts]
   );
 
   // Reload strictly per-user preferences whenever logged-in user changes
@@ -1137,20 +1171,53 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     };
   }, [myId]);
 
-  // Real-time Firestore directory & presence listener (auto-discovers newly joined contacts & online status)
+  const knownConversationPeerIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (activePeerOverride?.id && activePeerOverride.id !== myId) {
+      ids.add(activePeerOverride.id);
+    }
+    for (const t of threads) {
+      const pid = t.participantAId === myId ? t.participantBId : t.participantAId;
+      if (pid && pid !== myId) ids.add(pid);
+    }
+    for (const c of connections) {
+      const pid = c.requesterId === myId ? c.receiverId : c.requesterId;
+      if (pid && pid !== myId) ids.add(pid);
+    }
+    for (const ch of callHistory) {
+      const pid = ch.callerId === myId ? ch.calleeId : ch.callerId;
+      if (pid && pid !== myId) ids.add(pid);
+    }
+    return Array.from(ids);
+  }, [activePeerOverride?.id, threads, connections, callHistory, myId]);
+
+  const savedPhoneEntriesForSub = useMemo(() => {
+    const list: Array<{ name?: string; phone: string }> = [];
+    for (const c of deviceContacts) {
+      if (c.phone) list.push({ name: c.name, phone: c.phone });
+    }
+    for (const p of syncedContacts) {
+      const pPhone = p.normalizedPhone || p.fullPhone || '';
+      if (pPhone) list.push({ name: p.savedContactName || p.name, phone: pPhone });
+    }
+    return list;
+  }, [deviceContacts, syncedContacts]);
+
+  // Real-time private Firestore contact & presence listener (auto-discovers saved contacts + online status, never exposes unsaved public users)
   useEffect(() => {
     if (!myId) {
       setRealtimeDirectoryPeers([]);
+      setDirectoryPeers([]);
       return undefined;
     }
-    const unsub = api.subscribeGgDirectoryPeers(
-      myId,
-      (peers) => {
+    const unsub = api.subscribeGgPrivatePeers({
+      excludeClientId: myId,
+      knownPeerIds: knownConversationPeerIds,
+      savedContacts: savedPhoneEntriesForSub,
+      onPeers: (peers) => {
         setRealtimeDirectoryPeers(peers);
-        if (!searchTextRef.current?.trim()) {
-          setDirectoryPeers(peers);
-          setDirectoryLoading(false);
-        }
+        setDirectoryPeers(peers);
+        setDirectoryLoading(false);
         if (peers.length > 0) {
           setKnownPeersMap((prev) => {
             const next = { ...prev };
@@ -1165,10 +1232,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           });
         }
       },
-      () => undefined
-    );
+      onError: () => undefined,
+    });
     return () => unsub();
-  }, [myId]);
+  }, [myId, knownConversationPeerIds, savedPhoneEntriesForSub]);
 
   // Real-time single-peer listener for currently open chat screen header & profile
   const activePeerIdForSub = activePeer?.id || '';
@@ -1191,6 +1258,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setKnownPeersMap({});
       setSyncedContacts([]);
       setDeviceContacts([]);
+      setExactPhoneMatchPeer(null);
+      setExactPhoneSearchStatus('idle');
       setLiveActivePeerPatch(null);
       setThreads([]);
       setConnections([]);
@@ -1230,17 +1299,50 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     } catch {
       setDeviceContacts([]);
     }
-    void loadDirectory('');
-  }, [myId, loadDirectory]);
+  }, [myId]);
 
-  // Debounced directory search
+  // Debounced exact normalized phone number lookup (no partial public user browsing)
   useEffect(() => {
-    if (!myId) return;
+    if (!myId) {
+      setExactPhoneMatchPeer(null);
+      setExactPhoneSearchStatus('idle');
+      return undefined;
+    }
+    const trimmed = searchText.trim();
+    if (!trimmed || !parsedPhoneSearch.isCompletePhone) {
+      setExactPhoneMatchPeer(null);
+      setExactPhoneSearchStatus('idle');
+      return undefined;
+    }
+
+    let cancelled = false;
+    setExactPhoneSearchStatus('searching');
     const timer = window.setTimeout(() => {
-      void loadDirectory(searchText);
+      void api
+        .findExactGgPeerByPhone(myId, trimmed)
+        .then((match) => {
+          if (cancelled) return;
+          setExactPhoneMatchPeer(match);
+          setExactPhoneSearchStatus(match ? 'found' : 'not_found');
+          if (match) {
+            setKnownPeersMap((prev) => ({
+              ...prev,
+              [match.id]: { ...(prev[match.id] || {}), ...match },
+            }));
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setExactPhoneMatchPeer(null);
+          setExactPhoneSearchStatus('not_found');
+        });
     }, 280);
-    return () => window.clearTimeout(timer);
-  }, [myId, searchText, loadDirectory]);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [myId, searchText, parsedPhoneSearch.isCompletePhone]);
 
   // Real-time customer connections subscription
   useEffect(() => {
@@ -3474,30 +3576,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     presenceNowMs,
   ]);
 
-  const registeredPeerIdsSet = useMemo(
-    () => new Set(friendAndSyncedPeers.map((p) => p.id)),
-    [friendAndSyncedPeers]
-  );
-
-  const otherRegisteredDirectoryPeers = useMemo<CustomerChatPeer[]>(() => {
-    const q = searchText.trim();
-    const source = q ? directoryPeers : realtimeDirectoryPeers.length > 0 ? realtimeDirectoryPeers : directoryPeers;
-    return source
-      .filter((p) => !registeredPeerIdsSet.has(p.id))
-      .sort((a, b) => {
-        const aOnline = isPeerCurrentlyOnline(a, presenceNowMs) ? 1 : 0;
-        const bOnline = isPeerCurrentlyOnline(b, presenceNowMs) ? 1 : 0;
-        if (aOnline !== bOnline) return bOnline - aOnline;
-        return a.name.localeCompare(b.name);
-      });
-  }, [
-    searchText,
-    directoryPeers,
-    realtimeDirectoryPeers,
-    registeredPeerIdsSet,
-    presenceNowMs,
-  ]);
-
   const filteredUnregisteredContacts = useMemo<SavedPhoneContactEntry[]>(() => {
     const q = searchText.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
@@ -3557,16 +3635,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         t.participantAId === myId ? t.participantBId : t.participantAId
       )
     );
-    const map = new Map<string, CustomerChatPeer>();
-    for (const p of friendAndSyncedPeers) {
-      if (!threadPeerIds.has(p.id)) map.set(p.id, p);
-    }
-    for (const p of directoryPeers) {
-      if (!threadPeerIds.has(p.id)) {
-        map.set(p.id, { ...(map.get(p.id) || {}), ...p });
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => {
+    const list = friendAndSyncedPeers.filter(
+      (p) => !threadPeerIds.has(p.id) && p.id !== exactPhoneMatchPeer?.id
+    );
+    return list.sort((a, b) => {
       const aOnline = isPeerCurrentlyOnline(a, presenceNowMs) ? 1 : 0;
       const bOnline = isPeerCurrentlyOnline(b, presenceNowMs) ? 1 : 0;
       if (aOnline !== bOnline) return bOnline - aOnline;
@@ -3579,7 +3651,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     filteredThreads,
     myId,
     friendAndSyncedPeers,
-    directoryPeers,
+    exactPhoneMatchPeer?.id,
     presenceNowMs,
   ]);
 
@@ -4451,14 +4523,140 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     </div>
   );
 
+  const renderExactPhoneMatchCard = (keyPrefix: string) => {
+    if (!parsedPhoneSearch.isCompletePhone && exactPhoneSearchStatus === 'idle') {
+      return null;
+    }
+
+    return (
+      <div key={`${keyPrefix}-exact-phone`} className="border-b border-[#E5E7EB]">
+        <div className="px-3.5 py-2 bg-[#ECFDF5] text-[11px] font-bold uppercase tracking-wider text-[#047857]">
+          {exactPhoneSearchStatus === 'searching'
+            ? 'Checking Exact Mobile Number...'
+            : exactPhoneMatchPeer
+              ? 'Registered Number Found'
+              : 'Number Lookup'}
+        </div>
+
+        {exactPhoneSearchStatus === 'searching' ? (
+          <div className="px-3.5 py-3.5 flex items-center gap-2.5 text-xs text-[#475569] bg-white">
+            <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C] shrink-0" />
+            <span>
+              Looking up {parsedPhoneSearch.displayPhone || searchText.trim()} on GG MESSAGE...
+            </span>
+          </div>
+        ) : exactPhoneMatchPeer ? (
+          <div className="px-3.5 py-3.5 bg-white space-y-2.5">
+            {(() => {
+              const peer = exactPhoneMatchPeer;
+              const matchedSaved = friendAndSyncedPeers.find((p) => p.id === peer.id);
+              const resolvedPeer: CustomerChatPeer = matchedSaved
+                ? { ...peer, savedContactName: matchedSaved.savedContactName }
+                : peer;
+              const presence = formatPeerLastSeen(resolvedPeer, presenceNowMs);
+              const primaryName = resolvedPeer.savedContactName || resolvedPeer.name;
+
+              return (
+                <>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <CustomerAvatar
+                      photoDataUrl={resolvedPeer.profilePhotoDataUrl}
+                      name={primaryName}
+                      size={46}
+                      showOnlineDot={presence.online}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-[#111b21] truncate">
+                        {primaryName}
+                      </div>
+                      <div className="text-[11px] font-mono-num text-[#0F4C5C] truncate">
+                        {resolvedPeer.fullPhone || parsedPhoneSearch.displayPhone}
+                      </div>
+                      <div className="text-[11px] truncate mt-0.5">
+                        {presence.online ? (
+                          <span className="font-semibold text-[#16A34A]">
+                            Active now
+                          </span>
+                        ) : (
+                          <span className="text-[#667781]">
+                            {presence.label || 'On GG MESSAGE'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenDirectChat(resolvedPeer)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                      <span>Message</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startOutgoingCall('audio', resolvedPeer)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] px-3 py-2 text-xs font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer"
+                    >
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span>Audio</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startOutgoingCall('video', resolvedPeer)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] px-3 py-2 text-xs font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer"
+                    >
+                      <Video className="w-3.5 h-3.5 shrink-0" />
+                      <span>Video</span>
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        ) : (
+          <div className="px-3.5 py-3 bg-white flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#111b21] truncate">
+                {parsedPhoneSearch.displayPhone || searchText.trim()}
+              </div>
+              <div className="text-[11px] text-[#667781]">
+                Not registered on GG MESSAGE yet.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void handleInvitePhoneContact({
+                  phone: parsedPhoneSearch.displayPhone || searchText.trim(),
+                  normalizedKey: parsedPhoneSearch.last10 || searchText.trim(),
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-xl border border-[#0F4C5C]/30 bg-[#F0FDFA] px-3 py-1.5 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] shrink-0 cursor-pointer"
+            >
+              <Share2 className="w-3 h-3" />
+              <span>Invite</span>
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderDirectoryList = (variant: string) => {
     const inviteSlice = filteredUnregisteredContacts.slice(0, 250);
     const hasRegisteredContacts = friendAndSyncedPeers.length > 0;
-    const hasOtherRegistered = otherRegisteredDirectoryPeers.length > 0;
     const hasInviteContacts = filteredUnregisteredContacts.length > 0;
+    const showExactCard =
+      parsedPhoneSearch.isCompletePhone || exactPhoneSearchStatus !== 'idle';
 
     return (
       <div className="divide-y divide-[#F1F5F9]">
+        {/* Exact Phone Search Result Card (shown only when user enters a complete phone number) */}
+        {showExactCard && renderExactPhoneMatchCard(`${variant}-exact`)}
+
         {/* Automatic Phone Contact Sync Panel */}
         <div className="p-3.5 bg-[#F8FAFC] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4468,7 +4666,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 <span>Phone Contacts on GG MESSAGE</span>
               </div>
               <p className="text-[11px] text-[#667781] mt-0.5">
-                Registered GG MESSAGE accounts appear first, followed by contacts you can invite.
+                Your saved contacts using GG MESSAGE appear first, followed by contacts you can invite.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -4582,43 +4780,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           </div>
         )}
 
-        {/* 2. Other Registered GG MESSAGE Users */}
-        <div>
-          <div className="px-3.5 py-2 bg-white text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
-            {searchText.trim()
-              ? `Other Registered Results (${otherRegisteredDirectoryPeers.length})`
-              : `Discover GG MESSAGE Users (${otherRegisteredDirectoryPeers.length})`}
-          </div>
-          {directoryLoading &&
-          !hasRegisteredContacts &&
-          !hasOtherRegistered &&
-          !hasInviteContacts ? (
-            <div className="p-6 text-center text-xs text-[#667781]">
-              Finding registered customers...
-            </div>
-          ) : !hasOtherRegistered ? (
-            !hasRegisteredContacts &&
-            !hasInviteContacts && (
-              <div className="p-6 text-center space-y-2">
-                <Users className="w-9 h-9 text-[#94A3B8] mx-auto" />
-                <div className="text-xs font-bold text-[#111b21]">
-                  No matching customers found
-                </div>
-                <p className="text-[11px] text-[#667781]">
-                  Search by mobile number (+91 or 10 digits), Gmail/email, full name, or customer ID.
-                </p>
-              </div>
-            )
-          ) : (
-            <div className="divide-y divide-[#F1F5F9]">
-              {otherRegisteredDirectoryPeers.map((peer) =>
-                renderDirectPeerRow(peer, `${variant}-dir`)
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 3. Remaining Phone Contacts Not Yet on GG MESSAGE (With Invite Action) */}
+        {/* 2. Remaining Phone Contacts Not Yet on GG MESSAGE (With Invite Action) */}
         {hasInviteContacts && (
           <div>
             <div className="px-3.5 py-2 bg-[#F8FAFC] text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
@@ -4634,6 +4796,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* 3. Private Empty Guidance State (No Public Directory Exposure) */}
+        {!hasRegisteredContacts && !hasInviteContacts && !showExactCard && (
+          <div className="p-6 text-center space-y-2.5 bg-white">
+            <Users className="w-9 h-9 text-[#94A3B8] mx-auto" />
+            <div className="text-xs font-bold text-[#111b21]">
+              {searchText.trim()
+                ? 'No saved contact matched'
+                : 'Your private GG MESSAGE contacts'}
+            </div>
+            <p className="text-[11px] text-[#667781] max-w-xs mx-auto leading-relaxed">
+              {searchText.trim()
+                ? 'Type a full 10-digit or country-code mobile number (e.g. +919876543210 or 9876543210) to find and message or call someone directly.'
+                : 'Tap Sync Phone Contacts to see saved contacts on GG MESSAGE, or enter an exact mobile number above to message or call.'}
+            </p>
           </div>
         )}
       </div>
@@ -4951,7 +5130,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     Select contact
                   </h2>
                   <p className="text-[11px] text-[#667781] truncate">
-                    {friendAndSyncedPeers.length + otherRegisteredDirectoryPeers.length} on GG MESSAGE
+                    {friendAndSyncedPeers.length} on GG MESSAGE
                     {unregisteredPhoneContacts.length > 0
                       ? ` · ${unregisteredPhoneContacts.length} inviteable`
                       : ''}
@@ -4962,7 +5141,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 type="button"
                 onClick={() => void loadDirectory(searchText)}
                 disabled={directoryLoading}
-                aria-label="Refresh customers"
+                aria-label="Refresh contacts"
                 className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer shrink-0 disabled:opacity-50"
               >
                 <RefreshCw
@@ -4979,7 +5158,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   autoFocus
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="Search by phone (+91/10-digit), Gmail, name, or ID..."
+                  placeholder="Search saved contacts or enter exact phone (+91/10-digit)..."
                   className="w-full rounded-full border border-[#D1D5DB] bg-white pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
                 />
                 {searchText && (
@@ -5084,10 +5263,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       onChange={(e) => setSearchText(e.target.value)}
                       placeholder={
                         bottomTab === 'calls'
-                          ? 'Search calls or customer name...'
+                          ? 'Search calls or contact name...'
                           : bottomTab === 'updates'
                             ? 'Search boosted products...'
-                            : 'Search by phone, Gmail, name, or ID...'
+                            : 'Search chats, contacts, or exact phone (+91/10-digit)...'
                       }
                       className="w-full rounded-full border border-[#E5E7EB] bg-[#F3F4F6] pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
                     />
@@ -5270,22 +5449,28 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
                         {searchText.trim() && (
                           <div>
-                            <div className="px-3.5 py-2 bg-[#F0FDFA] text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
-                              {directoryLoading && chatTabSearchResults.length === 0
-                                ? 'Searching registered users...'
-                                : `Matching Profiles (${chatTabSearchResults.length})`}
-                            </div>
-                            {chatTabSearchResults.length === 0 && !directoryLoading ? (
-                              filteredThreads.length === 0 &&
-                              filteredUnregisteredContacts.length === 0 && (
-                                <div className="p-6 text-center text-xs text-[#667781]">
-                                  No customer matched &ldquo;{searchText.trim()}&rdquo;. Check phone digits, Gmail, or name.
+                            {(parsedPhoneSearch.isCompletePhone ||
+                              exactPhoneSearchStatus !== 'idle') &&
+                              renderExactPhoneMatchCard('chats-exact')}
+
+                            {(chatTabSearchResults.length > 0 ||
+                              (!parsedPhoneSearch.isCompletePhone &&
+                                filteredThreads.length === 0 &&
+                                filteredUnregisteredContacts.length === 0)) && (
+                              <div>
+                                <div className="px-3.5 py-2 bg-[#F0FDFA] text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+                                  Matching Saved Contacts ({chatTabSearchResults.length})
                                 </div>
-                              )
-                            ) : (
-                              <div className="divide-y divide-[#F1F5F9]">
-                                {chatTabSearchResults.map((peer) =>
-                                  renderDirectPeerRow(peer, 'chats-search')
+                                {chatTabSearchResults.length === 0 ? (
+                                  <div className="p-6 text-center text-xs text-[#667781]">
+                                    No saved contact matched &ldquo;{searchText.trim()}&rdquo;. Enter an exact full mobile number (+91 or 10 digits) to find someone directly.
+                                  </div>
+                                ) : (
+                                  <div className="divide-y divide-[#F1F5F9]">
+                                    {chatTabSearchResults.map((peer) =>
+                                      renderDirectPeerRow(peer, 'chats-search')
+                                    )}
+                                  </div>
                                 )}
                               </div>
                             )}

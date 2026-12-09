@@ -3,6 +3,9 @@ name: Build GG MESSAGE Android APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-gg-message-apk:
     name: Build GG MESSAGE Android APK
@@ -96,3 +99,17 @@ jobs:
           name: gg-message-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish direct-download APK to Latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk gg-message.apk
+          VERSION_NAME=$(node -e "const fs=require('fs');const d=JSON.parse(fs.readFileSync('public/apk-version.json','utf8'));console.log(d.latestVersionName||'1.1.0')")
+          NOTES=$(node -e "const fs=require('fs');const d=JSON.parse(fs.readFileSync('public/apk-version.json','utf8'));console.log(d.releaseNotes||'GG MESSAGE Android update')")
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest gg-message.apk --clobber
+            gh release edit latest --title "GG MESSAGE v${VERSION_NAME}" --notes "${NOTES}" --latest
+          else
+            gh release create latest gg-message.apk --title "GG MESSAGE v${VERSION_NAME}" --notes "${NOTES}" --latest
+          fi

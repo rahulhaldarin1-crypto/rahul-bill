@@ -1,7 +1,7 @@
 {
   "latestVersionCode": 2,
   "latestVersionName": "1.1.0",
-  "apkUrl": "https://github.com/rahulhaldarin1-crypto/rahul-bill/releases/latest",
-  "releaseNotes": "Live no-cache web bundle loading, KYC email verification & 2-step login OTP, WhatsApp-style contacts & active status, and improved calling.",
+  "apkUrl": "https://github.com/rahulhaldarin1-crypto/rahul-bill/releases/latest/download/gg-message.apk",
+  "releaseNotes": "In-app APK installer, private phone contacts directory, exact number search & instant calling, and faster live web updates.",
   "forceUpdate": false
 }

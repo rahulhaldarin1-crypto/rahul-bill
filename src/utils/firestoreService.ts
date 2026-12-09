@@ -9229,151 +9229,311 @@ export const firestoreService = {
     );
   },
 
+  parseExactGgPhoneQuery(rawInput: string): {
+    isCompletePhone: boolean;
+    displayPhone: string;
+    exactStrings: string[];
+    digitsCandidates: string[];
+    explicitCountryCode: string;
+    last10: string;
+  } {
+    const raw = String(rawInput || '').trim();
+    if (!raw || /[a-zA-Z@]/.test(raw)) {
+      return {
+        isCompletePhone: false,
+        displayPhone: '',
+        exactStrings: [],
+        digitsCandidates: [],
+        explicitCountryCode: '',
+        last10: '',
+      };
+    }
+
+    const stripped = raw.replace(/[\s().-]/g, '');
+    if (!/^\+?\d+$/.test(stripped)) {
+      return {
+        isCompletePhone: false,
+        displayPhone: '',
+        exactStrings: [],
+        digitsCandidates: [],
+        explicitCountryCode: '',
+        last10: '',
+      };
+    }
+
+    const hasPlus = stripped.startsWith('+');
+    const digits = stripped.replace(/\D/g, '');
+    const exactSet = new Set<string>();
+    const digitsSet = new Set<string>();
+    let displayPhone = '';
+    let explicitCountryCode = '';
+    let last10 = '';
+
+    if (hasPlus) {
+      if (digits.length < 8 || digits.length > 15) {
+        return {
+          isCompletePhone: false,
+          displayPhone: '',
+          exactStrings: [],
+          digitsCandidates: [],
+          explicitCountryCode: '',
+          last10: '',
+        };
+      }
+      const asian = normalizeAsianPhone(`+${digits}`);
+      if (asian.valid && asian.formatted) {
+        displayPhone = asian.formatted;
+        exactSet.add(asian.formatted);
+        const fDigits = asian.formatted.replace(/\D/g, '');
+        exactSet.add(fDigits);
+        digitsSet.add(fDigits);
+        if (asian.dialCode === '+91') {
+          explicitCountryCode = '91';
+          last10 = asian.nationalDigits;
+          exactSet.add(asian.nationalDigits);
+          exactSet.add(`0${asian.nationalDigits}`);
+          digitsSet.add(asian.nationalDigits);
+        } else if (asian.dialCode === '+880') {
+          explicitCountryCode = '880';
+          last10 = asian.nationalDigits;
+          exactSet.add(asian.nationalDigits);
+          exactSet.add(`0${asian.nationalDigits}`);
+          digitsSet.add(asian.nationalDigits);
+          digitsSet.add(`0${asian.nationalDigits}`);
+        }
+      } else {
+        displayPhone = `+${digits}`;
+        exactSet.add(`+${digits}`);
+        exactSet.add(digits);
+        digitsSet.add(digits);
+        explicitCountryCode = digits.slice(0, Math.min(3, digits.length - 6));
+      }
+    } else if (digits.length === 10) {
+      last10 = digits;
+      digitsSet.add(digits);
+      if (digits.startsWith('1')) {
+        displayPhone = `+880${digits}`;
+        exactSet.add(`+880${digits}`);
+        exactSet.add(`880${digits}`);
+        exactSet.add(`0${digits}`);
+        exactSet.add(digits);
+        exactSet.add(`+91${digits}`);
+        digitsSet.add(`880${digits}`);
+        digitsSet.add(`0${digits}`);
+        digitsSet.add(`91${digits}`);
+      } else {
+        displayPhone = `+91${digits}`;
+        exactSet.add(`+91${digits}`);
+        exactSet.add(`91${digits}`);
+        exactSet.add(`0${digits}`);
+        exactSet.add(digits);
+        digitsSet.add(`91${digits}`);
+      }
+    } else if (digits.length === 11 && digits.startsWith('0')) {
+      const sub10 = digits.slice(1);
+      last10 = sub10;
+      digitsSet.add(sub10);
+      digitsSet.add(digits);
+      exactSet.add(digits);
+      exactSet.add(sub10);
+      if (digits.startsWith('01')) {
+        displayPhone = `+880${sub10}`;
+        exactSet.add(`+880${sub10}`);
+        exactSet.add(`880${sub10}`);
+        exactSet.add(`+91${sub10}`);
+        digitsSet.add(`880${sub10}`);
+      } else {
+        displayPhone = `+91${sub10}`;
+        exactSet.add(`+91${sub10}`);
+        exactSet.add(`91${sub10}`);
+        digitsSet.add(`91${sub10}`);
+      }
+    } else if (digits.length === 12 && digits.startsWith('91')) {
+      const sub10 = digits.slice(2);
+      explicitCountryCode = '91';
+      last10 = sub10;
+      displayPhone = `+${digits}`;
+      exactSet.add(`+${digits}`);
+      exactSet.add(digits);
+      exactSet.add(sub10);
+      exactSet.add(`0${sub10}`);
+      digitsSet.add(digits);
+      digitsSet.add(sub10);
+    } else if (digits.length === 13 && digits.startsWith('880')) {
+      const sub10 = digits.slice(3);
+      explicitCountryCode = '880';
+      last10 = sub10;
+      displayPhone = `+${digits}`;
+      exactSet.add(`+${digits}`);
+      exactSet.add(digits);
+      exactSet.add(`0${sub10}`);
+      exactSet.add(sub10);
+      digitsSet.add(digits);
+      digitsSet.add(`0${sub10}`);
+      digitsSet.add(sub10);
+    } else {
+      return {
+        isCompletePhone: false,
+        displayPhone: '',
+        exactStrings: [],
+        digitsCandidates: [],
+        explicitCountryCode: '',
+        last10: '',
+      };
+    }
+
+    exactSet.add(raw);
+    exactSet.add(stripped);
+
+    return {
+      isCompletePhone: true,
+      displayPhone,
+      exactStrings: Array.from(exactSet).filter(Boolean),
+      digitsCandidates: Array.from(digitsSet).filter(Boolean),
+      explicitCountryCode,
+      last10,
+    };
+  },
+
+  async findExactGgPeerByPhone(
+    excludeClientId: string,
+    rawInput: string
+  ): Promise<CustomerChatPeer | null> {
+    const cleanExcludeId = String(excludeClientId || '').trim();
+    const parsed = this.parseExactGgPhoneQuery(rawInput);
+    if (!parsed.isCompletePhone || parsed.exactStrings.length === 0) {
+      return null;
+    }
+
+    const digitsMatchClient = (data: Client): boolean => {
+      const rawFields = [
+        data.normalizedPhone,
+        data.mobile,
+        data.whatsapp,
+        data.phone,
+      ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+
+      for (const fieldVal of rawFields) {
+        if (parsed.exactStrings.includes(fieldVal)) {
+          return true;
+        }
+        const fDigits = fieldVal.replace(/\D/g, '');
+        if (!fDigits) continue;
+        if (parsed.digitsCandidates.includes(fDigits)) {
+          return true;
+        }
+        if (
+          parsed.explicitCountryCode &&
+          fDigits.length > 10 &&
+          !fDigits.startsWith(parsed.explicitCountryCode)
+        ) {
+          continue;
+        }
+        const fLast10 = fDigits.length >= 10 ? fDigits.slice(-10) : fDigits;
+        if (parsed.last10 && fLast10 === parsed.last10) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const candidates: Client[] = [];
+    const seenIds = new Set<string>();
+    const pushCandidate = (docId: string, data: Client) => {
+      const cid = String(data.id || docId || '').trim();
+      if (!cid || cid === cleanExcludeId || seenIds.has(cid)) return;
+      if (!String(data.name || '').trim()) return;
+      if (!digitsMatchClient(data)) return;
+      seenIds.add(cid);
+      candidates.push({ ...data, id: cid });
+    };
+
+    try {
+      const chunks: string[][] = [];
+      for (let i = 0; i < parsed.exactStrings.length; i += 10) {
+        chunks.push(parsed.exactStrings.slice(i, i + 10));
+      }
+
+      await Promise.all(
+        chunks.flatMap((chunk) => [
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('normalizedPhone', 'in', chunk),
+              limit(10)
+            )
+          )
+            .then((snap) =>
+              snap.docs.forEach((d) => pushCandidate(d.id, d.data() as Client))
+            )
+            .catch(() => undefined),
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('mobile', 'in', chunk),
+              limit(10)
+            )
+          )
+            .then((snap) =>
+              snap.docs.forEach((d) => pushCandidate(d.id, d.data() as Client))
+            )
+            .catch(() => undefined),
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('whatsapp', 'in', chunk),
+              limit(10)
+            )
+          )
+            .then((snap) =>
+              snap.docs.forEach((d) => pushCandidate(d.id, d.data() as Client))
+            )
+            .catch(() => undefined),
+        ])
+      );
+
+      // Legacy formatting fallback (e.g. saved with spaces or hyphens in mobile)
+      if (candidates.length === 0) {
+        const legacySnap = await getDocs(
+          query(collection(db, CLIENTS_COL), limit(500))
+        ).catch(() => null);
+        if (legacySnap) {
+          for (const d of legacySnap.docs) {
+            pushCandidate(d.id, d.data() as Client);
+          }
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
+    }
+
+    if (candidates.length === 0) return null;
+
+    const sorted = [...candidates].sort((a, b) => {
+      const score = (c: Client) =>
+        (c.normalizedPhone === parsed.displayPhone ? 8 : 0) +
+        (c.kycVerified && c.kycEmail ? 6 : 0) +
+        (!c.isGuest ? 4 : 0) +
+        (c.profilePhotoDataUrl ? 2 : 0) +
+        (c.name ? 1 : 0);
+      return score(b) - score(a);
+    });
+
+    const winner = sorted[0];
+    return clientToCustomerChatPeer(winner.id, winner);
+  },
+
   async searchGgMessagePeers(
     excludeClientId: string,
     searchQuery = ''
   ): Promise<CustomerChatPeer[]> {
     const cleanExcludeId = String(excludeClientId || '').trim();
-    const rawQ = String(searchQuery || '').trim().toLowerCase();
-    const qDigits = rawQ.replace(/\D/g, '');
-    const qLast10 = normalizeGgPhoneLast10(rawQ);
-    try {
-      const baseSnap = await getDocs(
-        query(collection(db, CLIENTS_COL), limit(500))
-      );
-      const docMap = new Map<string, Client>();
-      for (const d of baseSnap.docs) {
-        docMap.set(d.id, d.data() as Client);
-      }
-
-      // Supplemental exact queries so users outside the first 500 docs are still discoverable by phone or email
-      if (rawQ.includes('@')) {
-        const [emailSnap, recoverySnap, authSnap] = await Promise.all([
-          getDocs(
-            query(collection(db, CLIENTS_COL), where('email', '==', rawQ), limit(10))
-          ).catch(() => null),
-          getDocs(
-            query(
-              collection(db, CLIENTS_COL),
-              where('recoveryEmail', '==', rawQ),
-              limit(10)
-            )
-          ).catch(() => null),
-          getDocs(
-            query(
-              collection(db, CLIENTS_COL),
-              where('authEmail', '==', rawQ),
-              limit(10)
-            )
-          ).catch(() => null),
-        ]);
-        for (const extraSnap of [emailSnap, recoverySnap, authSnap]) {
-          if (!extraSnap) continue;
-          for (const d of extraSnap.docs) {
-            if (!docMap.has(d.id)) {
-              docMap.set(d.id, d.data() as Client);
-            }
-          }
-        }
-      } else if (qLast10.length === 10) {
-        const [normSnap, mobSnap, plus91Snap] = await Promise.all([
-          getDocs(
-            query(
-              collection(db, CLIENTS_COL),
-              where('normalizedPhone', '==', qLast10),
-              limit(10)
-            )
-          ).catch(() => null),
-          getDocs(
-            query(
-              collection(db, CLIENTS_COL),
-              where('mobile', '==', qLast10),
-              limit(10)
-            )
-          ).catch(() => null),
-          getDocs(
-            query(
-              collection(db, CLIENTS_COL),
-              where('mobile', '==', `+91${qLast10}`),
-              limit(10)
-            )
-          ).catch(() => null),
-        ]);
-        for (const extraSnap of [normSnap, mobSnap, plus91Snap]) {
-          if (!extraSnap) continue;
-          for (const d of extraSnap.docs) {
-            if (!docMap.has(d.id)) {
-              docMap.set(d.id, d.data() as Client);
-            }
-          }
-        }
-      }
-
-      const seen = new Set<string>();
-      const results: CustomerChatPeer[] = [];
-
-      for (const [docId, data] of docMap.entries()) {
-        const cid = String(data.id || docId || '').trim();
-        if (!cid || cid === cleanExcludeId || seen.has(cid)) continue;
-        const name = String(data.name || '').trim();
-        if (!name) continue;
-
-        const city = String(data.city || '').trim() || undefined;
-        const state = String(data.state || '').trim() || undefined;
-        const phoneList = collectClientPhoneDigitsList(data);
-        const primaryPhoneDigits = phoneList[0] || '';
-        const phoneTail =
-          primaryPhoneDigits.length >= 4
-            ? primaryPhoneDigits.slice(-4)
-            : undefined;
-        const displayEmail = resolveClientDisplayEmail(data);
-        const searchableEmails = [
-          data.email,
-          data.authEmail,
-          data.recoveryEmail,
-        ]
-          .map((em) => String(em || '').trim().toLowerCase())
-          .filter(Boolean);
-
-        if (rawQ) {
-          const handleStr = deriveDefaultGgHandle({
-            id: cid,
-            name,
-            ggHandle: data.ggHandle,
-          }).toLowerCase();
-          const idMatch = cid.toLowerCase().includes(rawQ);
-          const nameMatch = name.toLowerCase().includes(rawQ);
-          const handleMatch = handleStr.includes(rawQ);
-          const cityMatch = Boolean(city && city.toLowerCase().includes(rawQ));
-          const emailMatch = searchableEmails.some((em) => em.includes(rawQ));
-          const phoneMatch =
-            qDigits.length >= 4 &&
-            phoneList.some(
-              (digits) =>
-                digits.includes(qDigits) ||
-                (qLast10.length === 10 &&
-                  normalizeGgPhoneLast10(digits) === qLast10)
-            );
-          if (
-            !idMatch &&
-            !nameMatch &&
-            !handleMatch &&
-            !cityMatch &&
-            !emailMatch &&
-            !phoneMatch
-          ) {
-            continue;
-          }
-        }
-
-        seen.add(cid);
-        results.push(clientToCustomerChatPeer(docId, data));
-      }
-
-      return results.sort((a, b) => a.name.localeCompare(b.name));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, CLIENTS_COL);
-    }
+    const raw = String(searchQuery || '').trim();
+    if (!raw) return [];
+    const exactMatch = await this.findExactGgPeerByPhone(cleanExcludeId, raw);
+    return exactMatch ? [exactMatch] : [];
   },
 
   async matchGgMessageContactsByPhones(
@@ -9438,26 +9598,53 @@ export const firestoreService = {
         inspectClient(docSnap.id, docSnap.data() as Client);
       }
 
-      // Check remaining unmatched 10-digit keys directly via indexed lookup
+      // Check remaining unmatched 10-digit keys directly via indexed lookup (covering +91, +880, and legacy formats)
       const remainingKeys = Array.from(keyToSavedName.keys())
         .filter((k) => k.length === 10 && !matchedKeys.has(k))
-        .slice(0, 25);
+        .slice(0, 60);
 
       if (remainingKeys.length > 0) {
+        const lookupStrings = new Set<string>();
+        for (const key of remainingKeys) {
+          lookupStrings.add(key);
+          lookupStrings.add(`+91${key}`);
+          lookupStrings.add(`+880${key}`);
+          lookupStrings.add(`0${key}`);
+        }
+        const allCandidates = Array.from(lookupStrings);
+        const chunks: string[][] = [];
+        for (let i = 0; i < allCandidates.length; i += 30) {
+          chunks.push(allCandidates.slice(i, i + 30));
+        }
         await Promise.all(
-          remainingKeys.map(async (phoneKey) => {
-            const extraSnap = await getDocs(
+          chunks.flatMap((chunk) => [
+            getDocs(
               query(
                 collection(db, CLIENTS_COL),
-                where('normalizedPhone', '==', phoneKey),
-                limit(5)
+                where('normalizedPhone', 'in', chunk),
+                limit(30)
               )
-            ).catch(() => null);
-            if (!extraSnap) return;
-            for (const d of extraSnap.docs) {
-              inspectClient(d.id, d.data() as Client);
-            }
-          })
+            )
+              .then((extraSnap) =>
+                extraSnap.docs.forEach((d) =>
+                  inspectClient(d.id, d.data() as Client)
+                )
+              )
+              .catch(() => undefined),
+            getDocs(
+              query(
+                collection(db, CLIENTS_COL),
+                where('mobile', 'in', chunk),
+                limit(30)
+              )
+            )
+              .then((extraSnap) =>
+                extraSnap.docs.forEach((d) =>
+                  inspectClient(d.id, d.data() as Client)
+                )
+              )
+              .catch(() => undefined),
+          ])
         );
       }
 
@@ -9523,7 +9710,7 @@ export const firestoreService = {
           return toPeer(snap.data() as Client, snap.id);
         }
       } catch {
-        // fallback to search
+        // continue to exact handle / phone checks
       }
     }
 
@@ -9543,15 +9730,11 @@ export const firestoreService = {
           }
         }
       } catch {
-        // fallback to peer search
+        // continue to exact phone lookup if numeric
       }
     }
 
-    const matches = await this.searchGgMessagePeers(
-      cleanExclude,
-      candidateHandle || candidateId || raw
-    );
-    return matches[0] || null;
+    return this.findExactGgPeerByPhone(cleanExclude, raw);
   },
 
   async updateClientPresence(
@@ -9572,12 +9755,38 @@ export const firestoreService = {
     }
   },
 
-  subscribeGgDirectoryPeers(
-    excludeClientId: string,
-    onPeers: (peers: CustomerChatPeer[]) => void,
-    onError: (err: Error) => void
-  ): () => void {
-    const cleanExclude = String(excludeClientId || '').trim();
+  subscribeGgPrivatePeers(params: {
+    excludeClientId: string;
+    knownPeerIds: string[];
+    savedContacts: Array<{ name?: string; phone: string }>;
+    onPeers: (peers: CustomerChatPeer[]) => void;
+    onError: (err: Error) => void;
+  }): () => void {
+    const cleanExclude = String(params.excludeClientId || '').trim();
+    const knownIdSet = new Set(
+      (params.knownPeerIds || [])
+        .map((id) => String(id || '').trim())
+        .filter((id) => Boolean(id) && id !== cleanExclude)
+    );
+    const keyToSavedName = new Map<string, string>();
+    for (const entry of params.savedContacts || []) {
+      const digits = String(entry.phone || '').replace(/\D/g, '');
+      if (digits.length < 7) continue;
+      const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+      const savedName = String(entry.name || '').trim().slice(0, 120);
+      if (!keyToSavedName.has(last10) || savedName) {
+        keyToSavedName.set(last10, savedName);
+      }
+      if (!keyToSavedName.has(digits) || savedName) {
+        keyToSavedName.set(digits, savedName);
+      }
+    }
+
+    if (knownIdSet.size === 0 && keyToSavedName.size === 0) {
+      params.onPeers([]);
+      return () => undefined;
+    }
+
     const q = query(collection(db, CLIENTS_COL), limit(500));
     return onSnapshot(
       q,
@@ -9590,16 +9799,51 @@ export const firestoreService = {
           if (!cid || cid === cleanExclude || seen.has(cid)) continue;
           const name = String(data.name || '').trim();
           if (!name) continue;
+
+          const phoneList = collectClientPhoneDigitsList(data);
+          let matchedSavedName: string | undefined;
+          let matchesSavedPhone = false;
+          for (const digits of phoneList) {
+            const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+            if (keyToSavedName.has(last10)) {
+              matchesSavedPhone = true;
+              matchedSavedName = keyToSavedName.get(last10) || undefined;
+              break;
+            }
+            if (keyToSavedName.has(digits)) {
+              matchesSavedPhone = true;
+              matchedSavedName = keyToSavedName.get(digits) || undefined;
+              break;
+            }
+          }
+
+          if (!matchesSavedPhone && !knownIdSet.has(cid)) {
+            continue;
+          }
+
           seen.add(cid);
-          list.push(clientToCustomerChatPeer(d.id, data));
+          list.push(clientToCustomerChatPeer(d.id, data, matchedSavedName));
         }
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        onPeers(list);
+        list.sort((a, b) =>
+          (a.savedContactName || a.name).localeCompare(
+            b.savedContactName || b.name
+          )
+        );
+        params.onPeers(list);
       },
       (err) => {
-        onError(err instanceof Error ? err : new Error(String(err)));
+        params.onError(err instanceof Error ? err : new Error(String(err)));
       }
     );
+  },
+
+  subscribeGgDirectoryPeers(
+    _excludeClientId: string,
+    onPeers: (peers: CustomerChatPeer[]) => void
+  ): () => void {
+    // Public directory listing is disabled to keep registered users private like WhatsApp.
+    onPeers([]);
+    return () => undefined;
   },
 
   subscribeGgPeerPresence(

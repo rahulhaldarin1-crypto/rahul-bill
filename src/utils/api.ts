@@ -1099,6 +1099,14 @@ export const api = {
     return firestoreService.subscribeSellerOrders(sellerId, onList, onError);
   },
 
+  parseExactGgPhoneQuery(rawInput: string) {
+    return firestoreService.parseExactGgPhoneQuery(rawInput);
+  },
+
+  findExactGgPeerByPhone(excludeClientId: string, rawInput: string) {
+    return firestoreService.findExactGgPeerByPhone(excludeClientId, rawInput);
+  },
+
   searchGgMessagePeers(excludeClientId: string, searchQuery = '') {
     return firestoreService.searchGgMessagePeers(excludeClientId, searchQuery);
   },
@@ -1130,15 +1138,24 @@ export const api = {
     return firestoreService.updateClientPresence(clientId, isOnline);
   },
 
+  subscribeGgPrivatePeers(params: {
+    excludeClientId: string;
+    knownPeerIds: string[];
+    savedContacts: Array<{ name?: string; phone: string }>;
+    onPeers: (peers: CustomerChatPeer[]) => void;
+    onError: (err: Error) => void;
+  }) {
+    return firestoreService.subscribeGgPrivatePeers(params);
+  },
+
   subscribeGgDirectoryPeers(
     excludeClientId: string,
     onPeers: (peers: CustomerChatPeer[]) => void,
-    onError: (err: Error) => void
+    _onError: (err: Error) => void
   ) {
     return firestoreService.subscribeGgDirectoryPeers(
       excludeClientId,
-      onPeers,
-      onError
+      onPeers
     );
   },
 

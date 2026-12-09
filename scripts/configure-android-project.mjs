@@ -136,6 +136,7 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />',
     '<uses-permission android:name="android.permission.READ_PHONE_STATE" android:maxSdkVersion="29" />',
     '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
+    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     '<uses-permission android:name="android.permission.VIBRATE" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
@@ -201,8 +202,40 @@ if (fs.existsSync(manifestPath)) {
     </application>`
   );
 
+  if (!manifest.includes('androidx.core.content.FileProvider')) {
+    manifest = manifest.replace(
+      /<\/application>/,
+      `        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>`
+    );
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
+
+// Ensure FileProvider file_paths.xml covers internal app-external Downloads folder for in-app APK installer
+const xmlDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml');
+fs.mkdirSync(xmlDir, { recursive: true });
+const filePathsXmlPath = path.join(xmlDir, 'file_paths.xml');
+fs.writeFileSync(
+  filePathsXmlPath,
+  `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <external-files-path name="gg_app_downloads" path="." />
+    <cache-path name="my_cache_images" path="." />
+</paths>
+`,
+  'utf8'
+);
 
 // 4. Write MainActivity.java, GgCallMonitorService.java & GgCallActionReceiver.java under target appId package
 const javaSrcRoot = path.join(androidDir, 'app', 'src', 'main', 'java');
@@ -230,11 +263,14 @@ if (fs.existsSync(javaSrcRoot)) {
   const mainActivityJava = `package ${TARGET.appId};
 
 import android.Manifest;
+import android.app.DownloadManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -248,6 +284,9 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.ContactsContract;
 import android.provider.Settings;
@@ -262,7 +301,10 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -288,6 +330,12 @@ public class MainActivity extends BridgeActivity {
     private boolean proximityEnabled = false;
     private boolean clearedInitialCache = false;
     private long lastPausedAtMs = 0L;
+    private long activeApkDownloadId = -1L;
+    private File pendingApkInstallFile = null;
+    private boolean waitingUnknownSourcesPermission = false;
+    private final Handler apkUpdateHandler = new Handler(Looper.getMainLooper());
+    private BroadcastReceiver apkDownloadReceiver = null;
+    private Runnable apkProgressRunnable = null;
 
     private final SensorEventListener proximitySensorListener = new SensorEventListener() {
         @Override
@@ -371,6 +419,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         ensureNotificationChannels(this);
+        ensureApkDownloadReceiver();
         captureLaunchIntent(getIntent(), false);
 
         SharedPreferences bootPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -421,6 +470,22 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         } catch (Exception ignored) {}
+
+        if (waitingUnknownSourcesPermission && pendingApkInstallFile != null && pendingApkInstallFile.exists()) {
+            waitingUnknownSourcesPermission = false;
+            boolean allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls();
+            if (allowed) {
+                launchApkInstaller(pendingApkInstallFile);
+            } else {
+                emitApkUpdateStatus(
+                    "permission_required",
+                    100,
+                    pendingApkInstallFile.length(),
+                    pendingApkInstallFile.length(),
+                    "Allow \\"Install unknown apps\\" for GG MESSAGE to complete the update."
+                );
+            }
+        }
     }
 
     @Override
@@ -434,6 +499,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         disableProximityScreenOff();
+        stopApkProgressPolling();
+        if (apkDownloadReceiver != null) {
+            try {
+                unregisterReceiver(apkDownloadReceiver);
+            } catch (Exception ignored) {}
+            apkDownloadReceiver = null;
+        }
         super.onDestroy();
     }
 
@@ -843,6 +915,279 @@ public class MainActivity extends BridgeActivity {
         }).start();
     }
 
+    private void emitApkUpdateStatus(String state, int progress, long downloadedBytes, long totalBytes, String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("state", state);
+            obj.put("progress", Math.max(0, Math.min(100, progress)));
+            obj.put("downloadedBytes", Math.max(0L, downloadedBytes));
+            obj.put("totalBytes", Math.max(0L, totalBytes));
+            obj.put("message", message == null ? "" : message);
+            final String json = obj.toString();
+            runOnUiThread(() -> {
+                if (getBridge() == null || getBridge().getWebView() == null) return;
+                String js = "window.__ggOnNativeApkUpdateStatus && window.__ggOnNativeApkUpdateStatus(" + JSONObject.quote(json) + ");";
+                getBridge().getWebView().evaluateJavascript(js, null);
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void stopApkProgressPolling() {
+        if (apkProgressRunnable != null) {
+            apkUpdateHandler.removeCallbacks(apkProgressRunnable);
+            apkProgressRunnable = null;
+        }
+    }
+
+    private void ensureApkDownloadReceiver() {
+        if (apkDownloadReceiver != null) return;
+        apkDownloadReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || !DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction())) {
+                    return;
+                }
+                long completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
+                if (completedId != -1L && completedId == activeApkDownloadId) {
+                    handleApkDownloadFinished(completedId);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(apkDownloadReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(apkDownloadReceiver, filter);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void startApkProgressPolling() {
+        stopApkProgressPolling();
+        apkProgressRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (activeApkDownloadId == -1L) return;
+                try {
+                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                    if (dm == null) return;
+                    DownloadManager.Query q = new DownloadManager.Query().setFilterById(activeApkDownloadId);
+                    try (Cursor cursor = dm.query(q)) {
+                        if (cursor != null && cursor.moveToFirst()) {
+                            int statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                            int bytesIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR);
+                            int totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
+                            int status = statusIdx >= 0 ? cursor.getInt(statusIdx) : DownloadManager.STATUS_RUNNING;
+                            long downloaded = bytesIdx >= 0 ? cursor.getLong(bytesIdx) : 0L;
+                            long total = totalIdx >= 0 ? cursor.getLong(totalIdx) : 0L;
+
+                            if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED) {
+                                handleApkDownloadFinished(activeApkDownloadId);
+                                return;
+                            }
+                            int pct = (total > 0L) ? (int) ((downloaded * 100L) / total) : 0;
+                            emitApkUpdateStatus(
+                                "downloading",
+                                Math.max(2, Math.min(99, pct)),
+                                downloaded,
+                                total,
+                                total > 0L ? "Downloading update... " + pct + "%" : "Downloading update..."
+                            );
+                        }
+                    }
+                } catch (Exception ignored) {}
+                if (activeApkDownloadId != -1L) {
+                    apkUpdateHandler.postDelayed(this, 450L);
+                }
+            }
+        };
+        apkUpdateHandler.postDelayed(apkProgressRunnable, 350L);
+    }
+
+    private void startInAppApkDownload(String apkUrl, String versionName) {
+        String cleanUrl = apkUrl == null ? "" : apkUrl.trim();
+        if (!cleanUrl.startsWith("https://")) {
+            emitApkUpdateStatus("error", 0, 0L, 0L, "Invalid APK update download URL.");
+            return;
+        }
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) {
+                emitApkUpdateStatus("error", 0, 0L, 0L, "Android DownloadManager is unavailable on this device.");
+                return;
+            }
+            if (activeApkDownloadId != -1L) {
+                try {
+                    dm.remove(activeApkDownloadId);
+                } catch (Exception ignored) {}
+                activeApkDownloadId = -1L;
+            }
+            stopApkProgressPolling();
+
+            File downloadDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (downloadDir == null) {
+                emitApkUpdateStatus("error", 0, 0L, 0L, "App download directory is unavailable.");
+                return;
+            }
+            if (!downloadDir.exists()) {
+                downloadDir.mkdirs();
+            }
+            File[] existing = downloadDir.listFiles();
+            if (existing != null) {
+                for (File f : existing) {
+                    if (f != null && f.getName().startsWith("gg-message-update") && f.getName().endsWith(".apk")) {
+                        f.delete();
+                    }
+                }
+            }
+
+            String safeVer = (versionName == null || versionName.trim().isEmpty())
+                ? "latest"
+                : versionName.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+            String fileName = "gg-message-update-" + safeVer + ".apk";
+            File targetFile = new File(downloadDir, fileName);
+            if (targetFile.exists()) {
+                targetFile.delete();
+            }
+            pendingApkInstallFile = targetFile;
+
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(cleanUrl));
+            req.setTitle("GG MESSAGE Update");
+            req.setDescription("Downloading v" + safeVer);
+            req.setMimeType("application/vnd.android.package-archive");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE);
+            req.setAllowedOverMetered(true);
+            req.setAllowedOverRoaming(true);
+            req.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName);
+
+            ensureApkDownloadReceiver();
+            activeApkDownloadId = dm.enqueue(req);
+            emitApkUpdateStatus("downloading", 1, 0L, 0L, "Starting download...");
+            startApkProgressPolling();
+        } catch (Exception ex) {
+            activeApkDownloadId = -1L;
+            stopApkProgressPolling();
+            emitApkUpdateStatus("error", 0, 0L, 0L, "Could not start download: " + ex.getMessage());
+        }
+    }
+
+    private void handleApkDownloadFinished(long downloadId) {
+        stopApkProgressPolling();
+        activeApkDownloadId = -1L;
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) {
+                emitApkUpdateStatus("error", 0, 0L, 0L, "Download service unavailable.");
+                return;
+            }
+            DownloadManager.Query q = new DownloadManager.Query().setFilterById(downloadId);
+            try (Cursor cursor = dm.query(q)) {
+                if (cursor == null || !cursor.moveToFirst()) {
+                    emitApkUpdateStatus("error", 0, 0L, 0L, "Update download was interrupted.");
+                    return;
+                }
+                int statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                int localUriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI);
+                int status = statusIdx >= 0 ? cursor.getInt(statusIdx) : DownloadManager.STATUS_FAILED;
+                if (status != DownloadManager.STATUS_SUCCESSFUL) {
+                    emitApkUpdateStatus("error", 0, 0L, 0L, "APK download failed. Please check your internet connection and retry.");
+                    return;
+                }
+                if (localUriIdx >= 0) {
+                    String localUri = cursor.getString(localUriIdx);
+                    if (localUri != null && localUri.startsWith("file://")) {
+                        String path = Uri.parse(localUri).getPath();
+                        if (path != null && !path.isEmpty()) {
+                            pendingApkInstallFile = new File(path);
+                        }
+                    }
+                }
+            }
+
+            if (pendingApkInstallFile == null || !pendingApkInstallFile.exists() || pendingApkInstallFile.length() < 100_000L) {
+                emitApkUpdateStatus("error", 0, 0L, 0L, "Downloaded update file is incomplete or unavailable yet.");
+                return;
+            }
+
+            // Verify PK zip magic header so HTML error/release pages fail gracefully
+            boolean isValidZip = false;
+            try (FileInputStream fis = new FileInputStream(pendingApkInstallFile)) {
+                int b0 = fis.read();
+                int b1 = fis.read();
+                isValidZip = (b0 == 0x50 && b1 == 0x4B);
+            } catch (Exception ignored) {}
+
+            if (!isValidZip) {
+                pendingApkInstallFile.delete();
+                pendingApkInstallFile = null;
+                emitApkUpdateStatus(
+                    "error",
+                    0,
+                    0L,
+                    0L,
+                    "APK binary is not published on the release server yet. Please rebuild/publish APK or try again shortly."
+                );
+                return;
+            }
+
+            triggerApkInstallOrPermission(pendingApkInstallFile);
+        } catch (Exception ex) {
+            emitApkUpdateStatus("error", 0, 0L, 0L, "Could not prepare APK installer: " + ex.getMessage());
+        }
+    }
+
+    private void triggerApkInstallOrPermission(File apkFile) {
+        if (apkFile == null || !apkFile.exists()) {
+            emitApkUpdateStatus("error", 0, 0L, 0L, "Downloaded APK file could not be found.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            pendingApkInstallFile = apkFile;
+            waitingUnknownSourcesPermission = true;
+            emitApkUpdateStatus(
+                "permission_required",
+                100,
+                apkFile.length(),
+                apkFile.length(),
+                "Allow \\"Install unknown apps\\" for GG MESSAGE to continue installation."
+            );
+            try {
+                Intent settingsIntent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())
+                );
+                settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(settingsIntent);
+            } catch (Exception ex) {
+                emitApkUpdateStatus("error", 100, apkFile.length(), apkFile.length(), "Please allow app installs from unknown sources in Android Settings.");
+            }
+            return;
+        }
+        launchApkInstaller(apkFile);
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        try {
+            Uri apkUri = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                ? FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile)
+                : Uri.fromFile(apkFile);
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(installIntent);
+            emitApkUpdateStatus(
+                "installing",
+                100,
+                apkFile.length(),
+                apkFile.length(),
+                "Installer opened. Tap Install to complete update."
+            );
+        } catch (Exception ex) {
+            emitApkUpdateStatus("error", 100, apkFile.length(), apkFile.length(), "Could not open Android installer: " + ex.getMessage());
+        }
+    }
+
     private final class GgNativeBridge {
         @JavascriptInterface
         public void setSpeakerphone(boolean enabled) {
@@ -1118,6 +1463,42 @@ public class MainActivity extends BridgeActivity {
                     }
                 } catch (Exception ignored) {}
             });
+        }
+
+        @JavascriptInterface
+        public boolean downloadAndInstallApk(String apkUrl, String versionName) {
+            try {
+                runOnUiThread(() -> startInAppApkDownload(apkUrl, versionName));
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean installPendingApk() {
+            try {
+                runOnUiThread(() -> {
+                    if (pendingApkInstallFile != null && pendingApkInstallFile.exists()) {
+                        triggerApkInstallOrPermission(pendingApkInstallFile);
+                    } else {
+                        emitApkUpdateStatus("error", 0, 0L, 0L, "No downloaded APK is ready yet. Tap Update to download.");
+                    }
+                });
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean canRequestPackageInstalls() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+            try {
+                return getPackageManager().canRequestPackageInstalls();
+            } catch (Exception ignored) {
+                return true;
+            }
         }
     }
 }
