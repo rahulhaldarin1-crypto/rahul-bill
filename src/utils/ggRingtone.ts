@@ -624,6 +624,8 @@ export function showGgIncomingMessageNotification(
     senderName: string;
     senderAvatar?: string;
     previewText: string;
+    peerId?: string;
+    connectionId?: string;
   },
   onOpenThread?: () => void
 ): Notification | null {
@@ -632,7 +634,13 @@ export function showGgIncomingMessageNotification(
     String(payload.previewText || '').trim().slice(0, 140) || 'New message';
 
   if (isAndroidNativeBridgeAvailable()) {
-    showNativeMessageNotification(payload.threadId, safeSender, safePreview);
+    showNativeMessageNotification(
+      payload.threadId,
+      safeSender,
+      safePreview,
+      payload.peerId,
+      payload.connectionId
+    );
   }
 
   if (

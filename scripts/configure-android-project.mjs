@@ -145,6 +145,7 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
+    '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
     '<uses-feature android:name="android.hardware.camera" android:required="false" />',
     '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />',
     '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
@@ -158,7 +159,8 @@ if (fs.existsSync(manifestPath)) {
     .replace(/\s*<uses-permission\b[^>]*\/>\s*/g, '\n    ')
     .replace(/\s*<uses-feature\b[^>]*\/>\s*/g, '\n    ')
     .replace(/\s*<service\s+android:name="\.GgCallMonitorService"[\s\S]*?\/>\s*/g, '\n        ')
-    .replace(/\s*<receiver\s+android:name="\.GgCallActionReceiver"[\s\S]*?\/>\s*/g, '\n        ');
+    .replace(/\s*<receiver\s+android:name="\.GgCallActionReceiver"[\s\S]*?\/>\s*/g, '\n        ')
+    .replace(/\s*<receiver\s+android:name="\.GgMessageReplyReceiver"[\s\S]*?\/>\s*/g, '\n        ');
 
   const permBlock = requiredPermissions.map((p) => `    ${p}`).join('\n');
   manifest = manifest.replace(
@@ -187,7 +189,7 @@ if (fs.existsSync(manifestPath)) {
     }
   }
 
-  // Register foreground monitor service & Decline broadcast receiver inside <application>
+  // Register foreground monitor service, call Decline receiver, and inline chat Reply receiver inside <application>
   manifest = manifest.replace(
     /<\/application>/,
     `        <service
@@ -197,6 +199,10 @@ if (fs.existsSync(manifestPath)) {
             android:foregroundServiceType="dataSync" />
         <receiver
             android:name=".GgCallActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+        <receiver
+            android:name=".GgMessageReplyReceiver"
             android:enabled="true"
             android:exported="false" />
     </application>`
@@ -237,13 +243,14 @@ fs.writeFileSync(
   'utf8'
 );
 
-// 4. Write MainActivity.java, GgCallMonitorService.java & GgCallActionReceiver.java under target appId package
+// 4. Write MainActivity.java, GgCallMonitorService.java, GgCallActionReceiver.java & GgMessageReplyReceiver.java under target appId package
 const javaSrcRoot = path.join(androidDir, 'app', 'src', 'main', 'java');
 if (fs.existsSync(javaSrcRoot)) {
   const managedJavaNames = new Set([
     'MainActivity.java',
     'GgCallMonitorService.java',
     'GgCallActionReceiver.java',
+    'GgMessageReplyReceiver.java',
   ]);
   const walkAndRemoveManaged = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -280,8 +287,11 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -300,6 +310,7 @@ import android.webkit.WebView;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.RemoteInput;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
@@ -325,6 +336,10 @@ public class MainActivity extends BridgeActivity {
     private static volatile boolean appInForeground = false;
     private String pendingLaunchActionJson = null;
     private PowerManager.WakeLock proximityWakeLock = null;
+    private PowerManager.WakeLock callCpuWakeLock = null;
+    private WifiManager.WifiLock callWifiLock = null;
+    private boolean activeCallOngoing = false;
+    private String currentAudioRoute = "earpiece";
     private SensorManager sensorManager = null;
     private Sensor proximitySensor = null;
     private boolean proximityEnabled = false;
@@ -335,6 +350,8 @@ public class MainActivity extends BridgeActivity {
     private boolean waitingUnknownSourcesPermission = false;
     private final Handler apkUpdateHandler = new Handler(Looper.getMainLooper());
     private BroadcastReceiver apkDownloadReceiver = null;
+    private BroadcastReceiver audioScoReceiver = null;
+    private Object audioDeviceCallbackObj = null;
     private Runnable apkProgressRunnable = null;
 
     private final SensorEventListener proximitySensorListener = new SensorEventListener() {
@@ -405,6 +422,17 @@ public class MainActivity extends BridgeActivity {
             }
         );
 
+    private final ActivityResultLauncher<String> bluetoothPermissionLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            isGranted -> {
+                if (Boolean.TRUE.equals(isGranted) && "bluetooth".equals(currentAudioRoute)) {
+                    applyAudioRouteInternal("bluetooth");
+                }
+                emitAudioRouteChanged();
+            }
+        );
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -420,6 +448,7 @@ public class MainActivity extends BridgeActivity {
 
         ensureNotificationChannels(this);
         ensureApkDownloadReceiver();
+        registerAudioRoutingCallbacks();
         captureLaunchIntent(getIntent(), false);
 
         SharedPreferences bootPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -465,7 +494,7 @@ public class MainActivity extends BridgeActivity {
                 WebView webView = getBridge().getWebView();
                 WebSettings settings = webView.getSettings();
                 settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-                if (lastPausedAtMs > 0L && (System.currentTimeMillis() - lastPausedAtMs) > 15_000L) {
+                if (lastPausedAtMs > 0L && (System.currentTimeMillis() - lastPausedAtMs) > 15_000L && !activeCallOngoing) {
                     webView.clearCache(true);
                 }
             }
@@ -492,13 +521,15 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         appInForeground = false;
         lastPausedAtMs = System.currentTimeMillis();
-        disableProximityScreenOff();
+        // Keep PROXIMITY_SCREEN_OFF_WAKE_LOCK & call wake locks active when screen turns off near ear or over lock screen
         super.onPause();
     }
 
     @Override
     public void onDestroy() {
         disableProximityScreenOff();
+        releaseCallContinuityLocks();
+        unregisterAudioRoutingCallbacks();
         stopApkProgressPolling();
         if (apkDownloadReceiver != null) {
             try {
@@ -657,6 +688,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     public static void postChatMessageNotification(Context ctx, String threadId, String senderName, String previewText) {
+        postChatMessageNotification(ctx, threadId, senderName, previewText, "", "");
+    }
+
+    public static void postChatMessageNotification(
+        Context ctx,
+        String threadId,
+        String senderName,
+        String previewText,
+        String peerId,
+        String connectionId
+    ) {
         try {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
@@ -668,6 +710,8 @@ public class MainActivity extends BridgeActivity {
             String safeThreadId = threadId == null ? "general" : threadId.trim();
             String safeSender = (senderName == null || senderName.trim().isEmpty()) ? "Customer" : senderName.trim();
             String safePreview = (previewText == null || previewText.trim().isEmpty()) ? "Sent a message" : previewText.trim();
+            String safePeerId = peerId == null ? "" : peerId.trim();
+            String safeConnId = connectionId == null ? "" : connectionId.trim();
             int notifId = 5100 + Math.abs(safeThreadId.hashCode() % 10000);
 
             Intent openIntent = new Intent(ctx, MainActivity.class);
@@ -675,6 +719,36 @@ public class MainActivity extends BridgeActivity {
             openIntent.putExtra("ggAction", "open_thread");
             openIntent.putExtra("ggThreadId", safeThreadId);
             PendingIntent openPi = PendingIntent.getActivity(ctx, notifId, openIntent, pendingIntentFlags());
+
+            RemoteInput remoteInput = new RemoteInput.Builder(GgMessageReplyReceiver.KEY_TEXT_REPLY)
+                .setLabel("Reply to " + safeSender)
+                .build();
+
+            Intent replyIntent = new Intent(ctx, GgMessageReplyReceiver.class);
+            replyIntent.setAction(GgMessageReplyReceiver.ACTION_REPLY_MESSAGE);
+            replyIntent.putExtra("ggThreadId", safeThreadId);
+            replyIntent.putExtra("ggPeerId", safePeerId);
+            replyIntent.putExtra("ggSenderName", safeSender);
+            replyIntent.putExtra("ggConnectionId", safeConnId);
+            replyIntent.putExtra("ggNotifId", notifId);
+            int replyFlags = Build.VERSION.SDK_INT >= 31
+                ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE
+                : PendingIntent.FLAG_UPDATE_CURRENT;
+            PendingIntent replyPi = PendingIntent.getBroadcast(
+                ctx,
+                notifId + 10000,
+                replyIntent,
+                replyFlags
+            );
+
+            NotificationCompat.Action replyAction = new NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Reply",
+                replyPi
+            )
+                .addRemoteInput(remoteInput)
+                .setAllowGeneratedReplies(true)
+                .build();
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, MSG_CHANNEL_ID)
                 .setSmallIcon(ctx.getApplicationInfo().icon)
@@ -684,7 +758,8 @@ public class MainActivity extends BridgeActivity {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
-                .setContentIntent(openPi);
+                .setContentIntent(openPi)
+                .addAction(replyAction);
 
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
@@ -816,6 +891,258 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {}
 
         emitProximityState(false);
+    }
+
+    private boolean isBluetoothDeviceAvailable(AudioManager am) {
+        if (am == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                List<AudioDeviceInfo> commDevices = am.getAvailableCommunicationDevices();
+                if (commDevices != null) {
+                    for (AudioDeviceInfo dev : commDevices) {
+                        int type = dev.getType();
+                        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            type == 26 ||
+                            type == 27) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                AudioDeviceInfo[] outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                if (outputs != null) {
+                    for (AudioDeviceInfo dev : outputs) {
+                        int type = dev.getType();
+                        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                            type == 26 ||
+                            type == 27) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private void emitAudioRouteChanged() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            boolean btAvail = isBluetoothDeviceAvailable(am);
+            JSONObject obj = new JSONObject();
+            obj.put("bluetoothAvailable", btAvail);
+            obj.put("route", currentAudioRoute);
+            final String json = obj.toString();
+            runOnUiThread(() -> {
+                if (getBridge() == null || getBridge().getWebView() == null) return;
+                String js = "window.__ggOnNativeAudioRouteChanged && window.__ggOnNativeAudioRouteChanged(" + JSONObject.quote(json) + ");";
+                getBridge().getWebView().evaluateJavascript(js, null);
+            });
+        } catch (Exception ignored) {}
+    }
+
+    @SuppressWarnings("deprecation")
+    private synchronized void applyAudioRouteInternal(String rawMode) {
+        String mode = "earpiece";
+        if ("bluetooth".equalsIgnoreCase(rawMode)) {
+            mode = "bluetooth";
+        } else if ("speaker".equalsIgnoreCase(rawMode)) {
+            mode = "speaker";
+        }
+        currentAudioRoute = mode;
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+
+            if ("bluetooth".equals(mode)) {
+                am.setSpeakerphoneOn(false);
+                boolean routedApi31 = false;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        List<AudioDeviceInfo> commDevices = am.getAvailableCommunicationDevices();
+                        if (commDevices != null) {
+                            for (AudioDeviceInfo dev : commDevices) {
+                                int t = dev.getType();
+                                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == 26 || t == 27) {
+                                    routedApi31 = am.setCommunicationDevice(dev);
+                                    if (routedApi31) break;
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (!routedApi31) {
+                    try {
+                        am.startBluetoothSco();
+                        am.setBluetoothScoOn(true);
+                    } catch (Exception ignored) {}
+                }
+            } else if ("speaker".equals(mode)) {
+                try {
+                    am.setBluetoothScoOn(false);
+                    am.stopBluetoothSco();
+                } catch (Exception ignored) {}
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        am.clearCommunicationDevice();
+                        List<AudioDeviceInfo> commDevices = am.getAvailableCommunicationDevices();
+                        if (commDevices != null) {
+                            for (AudioDeviceInfo dev : commDevices) {
+                                if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                                    am.setCommunicationDevice(dev);
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+                am.setSpeakerphoneOn(true);
+            } else {
+                try {
+                    am.setBluetoothScoOn(false);
+                    am.stopBluetoothSco();
+                } catch (Exception ignored) {}
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        am.clearCommunicationDevice();
+                        List<AudioDeviceInfo> commDevices = am.getAvailableCommunicationDevices();
+                        if (commDevices != null) {
+                            for (AudioDeviceInfo dev : commDevices) {
+                                if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                    am.setCommunicationDevice(dev);
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+                am.setSpeakerphoneOn(false);
+            }
+        } catch (Exception ignored) {}
+        emitAudioRouteChanged();
+    }
+
+    private void registerAudioRoutingCallbacks() {
+        try {
+            if (!scoReceiverRegistered()) {
+                audioScoReceiver = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        emitAudioRouteChanged();
+                    }
+                };
+                IntentFilter filter = new IntentFilter();
+                filter.addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED);
+                filter.addAction(AudioManager.ACTION_HEADSET_PLUG);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(audioScoReceiver, filter, Context.RECEIVER_EXPORTED);
+                } else {
+                    registerReceiver(audioScoReceiver, filter);
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallbackObj == null) {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    AudioDeviceCallback cb = new AudioDeviceCallback() {
+                        @Override
+                        public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                            emitAudioRouteChanged();
+                        }
+
+                        @Override
+                        public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                            emitAudioRouteChanged();
+                        }
+                    };
+                    audioDeviceCallbackObj = cb;
+                    am.registerAudioDeviceCallback(cb, apkUpdateHandler);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private boolean scoReceiverRegistered() {
+        return audioScoReceiver != null;
+    }
+
+    private void unregisterAudioRoutingCallbacks() {
+        if (audioScoReceiver != null) {
+            try {
+                unregisterReceiver(audioScoReceiver);
+            } catch (Exception ignored) {}
+            audioScoReceiver = null;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallbackObj instanceof AudioDeviceCallback) {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    am.unregisterAudioDeviceCallback((AudioDeviceCallback) audioDeviceCallbackObj);
+                }
+            } catch (Exception ignored) {}
+            audioDeviceCallbackObj = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private synchronized void acquireCallContinuityLocks(boolean isVideo) {
+        activeCallOngoing = true;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true);
+                setTurnScreenOn(true);
+            }
+            if (isVideo) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                if (callCpuWakeLock == null) {
+                    callCpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ggmessage:ActiveCallCpu");
+                    callCpuWakeLock.setReferenceCounted(false);
+                }
+                if (!callCpuWakeLock.isHeld()) {
+                    callCpuWakeLock.acquire(4L * 60L * 60L * 1000L);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                if (callWifiLock == null) {
+                    callWifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ggmessage:ActiveCallWifi");
+                    callWifiLock.setReferenceCounted(false);
+                }
+                if (!callWifiLock.isHeld()) {
+                    callWifiLock.acquire();
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private synchronized void releaseCallContinuityLocks() {
+        activeCallOngoing = false;
+        try {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Exception ignored) {}
+        try {
+            if (callCpuWakeLock != null && callCpuWakeLock.isHeld()) {
+                callCpuWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (callWifiLock != null && callWifiLock.isHeld()) {
+                callWifiLock.release();
+            }
+        } catch (Exception ignored) {}
     }
 
     @SuppressWarnings("deprecation")
@@ -1191,26 +1518,72 @@ public class MainActivity extends BridgeActivity {
     private final class GgNativeBridge {
         @JavascriptInterface
         public void setSpeakerphone(boolean enabled) {
+            runOnUiThread(() -> applyAudioRouteInternal(enabled ? "speaker" : "earpiece"));
+        }
+
+        @JavascriptInterface
+        public void setAudioRouteMode(String mode) {
             runOnUiThread(() -> {
-                try {
-                    AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                    if (am == null) return;
-                    am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                    am.setSpeakerphoneOn(enabled);
-                } catch (Exception ignored) {}
+                if ("bluetooth".equalsIgnoreCase(mode) && Build.VERSION.SDK_INT >= 31 &&
+                    ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.BLUETOOTH_CONNECT)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    currentAudioRoute = "bluetooth";
+                    bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT);
+                }
+                applyAudioRouteInternal(mode);
             });
         }
 
         @JavascriptInterface
+        public boolean isBluetoothAudioAvailable() {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                return isBluetoothDeviceAvailable(am);
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String getCurrentAudioRoute() {
+            return currentAudioRoute;
+        }
+
+        @JavascriptInterface
+        public void setActiveCallContinuity(boolean active, boolean isVideo) {
+            runOnUiThread(() -> {
+                if (active) {
+                    acquireCallContinuityLocks(isVideo);
+                } else {
+                    releaseCallContinuityLocks();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        @SuppressWarnings("deprecation")
         public void resetAudioRoute() {
             runOnUiThread(() -> {
+                currentAudioRoute = "earpiece";
                 try {
                     AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                    if (am == null) return;
-                    am.setSpeakerphoneOn(false);
-                    am.setMode(AudioManager.MODE_NORMAL);
+                    if (am != null) {
+                        try {
+                            am.setBluetoothScoOn(false);
+                            am.stopBluetoothSco();
+                        } catch (Exception ignored) {}
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            try {
+                                am.clearCommunicationDevice();
+                            } catch (Exception ignored) {}
+                        }
+                        am.setSpeakerphoneOn(false);
+                        am.setMode(AudioManager.MODE_NORMAL);
+                    }
                 } catch (Exception ignored) {}
                 disableProximityScreenOff();
+                releaseCallContinuityLocks();
+                emitAudioRouteChanged();
             });
         }
 
@@ -1237,6 +1610,11 @@ public class MainActivity extends BridgeActivity {
                 if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_CONTACTS)
                         != PackageManager.PERMISSION_GRANTED) {
                     needed.add(Manifest.permission.READ_CONTACTS);
+                }
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.BLUETOOTH_CONNECT)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.BLUETOOTH_CONNECT);
                 }
                 if (needed.isEmpty()) {
                     emitStartupPermissionsState();
@@ -1353,7 +1731,18 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void showMessageNotification(String threadId, String senderName, String previewText) {
-            runOnUiThread(() -> postChatMessageNotification(MainActivity.this, threadId, senderName, previewText));
+            runOnUiThread(() -> postChatMessageNotification(MainActivity.this, threadId, senderName, previewText, "", ""));
+        }
+
+        @JavascriptInterface
+        public void showMessageNotification(
+            String threadId,
+            String senderName,
+            String previewText,
+            String peerId,
+            String connectionId
+        ) {
+            runOnUiThread(() -> postChatMessageNotification(MainActivity.this, threadId, senderName, previewText, peerId, connectionId));
         }
 
         @JavascriptInterface
@@ -1807,6 +2196,9 @@ public class GgCallMonitorService extends Service {
                 String lastSenderId = readStringField(fields, "lastSenderId");
                 if (unread > 0 && !stateKey.equals(prevState) && !lastSenderId.isEmpty() && !uid.equals(lastSenderId)) {
                     String participantAId = readStringField(fields, "participantAId");
+                    String participantBId = readStringField(fields, "participantBId");
+                    String peerId = uid.equals(participantAId) ? participantBId : participantAId;
+                    String connectionId = readStringField(fields, "connectionId");
                     String senderName = uid.equals(participantAId)
                         ? readStringField(fields, "participantBName")
                         : readStringField(fields, "participantAName");
@@ -1815,7 +2207,9 @@ public class GgCallMonitorService extends Service {
                         getApplicationContext(),
                         threadId,
                         senderName.isEmpty() ? "Customer" : senderName,
-                        previewText.isEmpty() ? "Sent a message" : previewText
+                        previewText.isEmpty() ? "Sent a message" : previewText,
+                        peerId,
+                        connectionId
                     );
                 }
             }
@@ -1983,9 +2377,248 @@ public class GgCallActionReceiver extends BroadcastReceiver {
 }
 `;
 
+  const messageReplyReceiverJava = `package ${TARGET.appId};
+
+import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.RemoteInput;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.UUID;
+import org.json.JSONObject;
+
+public class GgMessageReplyReceiver extends BroadcastReceiver {
+    public static final String ACTION_REPLY_MESSAGE = "${TARGET.appId}.ACTION_REPLY_MESSAGE";
+    public static final String KEY_TEXT_REPLY = "gg_key_text_reply";
+    private static final String FIRESTORE_DOCS_BASE =
+        "https://firestore.googleapis.com/v1/projects/rahul-bill/databases/(default)/documents";
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (intent == null || !ACTION_REPLY_MESSAGE.equals(intent.getAction())) return;
+
+        Bundle remoteInput = RemoteInput.getResultsFromIntent(intent);
+        CharSequence rawReply = remoteInput != null ? remoteInput.getCharSequence(KEY_TEXT_REPLY) : null;
+        String replyText = rawReply == null ? "" : rawReply.toString().trim();
+        String threadId = intent.getStringExtra("ggThreadId");
+        String peerIdExtra = intent.getStringExtra("ggPeerId");
+        String senderTitle = intent.getStringExtra("ggSenderName");
+        int notifId = intent.getIntExtra("ggNotifId", 5100);
+
+        if (replyText.isEmpty() || threadId == null || threadId.trim().isEmpty()) return;
+
+        SharedPreferences prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE);
+        String uid = prefs.getString(MainActivity.PREF_UID, "");
+        String myName = prefs.getString(MainActivity.PREF_USER_NAME, "Customer");
+        if (uid == null || uid.trim().isEmpty()) return;
+
+        final String cleanUid = uid.trim();
+        final String cleanMyName = (myName == null || myName.trim().isEmpty()) ? "Customer" : myName.trim();
+        final String cleanThreadId = threadId.trim();
+        final String cleanReply = replyText.length() > 1000 ? replyText.substring(0, 1000) : replyText;
+        final String cleanTitle = (senderTitle == null || senderTitle.trim().isEmpty()) ? "GG MESSAGE" : senderTitle.trim();
+        final PendingResult pendingResult = goAsync();
+
+        new Thread(() -> {
+            try {
+                String encodedThread = URLEncoder.encode(cleanThreadId, "UTF-8");
+                String threadUrl = FIRESTORE_DOCS_BASE + "/gg_chat_threads/" + encodedThread;
+                JSONObject threadDoc = getJson(threadUrl);
+                JSONObject existingFields = threadDoc != null ? threadDoc.optJSONObject("fields") : null;
+
+                String resolvedPeerId = peerIdExtra == null ? "" : peerIdExtra.trim();
+                if (resolvedPeerId.isEmpty() && existingFields != null) {
+                    String partA = readStr(existingFields, "participantAId");
+                    String partB = readStr(existingFields, "participantBId");
+                    resolvedPeerId = cleanUid.equals(partA) ? partB : partA;
+                }
+                if (resolvedPeerId.isEmpty()) {
+                    return;
+                }
+
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                String nowIso = sdf.format(new Date());
+                String msgId = "msg-" + UUID.randomUUID().toString();
+
+                JSONObject msgFields = new JSONObject();
+                msgFields.put("id", strVal(msgId));
+                msgFields.put("threadId", strVal(cleanThreadId));
+                msgFields.put("senderId", strVal(cleanUid));
+                msgFields.put("receiverId", strVal(resolvedPeerId));
+                msgFields.put("senderName", strVal(cleanMyName));
+                msgFields.put("type", strVal("text"));
+                msgFields.put("text", strVal(cleanReply));
+                msgFields.put("createdAt", strVal(nowIso));
+
+                String createMsgUrl =
+                    threadUrl + "/messages?documentId=" + URLEncoder.encode(msgId, "UTF-8");
+                int msgCode = sendJson(createMsgUrl, "POST", null, new JSONObject().put("fields", msgFields));
+                if (msgCode < 200 || msgCode >= 300) {
+                    return;
+                }
+
+                JSONObject unreadFields = new JSONObject();
+                if (existingFields != null) {
+                    JSONObject existingUnreadObj = existingFields.optJSONObject("unreadCountByUser");
+                    JSONObject existingMapVal = existingUnreadObj != null ? existingUnreadObj.optJSONObject("mapValue") : null;
+                    JSONObject innerFields = existingMapVal != null ? existingMapVal.optJSONObject("fields") : null;
+                    if (innerFields != null) {
+                        Iterator<String> keys = innerFields.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            unreadFields.put(k, innerFields.get(k));
+                        }
+                    }
+                }
+                long prevPeerUnread = readIntFromMap(unreadFields, resolvedPeerId);
+                unreadFields.put(cleanUid, new JSONObject().put("integerValue", "0"));
+                unreadFields.put(resolvedPeerId, new JSONObject().put("integerValue", String.valueOf(prevPeerUnread + 1L)));
+
+                String previewTrim = cleanReply.length() > 120 ? cleanReply.substring(0, 117) + "..." : cleanReply;
+                JSONObject patchFields = new JSONObject();
+                patchFields.put("lastMessageText", strVal(previewTrim));
+                patchFields.put("lastMessageType", strVal("text"));
+                patchFields.put("lastSenderId", strVal(cleanUid));
+                patchFields.put("updatedAt", strVal(nowIso));
+                patchFields.put(
+                    "unreadCountByUser",
+                    new JSONObject().put("mapValue", new JSONObject().put("fields", unreadFields))
+                );
+
+                String patchUrl =
+                    threadUrl +
+                    "?updateMask.fieldPaths=lastMessageText" +
+                    "&updateMask.fieldPaths=lastMessageType" +
+                    "&updateMask.fieldPaths=lastSenderId" +
+                    "&updateMask.fieldPaths=unreadCountByUser" +
+                    "&updateMask.fieldPaths=updatedAt";
+                sendJson(patchUrl, "POST", "PATCH", new JSONObject().put("fields", patchFields));
+
+                try {
+                    String rawSeen = prefs.getString(MainActivity.PREF_SEEN_THREADS, "");
+                    JSONObject seenMap = (rawSeen == null || rawSeen.isEmpty()) ? new JSONObject() : new JSONObject(rawSeen);
+                    seenMap.put(cleanThreadId, "0:" + nowIso);
+                    prefs.edit().putString(MainActivity.PREF_SEEN_THREADS, seenMap.toString()).apply();
+                } catch (Exception ignored) {}
+
+                NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    NotificationCompat.Builder replied = new NotificationCompat.Builder(context, MainActivity.MSG_CHANNEL_ID)
+                        .setSmallIcon(context.getApplicationInfo().icon)
+                        .setContentTitle(cleanTitle)
+                        .setContentText("You: " + previewTrim)
+                        .setPriority(NotificationCompat.PRIORITY_LOW)
+                        .setAutoCancel(true)
+                        .setTimeoutAfter(2500L);
+                    nm.notify(notifId, replied.build());
+                }
+            } catch (Exception ignored) {
+            } finally {
+                pendingResult.finish();
+            }
+        }).start();
+    }
+
+    private static JSONObject strVal(String val) throws Exception {
+        return new JSONObject().put("stringValue", val == null ? "" : val);
+    }
+
+    private static String readStr(JSONObject fields, String key) {
+        JSONObject o = fields.optJSONObject(key);
+        return o == null ? "" : o.optString("stringValue", "");
+    }
+
+    private static long readIntFromMap(JSONObject mapFields, String key) {
+        JSONObject numObj = mapFields.optJSONObject(key);
+        if (numObj == null) return 0L;
+        String s = numObj.optString("integerValue", "");
+        if (!s.isEmpty()) {
+            try {
+                return Long.parseLong(s);
+            } catch (Exception ignored) {}
+        }
+        return (long) numObj.optDouble("doubleValue", 0);
+    }
+
+    private static JSONObject getJson(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+            return new JSONObject(sb.toString());
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static int sendJson(String urlStr, String method, String overrideMethod, JSONObject body) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod(method);
+            if (overrideMethod != null) {
+                conn.setRequestProperty("X-HTTP-Method-Override", overrideMethod);
+            }
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            return conn.getResponseCode();
+        } catch (Exception ignored) {
+            return -1;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+}
+`;
+
   fs.writeFileSync(path.join(packageDir, 'MainActivity.java'), mainActivityJava, 'utf8');
   fs.writeFileSync(path.join(packageDir, 'GgCallMonitorService.java'), monitorServiceJava, 'utf8');
   fs.writeFileSync(path.join(packageDir, 'GgCallActionReceiver.java'), callActionReceiverJava, 'utf8');
+  fs.writeFileSync(path.join(packageDir, 'GgMessageReplyReceiver.java'), messageReplyReceiverJava, 'utf8');
 }
 
 console.log(

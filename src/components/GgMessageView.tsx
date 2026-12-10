@@ -3,8 +3,10 @@ import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Ban,
+  BatteryCharging,
   Bell,
   BellOff,
+  Bluetooth,
   Camera,
   Check,
   ChevronRight,
@@ -87,6 +89,7 @@ import {
   uploadVoiceNoteToCloudinary,
 } from '../utils/cloudinary';
 import {
+  extractCoreSubscriberDigits,
   formatPeerLastSeen,
   isPeerCurrentlyOnline,
   normalizeContactDigitsKey,
@@ -120,12 +123,16 @@ import {
   fetchGrantedNativeContactsSilent,
   isAndroidNativeBridgeAvailable,
   isBatteryOptimizationIgnored,
+  isNativeBluetoothAvailable,
+  type NativeAudioRouteMode,
   registerNativeBackHandler,
   requestIgnoreBatteryOptimization,
   requestNativeContacts,
   resetNativeAudioRoute,
-  setNativeAudioRoute,
+  setNativeActiveCallContinuity,
+  setNativeAudioRouteMode,
   setNativeProximitySensorEnabled,
+  subscribeNativeAudioRouteState,
   subscribeProximitySensorState,
 } from '../utils/nativeAndroidBridge';
 import { isProductBoostActive } from '../utils/smartDiscovery';
@@ -592,6 +599,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     !isAndroidNativeBridgeAvailable() ? true : isBatteryOptimizationIgnored()
   );
   const [batteryBannerDismissed, setBatteryBannerDismissed] = useState(false);
+  const [batterySetupModalOpen, setBatterySetupModalOpen] = useState(false);
   const [callQualityLabel, setCallQualityLabel] = useState<
     '64kbps+' | 'Balanced' | 'Full HD'
   >('Balanced');
@@ -709,7 +717,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     NotificationPermission | 'unsupported'
   >(() => getGgNotificationPermission());
 
-  // WebRTC Active Call State (audio calls default to Earpiece; video calls default to Loudspeaker)
+  // WebRTC Active Call State (audio calls default to Earpiece/Bluetooth; video calls default to Loudspeaker/Bluetooth)
   const [activeCall, setActiveCall] = useState<GgCallSession | null>(null);
   const [callPhase, setCallPhase] = useState<
     'idle' | 'starting' | 'ringing_outgoing' | 'connecting' | 'connected'
@@ -717,16 +725,30 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [isCallMinimized, setIsCallMinimized] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
-  const [isLoudspeaker, setIsLoudspeaker] = useState(false);
-  const [audioRouteNote, setAudioRouteNote] = useState<
-    'Loudspeaker' | 'Earpiece'
-  >('Earpiece');
+  const [audioRouteMode, setAudioRouteMode] =
+    useState<NativeAudioRouteMode>('earpiece');
+  const [bluetoothAvailable, setBluetoothAvailable] = useState<boolean>(() =>
+    isNativeBluetoothAvailable()
+  );
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [callElapsedSec, setCallElapsedSec] = useState(0);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [dismissedCallIds, setDismissedCallIds] = useState<string[]>([]);
-  const isLoudspeakerRef = useRef(isLoudspeaker);
-  isLoudspeakerRef.current = isLoudspeaker;
+  const [typingNowMs, setTypingNowMs] = useState<number>(() => Date.now());
+  const typingLastSentAtRef = useRef<number>(0);
+  const typingClearTimerRef = useRef<number | null>(null);
+  const typingActiveTargetRef = useRef<{ threadId: string; userId: string } | null>(
+    null
+  );
+  const audioRouteModeRef = useRef<NativeAudioRouteMode>(audioRouteMode);
+  audioRouteModeRef.current = audioRouteMode;
+  const isLoudspeaker = audioRouteMode === 'speaker';
+  const audioRouteNote: 'Loudspeaker' | 'Earpiece' | 'Bluetooth' =
+    audioRouteMode === 'bluetooth'
+      ? 'Bluetooth'
+      : audioRouteMode === 'speaker'
+        ? 'Loudspeaker'
+        : 'Earpiece';
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -784,10 +806,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   useEffect(() => {
     if (!isAndroidNativeBridgeAvailable()) {
       setBatteryOptIgnored(true);
+      setBatterySetupModalOpen(false);
       return undefined;
     }
     const refreshBatteryOpt = () => {
-      setBatteryOptIgnored(isBatteryOptimizationIgnored());
+      const ignored = isBatteryOptimizationIgnored();
+      setBatteryOptIgnored(ignored);
+      if (ignored) {
+        setBatterySetupModalOpen(false);
+      }
     };
     refreshBatteryOpt();
     window.addEventListener('focus', refreshBatteryOpt);
@@ -796,6 +823,50 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       window.removeEventListener('focus', refreshBatteryOpt);
       document.removeEventListener('visibilitychange', refreshBatteryOpt);
     };
+  }, []);
+
+  // Show one-time first-install Battery Optimization prompt for reliable background calls & notifications
+  useEffect(() => {
+    if (!myId || !isAndroidNativeBridgeAvailable() || batteryOptIgnored) {
+      return undefined;
+    }
+    try {
+      if (window.localStorage.getItem('gg_battery_setup_prompted_v1') === '1') {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      if (isBatteryOptimizationIgnored()) return;
+      try {
+        window.localStorage.setItem('gg_battery_setup_prompted_v1', '1');
+      } catch {
+        // ignore storage restrictions
+      }
+      setBatterySetupModalOpen(true);
+    }, 950);
+    return () => window.clearTimeout(timer);
+  }, [myId, batteryOptIgnored]);
+
+  // Live Bluetooth & audio route updates from Android AudioManager
+  useEffect(() => {
+    if (!isAndroidNativeBridgeAvailable()) return undefined;
+    setBluetoothAvailable(isNativeBluetoothAvailable());
+    return subscribeNativeAudioRouteState(({ bluetoothAvailable: btAvail, route }) => {
+      setBluetoothAvailable(btAvail);
+      if (callPhaseRef.current === 'idle') return;
+      if (!btAvail && audioRouteModeRef.current === 'bluetooth') {
+        const fallbackMode: NativeAudioRouteMode =
+          activeCallRef.current?.mode === 'video' ? 'speaker' : 'earpiece';
+        audioRouteModeRef.current = fallbackMode;
+        setAudioRouteMode(fallbackMode);
+        setNativeAudioRouteMode(fallbackMode);
+      } else if (route === 'bluetooth' && btAvail) {
+        audioRouteModeRef.current = 'bluetooth';
+        setAudioRouteMode('bluetooth');
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -1427,6 +1498,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     senderName,
                     senderAvatar,
                     previewText: t.lastMessageText || 'New message',
+                    peerId: peerIdForThread,
+                    connectionId: t.connectionId,
                   },
                   () => {
                     setInboxSubView('main');
@@ -1596,8 +1669,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       const audioTarget =
         tier === 'low' ? 16_000 : tier === 'fhd' ? 48_000 : 32_000;
       const videoTarget =
-        tier === 'low' ? 110_000 : tier === 'fhd' ? 2_500_000 : 700_000;
-      const videoScaleDown = tier === 'low' ? 3 : tier === 'fhd' ? 1 : 1.5;
+        tier === 'low' ? 90_000 : tier === 'fhd' ? 2_500_000 : 700_000;
+      const videoScaleDown = tier === 'low' ? 3.5 : tier === 'fhd' ? 1 : 1.5;
       const maxFramerate = tier === 'low' ? 15 : tier === 'fhd' ? 30 : 24;
 
       for (const sender of pc.getSenders()) {
@@ -1614,7 +1687,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             params.encodings[0].maxBitrate = videoTarget;
             params.encodings[0].scaleResolutionDownBy = videoScaleDown;
             params.encodings[0].maxFramerate = maxFramerate;
-            params.degradationPreference = 'maintain-framerate';
+            params.degradationPreference =
+              tier === 'fhd' ? 'balanced' : 'maintain-framerate';
           }
           await sender.setParameters(params);
         } catch {
@@ -1632,6 +1706,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         let rtt = 0;
         let packetsSent = 0;
         let packetsLost = 0;
+        let qualityLimitation = '';
 
         stats.forEach((report) => {
           if (
@@ -1646,9 +1721,19 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               rtt = pair.currentRoundTripTime;
             }
           } else if (report.type === 'outbound-rtp') {
-            packetsSent += Number(
-              (report as { packetsSent?: number }).packetsSent || 0
-            );
+            const outReport = report as {
+              packetsSent?: number;
+              kind?: string;
+              mediaType?: string;
+              qualityLimitationReason?: string;
+            };
+            packetsSent += Number(outReport.packetsSent || 0);
+            if (
+              (outReport.kind === 'video' || outReport.mediaType === 'video') &&
+              outReport.qualityLimitationReason
+            ) {
+              qualityLimitation = outReport.qualityLimitationReason;
+            }
           } else if (report.type === 'remote-inbound-rtp') {
             packetsLost += Number(
               (report as { packetsLost?: number }).packetsLost || 0
@@ -1671,22 +1756,25 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           hintTier === 'low' ||
           lossRatio >= 0.05 ||
           rtt >= 0.42 ||
-          (availableOut > 0 && availableOut < 180_000)
+          (availableOut > 0 && availableOut < 200_000) ||
+          (qualityLimitation === 'bandwidth' && availableOut > 0 && availableOut < 250_000)
         ) {
           nextTier = 'low';
         } else if (
-          availableOut >= 1_100_000 &&
-          lossRatio < 0.015 &&
-          (rtt === 0 || rtt < 0.16)
-        ) {
-          nextTier = 'fhd';
-        } else if (
+          qualityLimitation === 'bandwidth' ||
+          qualityLimitation === 'cpu' ||
           (availableOut > 0 && availableOut < 900_000) ||
           lossRatio >= 0.02 ||
           rtt >= 0.22 ||
           hintTier === 'balanced'
         ) {
           nextTier = 'balanced';
+        } else if (
+          availableOut >= 1_100_000 &&
+          lossRatio < 0.015 &&
+          (rtt === 0 || rtt < 0.16)
+        ) {
+          nextTier = 'fhd';
         }
 
         await applyBitrateTier(nextTier);
@@ -1714,19 +1802,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     };
   }, [callPhase]);
 
-  const applyAudioOutputRoute = useCallback(async (wantLoudspeaker: boolean) => {
+  const applyAudioOutputRoute = useCallback(async (routeMode: NativeAudioRouteMode) => {
     const audioEl = remoteAudioRef.current as
       | (HTMLAudioElement & {
           setSinkId?: (id: string) => Promise<void>;
           sinkId?: string;
         })
       | null;
+
+    setNativeAudioRouteMode(routeMode);
+
     if (!audioEl) return;
 
     audioEl.muted = false;
     audioEl.volume = 1.0;
-
-    setNativeAudioRoute(wantLoudspeaker);
 
     if (audioEl.srcObject && audioEl.paused) {
       void audioEl.play().catch(() => undefined);
@@ -1743,18 +1832,30 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           (d) => d.kind === 'audiooutput' && Boolean(d.deviceId)
         );
         if (outputs.length > 0) {
+          const btMatched = outputs.some((o) =>
+            /bluetooth|headset|handsfree|sco|earbud|airpod/i.test(o.label)
+          );
+          if (btMatched) {
+            setBluetoothAvailable(true);
+          }
+
           let chosen: MediaDeviceInfo | undefined;
-          if (wantLoudspeaker) {
+          if (routeMode === 'bluetooth') {
+            chosen =
+              outputs.find((o) =>
+                /bluetooth|headset|handsfree|sco|earbud|airpod/i.test(o.label)
+              ) || outputs.find((o) => o.deviceId === 'default');
+          } else if (routeMode === 'speaker') {
             chosen =
               outputs.find(
                 (o) =>
                   /speakerphone|loudspeaker|speaker|external/i.test(o.label) &&
-                  !/earpiece/i.test(o.label)
+                  !/earpiece|bluetooth/i.test(o.label)
               ) ||
               outputs.find(
                 (o) =>
                   o.deviceId !== 'communications' &&
-                  !/earpiece|receiver|handset/i.test(o.label)
+                  !/earpiece|receiver|handset|bluetooth/i.test(o.label)
               ) ||
               outputs.find((o) => o.deviceId === 'default') ||
               outputs[outputs.length - 1];
@@ -1797,7 +1898,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       remoteAudioRef.current.muted = false;
       remoteAudioRef.current.volume = 1.0;
       void remoteAudioRef.current.play().catch(() => undefined);
-      void applyAudioOutputRoute(isLoudspeakerRef.current);
+      void applyAudioOutputRoute(audioRouteModeRef.current);
     }
   }, [applyAudioOutputRoute]);
 
@@ -1813,13 +1914,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   useEffect(() => {
     if (callPhase === 'idle') return;
-    void applyAudioOutputRoute(isLoudspeaker);
-  }, [isLoudspeaker, callPhase, applyAudioOutputRoute]);
+    void applyAudioOutputRoute(audioRouteMode);
+  }, [audioRouteMode, callPhase, applyAudioOutputRoute]);
 
   // Earpiece audio call proximity sensor: turns screen off when held to ear and restores cleanly
   useEffect(() => {
     const shouldMonitorProximity =
-      callPhase !== 'idle' && activeCall?.mode === 'audio' && !isLoudspeaker;
+      callPhase !== 'idle' &&
+      activeCall?.mode === 'audio' &&
+      audioRouteMode === 'earpiece';
 
     if (!shouldMonitorProximity) {
       setIsProximityNear(false);
@@ -1837,7 +1940,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setIsProximityNear(false);
       setNativeProximitySensorEnabled(false);
     };
-  }, [callPhase, activeCall?.mode, isLoudspeaker]);
+  }, [callPhase, activeCall?.mode, audioRouteMode]);
 
   const cleanupCallResources = useCallback(() => {
     stopGgIncomingRingtone();
@@ -1904,13 +2007,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setIsCallMinimized(false);
     setMicMuted(false);
     setCameraOff(false);
-    isLoudspeakerRef.current = false;
-    setIsLoudspeaker(false);
-    setAudioRouteNote('Earpiece');
+    audioRouteModeRef.current = 'earpiece';
+    setAudioRouteMode('earpiece');
     setHasRemoteVideo(false);
     setCallElapsedSec(0);
     setIsProximityNear(false);
     setNativeProximitySensorEnabled(false);
+    setNativeActiveCallContinuity(false, false);
     resetNativeAudioRoute();
   }, []);
 
@@ -2211,10 +2314,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
 
     void unlockGgAudio();
-    const defaultLoudspeaker = mode === 'video';
-    isLoudspeakerRef.current = defaultLoudspeaker;
-    setIsLoudspeaker(defaultLoudspeaker);
-    setAudioRouteNote(defaultLoudspeaker ? 'Loudspeaker' : 'Earpiece');
+    const btAvailNow = isNativeBluetoothAvailable();
+    setBluetoothAvailable(btAvailNow);
+    const initialRoute: NativeAudioRouteMode = btAvailNow
+      ? 'bluetooth'
+      : mode === 'video'
+        ? 'speaker'
+        : 'earpiece';
+    audioRouteModeRef.current = initialRoute;
+    setAudioRouteMode(initialRoute);
+    setNativeAudioRouteMode(initialRoute);
+    setNativeActiveCallContinuity(true, mode === 'video');
     setCallError('');
     setCallPhase('starting');
     setIsCallMinimized(false);
@@ -2327,10 +2437,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         },
       };
 
-      const defaultLoudspeaker = incoming.mode === 'video';
-      isLoudspeakerRef.current = defaultLoudspeaker;
-      setIsLoudspeaker(defaultLoudspeaker);
-      setAudioRouteNote(defaultLoudspeaker ? 'Loudspeaker' : 'Earpiece');
+      const btAvailNow = isNativeBluetoothAvailable();
+      setBluetoothAvailable(btAvailNow);
+      const initialRoute: NativeAudioRouteMode = btAvailNow
+        ? 'bluetooth'
+        : incoming.mode === 'video'
+          ? 'speaker'
+          : 'earpiece';
+      audioRouteModeRef.current = initialRoute;
+      setAudioRouteMode(initialRoute);
+      setNativeAudioRouteMode(initialRoute);
+      setNativeActiveCallContinuity(true, incoming.mode === 'video');
       setCallError('');
       setCallPhase('connecting');
       setIsCallMinimized(false);
@@ -2472,12 +2589,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setCameraOff(nextOff);
   };
 
+  const selectAudioRouteMode = async (nextMode: NativeAudioRouteMode) => {
+    audioRouteModeRef.current = nextMode;
+    setAudioRouteMode(nextMode);
+    await applyAudioOutputRoute(nextMode);
+  };
+
   const toggleSpeakerRoute = async () => {
-    const nextLoudspeaker = !isLoudspeaker;
-    isLoudspeakerRef.current = nextLoudspeaker;
-    setIsLoudspeaker(nextLoudspeaker);
-    setAudioRouteNote(nextLoudspeaker ? 'Loudspeaker' : 'Earpiece');
-    await applyAudioOutputRoute(nextLoudspeaker);
+    const nextMode: NativeAudioRouteMode =
+      audioRouteModeRef.current === 'speaker' ? 'earpiece' : 'speaker';
+    await selectAudioRouteMode(nextMode);
+  };
+
+  const toggleBluetoothRoute = async () => {
+    const fallbackMode: NativeAudioRouteMode =
+      activeCallRef.current?.mode === 'video' ? 'speaker' : 'earpiece';
+    const nextMode: NativeAudioRouteMode =
+      audioRouteModeRef.current === 'bluetooth' ? fallbackMode : 'bluetooth';
+    await selectAudioRouteMode(nextMode);
   };
 
   const switchCamera = async () => {
@@ -2645,7 +2774,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         }
         for (const entry of entries) {
           const cleanPhone = String(entry.phone || '').trim();
-          const key = normalizeContactDigitsKey(cleanPhone);
+          const key = extractCoreSubscriberDigits(cleanPhone) || normalizeContactDigitsKey(cleanPhone);
           if (!key) continue;
           const cleanName = entry.name ? String(entry.name).trim().slice(0, 120) : '';
           const existing = map.get(key);
@@ -2755,6 +2884,43 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     };
   }, [myId, persistRawDeviceContacts, persistSyncedContacts]);
+
+  // Refresh contacts automatically whenever the user opens the Contacts tab (new-chat)
+  useEffect(() => {
+    if (!myId || inboxSubView !== 'new-chat') return;
+    if (isAndroidNativeBridgeAvailable()) {
+      void fetchGrantedNativeContactsSilent().then((nativeContacts) => {
+        if (!nativeContacts || nativeContacts.length === 0) return;
+        persistRawDeviceContacts(nativeContacts);
+        void api
+          .matchGgMessageContactsByPhones(myId, nativeContacts)
+          .then((matched) => {
+            if (matched.length > 0) {
+              persistSyncedContacts(matched);
+            }
+          })
+          .catch(() => undefined);
+      });
+    } else if (deviceContacts.length > 0) {
+      void api
+        .matchGgMessageContactsByPhones(
+          myId,
+          deviceContacts.map((c) => ({ name: c.name, phone: c.phone }))
+        )
+        .then((matched) => {
+          if (matched.length > 0) {
+            persistSyncedContacts(matched);
+          }
+        })
+        .catch(() => undefined);
+    }
+  }, [
+    myId,
+    inboxSubView,
+    deviceContacts,
+    persistRawDeviceContacts,
+    persistSyncedContacts,
+  ]);
 
   const isContactPickerSupported = useMemo(() => {
     if (isAndroidNativeBridgeAvailable()) return true;
@@ -3091,6 +3257,88 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
   };
 
+  const clearTypingIndicatorNow = useCallback(() => {
+    if (typingClearTimerRef.current !== null) {
+      window.clearTimeout(typingClearTimerRef.current);
+      typingClearTimerRef.current = null;
+    }
+    const target = typingActiveTargetRef.current;
+    if (target) {
+      typingActiveTargetRef.current = null;
+      typingLastSentAtRef.current = 0;
+      void api.updateGgThreadTypingStatus(target.threadId, target.userId, false);
+    }
+  }, []);
+
+  const notifyComposerTypingChanged = useCallback(
+    (nextText: string) => {
+      if (!myId || !activeThreadId) return;
+      if (!nextText.trim()) {
+        clearTypingIndicatorNow();
+        return;
+      }
+      const now = Date.now();
+      typingActiveTargetRef.current = { threadId: activeThreadId, userId: myId };
+      if (now - typingLastSentAtRef.current >= 2400) {
+        typingLastSentAtRef.current = now;
+        void api.updateGgThreadTypingStatus(activeThreadId, myId, true);
+      }
+      if (typingClearTimerRef.current !== null) {
+        window.clearTimeout(typingClearTimerRef.current);
+      }
+      typingClearTimerRef.current = window.setTimeout(() => {
+        typingClearTimerRef.current = null;
+        clearTypingIndicatorNow();
+      }, 3600);
+    },
+    [myId, activeThreadId, clearTypingIndicatorNow]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearTypingIndicatorNow();
+    };
+  }, [activeThreadId, myId, clearTypingIndicatorNow]);
+
+  const hasAnyRecentTyping = useMemo(() => {
+    const now = Date.now();
+    return threads.some((t) => {
+      const map = t.typingByUser;
+      if (!map) return false;
+      return Object.entries(map).some(([uid, iso]) => {
+        if (!uid || uid === myId || !iso) return false;
+        const ms = Date.parse(iso);
+        return Number.isFinite(ms) && now - ms < 12_000;
+      });
+    });
+  }, [threads, myId]);
+
+  useEffect(() => {
+    if (!hasAnyRecentTyping) return undefined;
+    setTypingNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setTypingNowMs(Date.now());
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [hasAnyRecentTyping]);
+
+  const isPeerTypingInThread = useCallback(
+    (
+      thread: GgChatThread | null | undefined,
+      peerId: string,
+      nowMs: number
+    ): boolean => {
+      if (!thread || !peerId || userPrefs.blockedPeerIds.includes(peerId)) {
+        return false;
+      }
+      const iso = thread.typingByUser?.[peerId];
+      if (!iso) return false;
+      const ts = Date.parse(iso);
+      return Number.isFinite(ts) && nowMs - ts <= 7500;
+    },
+    [userPrefs.blockedPeerIds]
+  );
+
   const handleSendTextMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loggedInCustomer || !activePeer) return;
@@ -3098,6 +3346,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const cleanText = messageInput.trim();
     if (!cleanText || sendingMessage) return;
 
+    clearTypingIndicatorNow();
     setChatError('');
     setSendingMessage(true);
     try {
@@ -3445,27 +3694,40 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       if (!q) return true;
       const peer = getPeerFromThread(t, myId, directoryById);
       const qDigits = q.replace(/\D/g, '');
+      const qCore = extractCoreSubscriberDigits(q);
       return (
         peer.name.toLowerCase().includes(q) ||
         peer.id.toLowerCase().includes(q) ||
         Boolean(peer.ggHandle?.toLowerCase().includes(q)) ||
         Boolean(peer.savedContactName?.toLowerCase().includes(q)) ||
         Boolean(peer.email?.toLowerCase().includes(q)) ||
-        Boolean(qDigits.length >= 4 && peer.phoneTail && peer.phoneTail.includes(qDigits.slice(-4))) ||
+        Boolean(
+          qDigits.length >= 4 &&
+            ((peer.phoneTail && peer.phoneTail.includes(qDigits.slice(-4))) ||
+              (qCore &&
+                (peer.phoneDigitsList || []).some((d) => {
+                  const coreD = extractCoreSubscriberDigits(d);
+                  return coreD === qCore || coreD.includes(qCore);
+                })))
+        ) ||
         t.lastMessageText.toLowerCase().includes(q)
       );
     });
   }, [threads, chatFilter, searchText, myId, directoryById]);
 
-  // Live normalized phone -> registered user lookup (re-matches automatically as new users join Firestore)
+  // Live core-subscriber normalized phone -> registered user lookup (re-matches automatically as new users join Firestore)
   const phoneKeyToLivePeerMap = useMemo(() => {
     const map = new Map<string, CustomerChatPeer>();
     for (const peer of directoryById.values()) {
       if (!peer.id || peer.id === myId) continue;
       const candidateKeys = new Set<string>();
+      const coreNorm = extractCoreSubscriberDigits(peer.normalizedPhone);
+      if (coreNorm) candidateKeys.add(coreNorm);
       const normKey = normalizeContactDigitsKey(peer.normalizedPhone);
       if (normKey) candidateKeys.add(normKey);
       for (const digits of peer.phoneDigitsList || []) {
+        const coreD = extractCoreSubscriberDigits(digits);
+        if (coreD) candidateKeys.add(coreD);
         const k = normalizeContactDigitsKey(digits);
         if (k) candidateKeys.add(k);
         if (digits.length >= 7) candidateKeys.add(digits);
@@ -3484,8 +3746,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const unmatchedList: SavedPhoneContactEntry[] = [];
 
     for (const entry of deviceContacts) {
+      const coreKey = extractCoreSubscriberDigits(entry.phone);
       const digitsOnly = entry.phone.replace(/\D/g, '');
       const livePeer =
+        (coreKey ? phoneKeyToLivePeerMap.get(coreKey) : undefined) ||
         phoneKeyToLivePeerMap.get(entry.normalizedKey) ||
         (digitsOnly ? phoneKeyToLivePeerMap.get(digitsOnly) : undefined);
 
@@ -3543,6 +3807,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
     const q = searchText.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
+    const qCore = extractCoreSubscriberDigits(q);
     const list = Array.from(map.values()).sort((a, b) => {
       const aOnline = isPeerCurrentlyOnline(a, presenceNowMs) ? 1 : 0;
       const bOnline = isPeerCurrentlyOnline(b, presenceNowMs) ? 1 : 0;
@@ -3561,9 +3826,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         Boolean(p.savedContactName?.toLowerCase().includes(q)) ||
         Boolean(p.email?.toLowerCase().includes(q)) ||
         Boolean(
-          qDigits.length >= 4 &&
+          (qDigits.length >= 4 || qCore.length >= 4) &&
             ((p.phoneTail && p.phoneTail.includes(qDigits.slice(-4))) ||
-              (p.phoneDigitsList || []).some((d) => d.includes(qDigits)))
+              (p.phoneDigitsList || []).some((d) => {
+                const coreD = extractCoreSubscriberDigits(d);
+                return (
+                  d.includes(qDigits) ||
+                  (Boolean(qCore) && (coreD === qCore || coreD.includes(qCore)))
+                );
+              }))
         )
     );
   }, [
@@ -3579,12 +3850,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const filteredUnregisteredContacts = useMemo<SavedPhoneContactEntry[]>(() => {
     const q = searchText.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
+    const qCore = extractCoreSubscriberDigits(q);
     if (!q) return unregisteredPhoneContacts;
     return unregisteredPhoneContacts.filter((c) => {
       const nameMatch = Boolean(c.name && c.name.toLowerCase().includes(q));
       const phoneMatch = c.phone.toLowerCase().includes(q);
+      const rawDigits = c.phone.replace(/\D/g, '');
+      const coreC = extractCoreSubscriberDigits(c.phone);
       const digitsMatch =
-        qDigits.length >= 3 && c.phone.replace(/\D/g, '').includes(qDigits);
+        (qDigits.length >= 3 && rawDigits.includes(qDigits)) ||
+        (qCore.length >= 3 && coreC.includes(qCore));
       return nameMatch || phoneMatch || digitsMatch;
     });
   }, [unregisteredPhoneContacts, searchText]);
@@ -3683,6 +3958,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     overflowMenuOpen ||
     showContactFallback ||
     phoneAuthOpen ||
+    batterySetupModalOpen ||
     (!activePeer && Boolean(cameraDraftMedia));
 
   const hasChatModalOpen =
@@ -3705,6 +3981,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setOverflowMenuOpen(false);
     setShowContactFallback(false);
     setPhoneAuthOpen(false);
+    setBatterySetupModalOpen(false);
     setCameraDraftMedia(null);
   }, []);
 
@@ -5381,6 +5658,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             peer,
                             presenceNowMs
                           );
+                          const peerTyping = isPeerTypingInThread(
+                            thread,
+                            peer.id,
+                            typingNowMs
+                          );
                           const isSelected = activeThreadId === thread.id;
                           const unread =
                             Number(thread.unreadCountByUser?.[myId]) || 0;
@@ -5412,7 +5694,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                     <span className="text-sm font-bold text-[#111b21] truncate">
                                       {peer.savedContactName || peer.name}
                                     </span>
-                                    {peerOnline && (
+                                    {peerOnline && !peerTyping && (
                                       <span className="text-[10px] font-semibold text-[#16A34A] shrink-0">
                                         Active now
                                       </span>
@@ -5433,9 +5715,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   </span>
                                 </div>
                                 <div className="flex items-center justify-between gap-2 mt-0.5">
-                                  <span className="text-xs text-[#54656f] truncate">
-                                    {thread.lastMessageText || 'Say hello...'}
-                                  </span>
+                                  {peerTyping ? (
+                                    <span className="text-xs font-semibold text-[#16A34A] truncate">
+                                      Typing...
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-[#54656f] truncate">
+                                      {thread.lastMessageText || 'Say hello...'}
+                                    </span>
+                                  )}
                                   {unread > 0 && (
                                     <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
                                       {unread}
@@ -6246,6 +6534,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 {threads.map((thread) => {
                   const peer = getPeerFromThread(thread, myId, directoryById);
                   const peerOnline = isPeerCurrentlyOnline(peer, presenceNowMs);
+                  const peerTyping = isPeerTypingInThread(
+                    thread,
+                    peer.id,
+                    typingNowMs
+                  );
                   const isSelected = activeThreadId === thread.id;
                   const unread = Number(thread.unreadCountByUser?.[myId]) || 0;
                   return (
@@ -6279,7 +6572,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             <span className="text-xs font-bold text-[#111b21] truncate">
                               {peer.savedContactName || peer.name}
                             </span>
-                            {peerOnline && (
+                            {peerOnline && !peerTyping && (
                               <span className="text-[10px] font-semibold text-[#16A34A] shrink-0">
                                 Online
                               </span>
@@ -6291,9 +6584,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-[#667781] truncate mt-0.5">
-                          {thread.lastMessageText || 'Say hello...'}
-                        </div>
+                        {peerTyping ? (
+                          <div className="text-[11px] font-semibold text-[#16A34A] truncate mt-0.5">
+                            Typing...
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-[#667781] truncate mt-0.5">
+                            {thread.lastMessageText || 'Say hello...'}
+                          </div>
+                        )}
                       </div>
                     </button>
                   );
@@ -6349,6 +6648,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       activePeer,
                       presenceNowMs
                     );
+                    const activePeerTyping = isPeerTypingInThread(
+                      activeThread,
+                      activePeer.id,
+                      typingNowMs
+                    );
                     return (
                       <button
                         type="button"
@@ -6375,7 +6679,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 text-[11px] text-teal-100/95 truncate mt-0.5">
-                            {activePeerPresence.online ? (
+                            {activePeerTyping ? (
+                              <>
+                                <span className="w-2 h-2 rounded-full bg-[#4ADE80] animate-pulse shrink-0" />
+                                <span className="font-semibold text-[#86EFAC]">
+                                  Typing...
+                                </span>
+                              </>
+                            ) : activePeerPresence.online ? (
                               <>
                                 <span className="w-2 h-2 rounded-full bg-[#4ADE80] shrink-0" />
                                 <span className="font-semibold text-[#BBF7D0]">
@@ -7111,7 +7422,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <input
                     type="text"
                     value={messageInput}
-                    onChange={(e) => setMessageInput(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setMessageInput(val);
+                      notifyComposerTypingChanged(val);
+                    }}
+                    onBlur={() => clearTypingIndicatorNow()}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !userPrefs.enterToSend) {
                         e.preventDefault();
@@ -7879,8 +8195,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     ) : (
                       <Volume1 className="w-3.5 h-3.5" />
                     )}
-                    <span>{audioRouteNote}</span>
+                    <span>{isLoudspeaker ? 'Speaker' : 'Earpiece'}</span>
                   </button>
+                  {(bluetoothAvailable || audioRouteMode === 'bluetooth') && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleBluetoothRoute()}
+                      aria-pressed={audioRouteMode === 'bluetooth'}
+                      aria-label="Route audio to Bluetooth headset"
+                      className={`h-9 px-2.5 rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                        audioRouteMode === 'bluetooth'
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-white/15 text-white hover:bg-white/25'
+                      }`}
+                    >
+                      <Bluetooth className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void endActiveCall('ended')}
@@ -8111,9 +8442,33 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         )}
                       </span>
                       <span className="text-[10px] font-semibold text-slate-200">
-                        {audioRouteNote}
+                        {isLoudspeaker ? 'Speaker' : 'Earpiece'}
                       </span>
                     </button>
+
+                    {/* 4b. Bluetooth Audio Headset Route (works for both Audio & Video calls) */}
+                    {(bluetoothAvailable || audioRouteMode === 'bluetooth') && (
+                      <button
+                        type="button"
+                        onClick={() => void toggleBluetoothRoute()}
+                        aria-pressed={audioRouteMode === 'bluetooth'}
+                        aria-label="Toggle Bluetooth audio output"
+                        className="flex flex-col items-center gap-1 group cursor-pointer"
+                      >
+                        <span
+                          className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors shadow-sm ${
+                            audioRouteMode === 'bluetooth'
+                              ? 'bg-sky-500 text-white'
+                              : 'bg-white/20 text-white group-hover:bg-white/30'
+                          }`}
+                        >
+                          <Bluetooth className="w-5 h-5" />
+                        </span>
+                        <span className="text-[10px] font-semibold text-slate-200">
+                          Bluetooth
+                        </span>
+                      </button>
+                    )}
 
                     {/* 5. Minimize / PiP */}
                     <button
@@ -8151,13 +8506,78 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
             {isProximityNear &&
               activeCall?.mode === 'audio' &&
-              !isLoudspeaker && (
+              audioRouteMode === 'earpiece' && (
                 <div
                   aria-hidden="true"
                   className="fixed inset-0 z-[20000] bg-black select-none touch-none"
                 />
               )}
           </>,
+          document.body
+        )}
+
+      {/* First-Install Battery Optimization Onboarding Modal (Android APK) */}
+      {canPortal &&
+        loggedInCustomer &&
+        batterySetupModalOpen &&
+        !batteryOptIgnored &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Enable unrestricted battery"
+            onClick={() => setBatterySetupModalOpen(false)}
+            className="fixed inset-0 z-[10018] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl border border-[#E5E7EB] bg-white p-5 sm:p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-[#F0FDFA] border border-[#99F6E4] flex items-center justify-center text-[#0F4C5C] shrink-0">
+                  <BatteryCharging className="w-6 h-6" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-[#111b21]">
+                    Keep Calls &amp; Messages Active
+                  </h3>
+                  <p className="text-xs text-[#667781]">
+                    Recommended on first setup
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs text-[#374151] leading-relaxed">
+                Allow GG MESSAGE to run without battery restrictions so incoming audio/video calls and new message alerts arrive instantly even when your screen is locked or the app is closed.
+              </p>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    requestIgnoreBatteryOptimization();
+                    window.setTimeout(() => {
+                      const ignored = isBatteryOptimizationIgnored();
+                      setBatteryOptIgnored(ignored);
+                      if (ignored) {
+                        setBatterySetupModalOpen(false);
+                      }
+                    }, 900);
+                  }}
+                  className="w-full rounded-xl bg-[#0F4C5C] px-4 py-3 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                >
+                  Allow Unrestricted Battery
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatterySetupModalOpen(false)}
+                  className="w-full rounded-xl border border-[#D1D5DB] bg-white px-4 py-2.5 text-xs font-semibold text-[#54656f] hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                  Not Now
+                </button>
+              </div>
+            </div>
+          </div>,
           document.body
         )}
 

@@ -14,8 +14,14 @@ export interface NativeLaunchAction {
   threadId?: string;
 }
 
+export type NativeAudioRouteMode = 'earpiece' | 'speaker' | 'bluetooth';
+
 interface GgNativeBridgeApi {
   setSpeakerphone?: (enabled: boolean) => void;
+  setAudioRouteMode?: (mode: NativeAudioRouteMode) => void;
+  isBluetoothAudioAvailable?: () => boolean;
+  getCurrentAudioRoute?: () => string;
+  setActiveCallContinuity?: (active: boolean, isVideo?: boolean) => void;
   resetAudioRoute?: () => void;
   setProximitySensorEnabled?: (enabled: boolean) => void;
   requestStartupPermissions?: () => void;
@@ -34,7 +40,9 @@ interface GgNativeBridgeApi {
   showMessageNotification?: (
     threadId: string,
     senderName: string,
-    previewText: string
+    previewText: string,
+    peerId?: string,
+    connectionId?: string
   ) => void;
   cancelMessageNotification?: (threadId: string) => void;
   syncSignedInUser?: (userId: string, userName: string) => void;
@@ -58,6 +66,7 @@ declare global {
     __ggOnNativeSimPhoneResult?: (phone: string, error?: string) => void;
     __ggOnNativeProximityState?: (isNear: boolean) => void;
     __ggOnNativeApkUpdateStatus?: (json: string) => void;
+    __ggOnNativeAudioRouteChanged?: (json: string) => void;
   }
 }
 
@@ -76,12 +85,91 @@ export function isCapacitorNativePlatform(): boolean {
 
 export function setNativeAudioRoute(loudspeaker: boolean): boolean {
   const bridge = getBridge();
+  if (bridge?.setAudioRouteMode) {
+    try {
+      bridge.setAudioRouteMode(loudspeaker ? 'speaker' : 'earpiece');
+      return true;
+    } catch {
+      // fall through
+    }
+  }
   if (!bridge?.setSpeakerphone) return false;
   try {
     bridge.setSpeakerphone(Boolean(loudspeaker));
     return true;
   } catch {
     return false;
+  }
+}
+
+export function setNativeAudioRouteMode(mode: NativeAudioRouteMode): boolean {
+  const bridge = getBridge();
+  if (bridge?.setAudioRouteMode) {
+    try {
+      bridge.setAudioRouteMode(mode);
+      return true;
+    } catch {
+      // fall through
+    }
+  }
+  if (mode !== 'bluetooth' && bridge?.setSpeakerphone) {
+    try {
+      bridge.setSpeakerphone(mode === 'speaker');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function isNativeBluetoothAvailable(): boolean {
+  const bridge = getBridge();
+  if (!bridge?.isBluetoothAudioAvailable) return false;
+  try {
+    return Boolean(bridge.isBluetoothAudioAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeNativeAudioRouteState(
+  onUpdate: (state: { bluetoothAvailable: boolean; route: NativeAudioRouteMode }) => void
+): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const prevHandler = window.__ggOnNativeAudioRouteChanged;
+  window.__ggOnNativeAudioRouteChanged = (json: string) => {
+    try {
+      const parsed = JSON.parse(json || '{}') as {
+        bluetoothAvailable?: boolean;
+        route?: string;
+      };
+      const rawRoute = String(parsed.route || '').trim();
+      const route: NativeAudioRouteMode =
+        rawRoute === 'bluetooth' || rawRoute === 'speaker' ? rawRoute : 'earpiece';
+      onUpdate({
+        bluetoothAvailable: Boolean(parsed.bluetoothAvailable),
+        route,
+      });
+    } catch {
+      // ignore malformed native audio route event
+    }
+  };
+  return () => {
+    window.__ggOnNativeAudioRouteChanged = prevHandler;
+  };
+}
+
+export function setNativeActiveCallContinuity(
+  active: boolean,
+  isVideo = false
+): void {
+  const bridge = getBridge();
+  if (!bridge?.setActiveCallContinuity) return;
+  try {
+    bridge.setActiveCallContinuity(Boolean(active), Boolean(isVideo));
+  } catch {
+    // ignore native continuity failure
   }
 }
 
@@ -587,15 +675,32 @@ function hashThreadToNotifId(threadId: string): number {
 export function showNativeMessageNotification(
   threadId: string,
   senderName: string,
-  previewText: string
+  previewText: string,
+  peerId?: string,
+  connectionId?: string
 ): boolean {
   const bridge = getBridge();
   if (bridge?.showMessageNotification) {
     try {
-      bridge.showMessageNotification(threadId, senderName, previewText);
+      if (bridge.showMessageNotification.length >= 5) {
+        bridge.showMessageNotification(
+          threadId,
+          senderName,
+          previewText,
+          peerId || '',
+          connectionId || ''
+        );
+      } else {
+        bridge.showMessageNotification(threadId, senderName, previewText);
+      }
       return true;
     } catch {
-      // fall through to LocalNotifications
+      try {
+        bridge.showMessageNotification(threadId, senderName, previewText);
+        return true;
+      } catch {
+        // fall through to LocalNotifications
+      }
     }
   }
   if (Capacitor.isNativePlatform()) {
@@ -611,6 +716,8 @@ export function showNativeMessageNotification(
           extra: {
             ggAction: 'open_thread',
             threadId,
+            peerId: peerId || '',
+            connectionId: connectionId || '',
           },
         },
       ],

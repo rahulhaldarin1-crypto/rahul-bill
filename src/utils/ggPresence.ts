@@ -5,10 +5,40 @@ export interface PresencePeerLike {
   lastSeen?: string;
 }
 
+export function extractCoreSubscriberDigits(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const compact = trimmed.replace(/[\s().-]/g, '');
+  const hasPlus = compact.startsWith('+');
+  let digits = compact.replace(/\D/g, '');
+  if (digits.length < 6) return '';
+
+  if (!hasPlus && digits.startsWith('00') && digits.length >= 10) {
+    digits = digits.slice(2);
+  }
+
+  if (
+    (hasPlus && compact.startsWith('+880') && digits.length >= 9) ||
+    (digits.startsWith('880') && digits.length >= 11)
+  ) {
+    digits = digits.slice(3);
+  } else if (
+    (hasPlus && compact.startsWith('+91') && digits.length >= 8) ||
+    (digits.startsWith('91') && digits.length >= 11)
+  ) {
+    digits = digits.slice(2);
+  }
+
+  digits = digits.replace(/^0+/, '');
+  return digits.length >= 6 ? digits : '';
+}
+
 export function normalizeContactDigitsKey(raw?: string | null): string {
-  const digits = String(raw || '').replace(/\D/g, '');
-  if (digits.length < 7) return '';
-  return digits.length >= 10 ? digits.slice(-10) : digits;
+  const core = extractCoreSubscriberDigits(raw);
+  if (core) return core;
+  const digits = String(raw || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (digits.length < 6) return '';
+  return digits;
 }
 
 export function isPeerCurrentlyOnline(

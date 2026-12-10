@@ -162,6 +162,7 @@ import {
   isValidSheetsWebhookUrl,
   postToGoogleSheetsWebhook,
 } from './sheetsSync';
+import { extractCoreSubscriberDigits } from './ggPresence';
 
 const SETTINGS_COL = 'settings';
 const SETTINGS_DOC = 'business';
@@ -242,9 +243,16 @@ function normalizeGgPhoneLast10(raw?: string | null): string {
 }
 
 function collectClientPhoneDigitsList(data: Client): string[] {
-  return [data.normalizedPhone, data.mobile, data.phone, data.whatsapp]
-    .map((v) => String(v || '').replace(/\D/g, ''))
-    .filter(Boolean);
+  const out = new Set<string>();
+  for (const v of [data.normalizedPhone, data.mobile, data.phone, data.whatsapp]) {
+    const raw = String(v || '').trim();
+    if (!raw) continue;
+    const digits = raw.replace(/\D/g, '');
+    if (digits) out.add(digits);
+    const core = extractCoreSubscriberDigits(raw);
+    if (core) out.add(core);
+  }
+  return Array.from(out);
 }
 
 function resolveClientDisplayEmail(data: Client): string | undefined {
@@ -9263,115 +9271,8 @@ export const firestoreService = {
 
     const hasPlus = stripped.startsWith('+');
     const digits = stripped.replace(/\D/g, '');
-    const exactSet = new Set<string>();
-    const digitsSet = new Set<string>();
-    let displayPhone = '';
-    let explicitCountryCode = '';
-    let last10 = '';
-
-    if (hasPlus) {
-      if (digits.length < 8 || digits.length > 15) {
-        return {
-          isCompletePhone: false,
-          displayPhone: '',
-          exactStrings: [],
-          digitsCandidates: [],
-          explicitCountryCode: '',
-          last10: '',
-        };
-      }
-      const asian = normalizeAsianPhone(`+${digits}`);
-      if (asian.valid && asian.formatted) {
-        displayPhone = asian.formatted;
-        exactSet.add(asian.formatted);
-        const fDigits = asian.formatted.replace(/\D/g, '');
-        exactSet.add(fDigits);
-        digitsSet.add(fDigits);
-        if (asian.dialCode === '+91') {
-          explicitCountryCode = '91';
-          last10 = asian.nationalDigits;
-          exactSet.add(asian.nationalDigits);
-          exactSet.add(`0${asian.nationalDigits}`);
-          digitsSet.add(asian.nationalDigits);
-        } else if (asian.dialCode === '+880') {
-          explicitCountryCode = '880';
-          last10 = asian.nationalDigits;
-          exactSet.add(asian.nationalDigits);
-          exactSet.add(`0${asian.nationalDigits}`);
-          digitsSet.add(asian.nationalDigits);
-          digitsSet.add(`0${asian.nationalDigits}`);
-        }
-      } else {
-        displayPhone = `+${digits}`;
-        exactSet.add(`+${digits}`);
-        exactSet.add(digits);
-        digitsSet.add(digits);
-        explicitCountryCode = digits.slice(0, Math.min(3, digits.length - 6));
-      }
-    } else if (digits.length === 10) {
-      last10 = digits;
-      digitsSet.add(digits);
-      if (digits.startsWith('1')) {
-        displayPhone = `+880${digits}`;
-        exactSet.add(`+880${digits}`);
-        exactSet.add(`880${digits}`);
-        exactSet.add(`0${digits}`);
-        exactSet.add(digits);
-        exactSet.add(`+91${digits}`);
-        digitsSet.add(`880${digits}`);
-        digitsSet.add(`0${digits}`);
-        digitsSet.add(`91${digits}`);
-      } else {
-        displayPhone = `+91${digits}`;
-        exactSet.add(`+91${digits}`);
-        exactSet.add(`91${digits}`);
-        exactSet.add(`0${digits}`);
-        exactSet.add(digits);
-        digitsSet.add(`91${digits}`);
-      }
-    } else if (digits.length === 11 && digits.startsWith('0')) {
-      const sub10 = digits.slice(1);
-      last10 = sub10;
-      digitsSet.add(sub10);
-      digitsSet.add(digits);
-      exactSet.add(digits);
-      exactSet.add(sub10);
-      if (digits.startsWith('01')) {
-        displayPhone = `+880${sub10}`;
-        exactSet.add(`+880${sub10}`);
-        exactSet.add(`880${sub10}`);
-        exactSet.add(`+91${sub10}`);
-        digitsSet.add(`880${sub10}`);
-      } else {
-        displayPhone = `+91${sub10}`;
-        exactSet.add(`+91${sub10}`);
-        exactSet.add(`91${sub10}`);
-        digitsSet.add(`91${sub10}`);
-      }
-    } else if (digits.length === 12 && digits.startsWith('91')) {
-      const sub10 = digits.slice(2);
-      explicitCountryCode = '91';
-      last10 = sub10;
-      displayPhone = `+${digits}`;
-      exactSet.add(`+${digits}`);
-      exactSet.add(digits);
-      exactSet.add(sub10);
-      exactSet.add(`0${sub10}`);
-      digitsSet.add(digits);
-      digitsSet.add(sub10);
-    } else if (digits.length === 13 && digits.startsWith('880')) {
-      const sub10 = digits.slice(3);
-      explicitCountryCode = '880';
-      last10 = sub10;
-      displayPhone = `+${digits}`;
-      exactSet.add(`+${digits}`);
-      exactSet.add(digits);
-      exactSet.add(`0${sub10}`);
-      exactSet.add(sub10);
-      digitsSet.add(digits);
-      digitsSet.add(`0${sub10}`);
-      digitsSet.add(sub10);
-    } else {
+    const core = extractCoreSubscriberDigits(stripped);
+    if (!core || core.length < 7 || digits.length > 15) {
       return {
         isCompletePhone: false,
         displayPhone: '',
@@ -9382,8 +9283,54 @@ export const firestoreService = {
       };
     }
 
+    const exactSet = new Set<string>();
+    const digitsSet = new Set<string>();
+    let displayPhone = '';
+    let explicitCountryCode = '';
+
+    if (hasPlus) {
+      const asian = normalizeAsianPhone(`+${digits}`);
+      if (asian.valid && asian.formatted) {
+        displayPhone = asian.formatted;
+        exactSet.add(asian.formatted);
+        if (asian.dialCode === '+91') {
+          explicitCountryCode = '91';
+        } else if (asian.dialCode === '+880') {
+          explicitCountryCode = '880';
+        }
+      } else {
+        displayPhone = stripped;
+        if (stripped.startsWith('+880')) explicitCountryCode = '880';
+        else if (stripped.startsWith('+91')) explicitCountryCode = '91';
+      }
+    } else if (digits.startsWith('880') && digits.length >= 11) {
+      explicitCountryCode = '880';
+      displayPhone = `+880${core}`;
+    } else if (digits.startsWith('91') && digits.length >= 11) {
+      explicitCountryCode = '91';
+      displayPhone = `+91${core}`;
+    } else if (digits.startsWith('01') || (core.length === 10 && core.startsWith('1'))) {
+      displayPhone = `+880${core}`;
+    } else {
+      displayPhone = `+91${core}`;
+    }
+
     exactSet.add(raw);
     exactSet.add(stripped);
+    exactSet.add(digits);
+    exactSet.add(core);
+    exactSet.add(`0${core}`);
+    exactSet.add(`+91${core}`);
+    exactSet.add(`91${core}`);
+    exactSet.add(`+880${core}`);
+    exactSet.add(`880${core}`);
+    exactSet.add(`+8800${core}`);
+
+    digitsSet.add(digits);
+    digitsSet.add(core);
+    digitsSet.add(`0${core}`);
+    digitsSet.add(`91${core}`);
+    digitsSet.add(`880${core}`);
 
     return {
       isCompletePhone: true,
@@ -9391,7 +9338,7 @@ export const firestoreService = {
       exactStrings: Array.from(exactSet).filter(Boolean),
       digitsCandidates: Array.from(digitsSet).filter(Boolean),
       explicitCountryCode,
-      last10,
+      last10: core,
     };
   },
 
@@ -9424,15 +9371,8 @@ export const firestoreService = {
         if (parsed.digitsCandidates.includes(fDigits)) {
           return true;
         }
-        if (
-          parsed.explicitCountryCode &&
-          fDigits.length > 10 &&
-          !fDigits.startsWith(parsed.explicitCountryCode)
-        ) {
-          continue;
-        }
-        const fLast10 = fDigits.length >= 10 ? fDigits.slice(-10) : fDigits;
-        if (parsed.last10 && fLast10 === parsed.last10) {
+        const fCore = extractCoreSubscriberDigits(fieldVal);
+        if (parsed.last10 && fCore && fCore === parsed.last10) {
           return true;
         }
       }
@@ -9543,13 +9483,16 @@ export const firestoreService = {
     const cleanExcludeId = String(excludeClientId || '').trim();
     const keyToSavedName = new Map<string, string>();
     for (const entry of entries) {
-      const digits = String(entry.phone || '').replace(/\D/g, '');
-      if (digits.length < 7) continue;
-      const normalizedKey =
-        digits.length >= 10 ? digits.slice(-10) : digits;
+      const coreKey = extractCoreSubscriberDigits(entry.phone);
+      const rawDigits = String(entry.phone || '').replace(/\D/g, '');
+      const normalizedKey = coreKey || rawDigits;
+      if (normalizedKey.length < 6) continue;
       const savedName = String(entry.name || '').trim().slice(0, 120);
       if (!keyToSavedName.has(normalizedKey) || savedName) {
         keyToSavedName.set(normalizedKey, savedName);
+      }
+      if (rawDigits.length >= 6 && (!keyToSavedName.has(rawDigits) || savedName)) {
+        keyToSavedName.set(rawDigits, savedName);
       }
     }
 
@@ -9575,11 +9518,11 @@ export const firestoreService = {
         let hasMatch = false;
 
         for (const digits of phoneList) {
-          const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
-          if (keyToSavedName.has(last10)) {
+          const core = extractCoreSubscriberDigits(digits) || digits;
+          if (core && keyToSavedName.has(core)) {
             hasMatch = true;
-            matchedKeys.add(last10);
-            matchedSavedName = keyToSavedName.get(last10) || undefined;
+            matchedKeys.add(core);
+            matchedSavedName = keyToSavedName.get(core) || undefined;
             break;
           }
           if (keyToSavedName.has(digits)) {
@@ -9598,10 +9541,14 @@ export const firestoreService = {
         inspectClient(docSnap.id, docSnap.data() as Client);
       }
 
-      // Check remaining unmatched 10-digit keys directly via indexed lookup (covering +91, +880, and legacy formats)
-      const remainingKeys = Array.from(keyToSavedName.keys())
-        .filter((k) => k.length === 10 && !matchedKeys.has(k))
-        .slice(0, 60);
+      // Check remaining unmatched core keys directly via indexed lookup (covering +91, +880, trunk 0, and raw core)
+      const remainingKeys = Array.from(
+        new Set(
+          Array.from(keyToSavedName.keys())
+            .map((k) => extractCoreSubscriberDigits(k) || k)
+            .filter((k) => k.length >= 6 && !matchedKeys.has(k))
+        )
+      ).slice(0, 60);
 
       if (remainingKeys.length > 0) {
         const lookupStrings = new Set<string>();
@@ -9609,6 +9556,8 @@ export const firestoreService = {
           lookupStrings.add(key);
           lookupStrings.add(`+91${key}`);
           lookupStrings.add(`+880${key}`);
+          lookupStrings.add(`91${key}`);
+          lookupStrings.add(`880${key}`);
           lookupStrings.add(`0${key}`);
         }
         const allCandidates = Array.from(lookupStrings);
@@ -9771,13 +9720,13 @@ export const firestoreService = {
     const keyToSavedName = new Map<string, string>();
     for (const entry of params.savedContacts || []) {
       const digits = String(entry.phone || '').replace(/\D/g, '');
-      if (digits.length < 7) continue;
-      const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+      const core = extractCoreSubscriberDigits(entry.phone) || digits;
+      if (core.length < 6) continue;
       const savedName = String(entry.name || '').trim().slice(0, 120);
-      if (!keyToSavedName.has(last10) || savedName) {
-        keyToSavedName.set(last10, savedName);
+      if (!keyToSavedName.has(core) || savedName) {
+        keyToSavedName.set(core, savedName);
       }
-      if (!keyToSavedName.has(digits) || savedName) {
+      if (digits.length >= 6 && (!keyToSavedName.has(digits) || savedName)) {
         keyToSavedName.set(digits, savedName);
       }
     }
@@ -9804,10 +9753,10 @@ export const firestoreService = {
           let matchedSavedName: string | undefined;
           let matchesSavedPhone = false;
           for (const digits of phoneList) {
-            const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
-            if (keyToSavedName.has(last10)) {
+            const core = extractCoreSubscriberDigits(digits) || digits;
+            if (core && keyToSavedName.has(core)) {
               matchesSavedPhone = true;
-              matchedSavedName = keyToSavedName.get(last10) || undefined;
+              matchedSavedName = keyToSavedName.get(core) || undefined;
               break;
             }
             if (keyToSavedName.has(digits)) {
@@ -10490,6 +10439,10 @@ export const firestoreService = {
       lastMessageType: storedType,
       lastSenderId: payload.sender.id,
       unreadCountByUser: nextUnread,
+      typingByUser: {
+        ...(thread.typingByUser || {}),
+        [payload.sender.id]: '',
+      },
       updatedAt: nowIso,
     });
 
@@ -10508,6 +10461,23 @@ export const firestoreService = {
         OperationType.WRITE,
         `${GG_CHAT_THREADS_COL}/${thread.id}/${GG_CHAT_MESSAGES_SUBCOL}/${msgId}`
       );
+    }
+  },
+
+  async updateGgThreadTypingStatus(
+    threadId: string,
+    clientId: string,
+    isTyping: boolean
+  ): Promise<void> {
+    const cleanThreadId = String(threadId || '').trim();
+    const cleanClientId = String(clientId || '').trim();
+    if (!cleanThreadId || !cleanClientId) return;
+    try {
+      await updateDoc(doc(db, GG_CHAT_THREADS_COL, cleanThreadId), {
+        [`typingByUser.${cleanClientId}`]: isTyping ? new Date().toISOString() : '',
+      });
+    } catch {
+      // Typing indicator updates are best-effort
     }
   },
 

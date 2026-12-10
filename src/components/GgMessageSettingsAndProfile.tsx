@@ -1434,6 +1434,7 @@ interface GgProfileEditorFormProps {
   onOpenQrCard: () => void;
   onOpenQrScanner?: () => void;
   onOpenStoreOrders?: () => void;
+  hideKycCard?: boolean;
 }
 
 export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
@@ -1442,6 +1443,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
   onOpenQrCard,
   onOpenQrScanner,
   onOpenStoreOrders,
+  hideKycCard = false,
 }) => {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
@@ -1873,7 +1875,9 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
       </form>
 
       {/* KYC Email + OTP Verification */}
-      <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
+      {!hideKycCard && (
+        <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
+      )}
 
       <ProfilePhotoLightbox
         open={photoLightboxOpen}
@@ -1964,6 +1968,7 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
           onOpenQrCard={onOpenQrCard}
           onOpenQrScanner={onOpenQrScanner}
           onOpenStoreOrders={onOpenStoreOrders}
+          hideKycCard
         />
 
         {/* Connected Contacts & Pending Requests */}
@@ -2101,6 +2106,9 @@ export const GgCustomerProfileScreen: React.FC<GgCustomerProfileScreenProps> = (
             </div>
           )}
         </section>
+
+        {/* KYC Email + OTP Verification (Bottom of Profile) */}
+        <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
 
         {onSignOut && (
           <div className="flex justify-center pt-1 pb-4">

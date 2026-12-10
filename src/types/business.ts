@@ -1009,6 +1009,7 @@ export interface GgChatThread {
   lastMessageType: GgChatMessageType;
   lastSenderId: string;
   unreadCountByUser?: Record<string, number>;
+  typingByUser?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
 }

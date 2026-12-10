@@ -1228,6 +1228,10 @@ export const api = {
     return firestoreService.sendGgChatMessage(payload);
   },
 
+  updateGgThreadTypingStatus(threadId: string, clientId: string, isTyping: boolean) {
+    return firestoreService.updateGgThreadTypingStatus(threadId, clientId, isTyping);
+  },
+
   markGgChatThreadRead(threadId: string, clientId: string) {
     return firestoreService.markGgChatThreadRead(threadId, clientId);
   },

@@ -449,7 +449,7 @@ service cloud.firestore {
 
     function isValidGgChatThread(data) {
       return data.keys().hasAll(['id', 'participantIds', 'participantAId', 'participantAName', 'participantBId', 'participantBName', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'connectionId', 'participantIds', 'participantAId', 'participantAName', 'participantAAvatar', 'participantBId', 'participantBName', 'participantBAvatar', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadCountByUser', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'connectionId', 'participantIds', 'participantAId', 'participantAName', 'participantAAvatar', 'participantBId', 'participantBName', 'participantBAvatar', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadCountByUser', 'typingByUser', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && (!('connectionId' in data) || isValidId(data.connectionId))
         && data.participantIds is list && data.participantIds.size() == 2
@@ -464,6 +464,7 @@ service cloud.firestore {
         && data.lastMessageType in ['text', 'image', 'video', 'call']
         && isValidId(data.lastSenderId)
         && (!('unreadCountByUser' in data) || data.unreadCountByUser is map)
+        && (!('typingByUser' in data) || data.typingByUser is map)
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.updatedAt is string && data.updatedAt.size() <= 60;
     }
