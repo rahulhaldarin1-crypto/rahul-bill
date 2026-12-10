@@ -1089,6 +1089,12 @@ export interface GgStory {
   cloudinaryPublicId?: string;
   caption?: string;
   durationSec?: number;
+  audioUrl?: string;
+  audioPublicId?: string;
+  audioTitle?: string;
+  audioStartSec?: number;
+  audioEndSec?: number;
+  audioDurationSec?: number;
   viewedByIds?: string[];
   viewCount?: number;
   createdAt: string;

@@ -10943,6 +10943,12 @@ export const firestoreService = {
     cloudinaryPublicId?: string;
     caption?: string;
     durationSec?: number;
+    audioUrl?: string;
+    audioPublicId?: string;
+    audioTitle?: string;
+    audioStartSec?: number;
+    audioEndSec?: number;
+    audioDurationSec?: number;
   }): Promise<GgStory> {
     const cleanAuthorId = sanitizeGgDocIdSegment(payload.author.id);
     const cleanMediaUrl = String(payload.mediaUrl || '').trim();
@@ -10952,6 +10958,24 @@ export const firestoreService = {
     if (!cleanMediaUrl.startsWith('https://')) {
       throw new Error('Story media must be uploaded securely first.');
     }
+
+    const cleanAudioUrl = payload.audioUrl ? String(payload.audioUrl).trim() : '';
+    const hasValidAudio = cleanAudioUrl.startsWith('https://');
+    const cleanAudioStart =
+      hasValidAudio && typeof payload.audioStartSec === 'number' && Number.isFinite(payload.audioStartSec)
+        ? Math.max(0, Math.min(36000, Math.round(payload.audioStartSec * 10) / 10))
+        : undefined;
+    const cleanAudioEnd =
+      hasValidAudio && typeof payload.audioEndSec === 'number' && Number.isFinite(payload.audioEndSec)
+        ? Math.max(
+            cleanAudioStart ?? 0,
+            Math.min(36000, Math.round(payload.audioEndSec * 10) / 10)
+          )
+        : undefined;
+    const cleanAudioDuration =
+      hasValidAudio && typeof payload.audioDurationSec === 'number' && Number.isFinite(payload.audioDurationSec)
+        ? Math.max(0, Math.min(36000, Math.round(payload.audioDurationSec * 10) / 10))
+        : undefined;
 
     const nowMs = Date.now();
     const createdAt = new Date(nowMs).toISOString();
@@ -10973,6 +10997,18 @@ export const firestoreService = {
         typeof payload.durationSec === 'number' && Number.isFinite(payload.durationSec)
           ? Math.max(0, Math.min(60, Math.round(payload.durationSec * 10) / 10))
           : undefined,
+      audioUrl: hasValidAudio ? cleanAudioUrl.slice(0, 1000) : undefined,
+      audioPublicId:
+        hasValidAudio && payload.audioPublicId
+          ? String(payload.audioPublicId).trim().slice(0, 300)
+          : undefined,
+      audioTitle:
+        hasValidAudio && payload.audioTitle
+          ? String(payload.audioTitle).trim().slice(0, 160)
+          : undefined,
+      audioStartSec: cleanAudioStart,
+      audioEndSec: cleanAudioEnd,
+      audioDurationSec: cleanAudioDuration,
       viewedByIds: [],
       viewCount: 0,
       createdAt,

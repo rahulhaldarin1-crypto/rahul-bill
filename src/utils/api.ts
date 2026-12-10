@@ -1339,6 +1339,12 @@ export const api = {
     cloudinaryPublicId?: string;
     caption?: string;
     durationSec?: number;
+    audioUrl?: string;
+    audioPublicId?: string;
+    audioTitle?: string;
+    audioStartSec?: number;
+    audioEndSec?: number;
+    audioDurationSec?: number;
   }) {
     return firestoreService.createGgStory(payload);
   },

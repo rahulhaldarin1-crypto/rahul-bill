@@ -18,7 +18,7 @@ export const MAX_CLOUDINARY_VIDEO_BYTES = 80 * 1024 * 1024; // 80 MB
 export const MAX_CLOUDINARY_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB
 
 const VIDEO_EXTENSION_REGEX = /\.(mp4|webm|mov|m4v|ogg|ogv|avi|mkv)(\?.*)?$/i;
-const AUDIO_EXTENSION_REGEX = /\.(webm|mp4|m4a|ogg|oga|opus|mp3|wav|aac)(\?.*)?$/i;
+const AUDIO_EXTENSION_REGEX = /\.(webm|mp4|m4a|ogg|oga|opus|mp3|wav|aac|flac|3gp)(\?.*)?$/i;
 
 export interface UploadMediaOptions {
   role: MediaUploaderRole;
@@ -440,6 +440,129 @@ export async function uploadVoiceNoteToCloudinary(
       await firestoreService.saveMediaRecord(record);
     } catch (err) {
       console.warn('Voice metadata record save warning:', err);
+    }
+  }
+
+  return record;
+}
+
+export async function uploadAudioToCloudinary(
+  file: File,
+  options: Omit<UploadMediaOptions, 'allowedTypes'> & {
+    maxAudioBytes?: number;
+  }
+): Promise<CloudinaryMediaRecord> {
+  const mime = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  const isAudioLike =
+    mime.startsWith('audio/') ||
+    mime === 'application/ogg' ||
+    AUDIO_EXTENSION_REGEX.test(name);
+
+  if (!isAudioLike) {
+    throw new Error('Unsupported audio format. Please choose an MP3, M4A, WAV, or OGG file.');
+  }
+  if (file.size <= 0) {
+    throw new Error('Selected audio file is empty.');
+  }
+  const maxBytes = options.maxAudioBytes ?? 25 * 1024 * 1024;
+  if (file.size > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(`Audio file exceeds maximum upload size (${maxMb} MB).`);
+  }
+
+  const appSource = resolveAppSource(options.appSource);
+  const cleanFolder = options.folder.replace(/^\/+|\/+$/g, '');
+
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
+  if (cleanFolder) {
+    formData.append('folder', cleanFolder);
+  }
+
+  options.onProgress?.(1);
+
+  const responseData = await new Promise<CloudinaryApiSuccessResponse>(
+    (resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', CLOUDINARY_VIDEO_UPLOAD_URL, true);
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(99, Math.max(1, Math.round((evt.loaded / evt.total) * 100)));
+          options.onProgress?.(pct);
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}') as CloudinaryApiSuccessResponse;
+          if (xhr.status >= 200 && xhr.status < 300 && (parsed.secure_url || parsed.url)) {
+            options.onProgress?.(100);
+            resolve(parsed);
+          } else {
+            const msg =
+              parsed?.error?.message ||
+              `Audio upload failed (HTTP ${xhr.status}). Please try again.`;
+            reject(new Error(msg));
+          }
+        } catch {
+          reject(
+            new Error(`Cloudinary returned an unexpected response (HTTP ${xhr.status}).`)
+          );
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(
+          new Error(
+            'Network error while uploading audio. Please check your connection and try again.'
+          )
+        );
+      };
+
+      xhr.onabort = () => {
+        reject(new Error('Audio upload was cancelled.'));
+      };
+
+      xhr.send(formData);
+    }
+  );
+
+  const rawSecureUrl = String(responseData.secure_url || responseData.url || '').trim();
+  const secureUrl = rawSecureUrl.startsWith('http://')
+    ? `https://${rawSecureUrl.slice('http://'.length)}`
+    : rawSecureUrl;
+
+  if (!secureUrl) {
+    throw new Error('Cloudinary did not return a secure audio URL.');
+  }
+
+  const record: CloudinaryMediaRecord = {
+    id: `med-${crypto.randomUUID()}`,
+    appSource,
+    uploadedByRole: options.role,
+    ...(options.uploadedByUid ? { uploadedByUid: options.uploadedByUid } : {}),
+    relatedEntityType: options.relatedEntityType,
+    ...(options.relatedEntityId ? { relatedEntityId: options.relatedEntityId } : {}),
+    folder: cleanFolder,
+    publicId: String(responseData.public_id || '').trim() || `cloudinary-audio-${Date.now()}`,
+    secureUrl,
+    resourceType: 'video',
+    ...(responseData.format ? { format: responseData.format } : {}),
+    ...(typeof responseData.bytes === 'number' ? { bytes: responseData.bytes } : {}),
+    ...(typeof responseData.duration === 'number'
+      ? { duration: responseData.duration }
+      : {}),
+    createdAt: new Date().toISOString(),
+  };
+
+  if (options.persistRecord !== false) {
+    try {
+      await firestoreService.saveMediaRecord(record);
+    } catch (err) {
+      console.warn('Audio metadata record save warning:', err);
     }
   }
 

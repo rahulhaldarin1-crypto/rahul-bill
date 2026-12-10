@@ -608,7 +608,7 @@ service cloud.firestore {
 
     function isValidGgStory(data) {
       return data.keys().hasAll(['id', 'authorId', 'authorName', 'mediaType', 'mediaUrl', 'createdAt', 'expiresAt'])
-        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'mediaType', 'mediaUrl', 'cloudinaryPublicId', 'caption', 'durationSec', 'viewedByIds', 'viewCount', 'createdAt', 'expiresAt'])
+        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'mediaType', 'mediaUrl', 'cloudinaryPublicId', 'caption', 'durationSec', 'audioUrl', 'audioPublicId', 'audioTitle', 'audioStartSec', 'audioEndSec', 'audioDurationSec', 'viewedByIds', 'viewCount', 'createdAt', 'expiresAt'])
         && isValidId(data.id)
         && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
@@ -618,6 +618,13 @@ service cloud.firestore {
         && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 300))
         && (!('caption' in data) || (data.caption is string && data.caption.size() <= 500))
         && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 60))
+        && (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() >= 10 && data.audioUrl.size() <= 1000 && data.audioUrl.matches('^https://.*')))
+        && (!('audioPublicId' in data) || (data.audioPublicId is string && data.audioPublicId.size() <= 300))
+        && (!('audioTitle' in data) || (data.audioTitle is string && data.audioTitle.size() <= 160))
+        && (!('audioStartSec' in data) || (data.audioStartSec is number && data.audioStartSec >= 0 && data.audioStartSec <= 36000))
+        && (!('audioEndSec' in data) || (data.audioEndSec is number && data.audioEndSec >= 0 && data.audioEndSec <= 36000))
+        && (!('audioDurationSec' in data) || (data.audioDurationSec is number && data.audioDurationSec >= 0 && data.audioDurationSec <= 36000))
+        && (!('audioStartSec' in data) || !('audioEndSec' in data) || data.audioEndSec >= data.audioStartSec)
         && (!('viewedByIds' in data) || (data.viewedByIds is list && data.viewedByIds.size() <= 500))
         && (!('viewCount' in data) || (data.viewCount is number && data.viewCount >= 0))
         && data.createdAt is string && data.createdAt.size() <= 60
@@ -637,7 +644,9 @@ service cloud.firestore {
         && request.resource.data.authorId == resource.data.authorId
         && request.resource.data.mediaUrl == resource.data.mediaUrl
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.expiresAt == resource.data.expiresAt;
+        && request.resource.data.expiresAt == resource.data.expiresAt
+        && (('audioUrl' in request.resource.data) == ('audioUrl' in resource.data))
+        && (!('audioUrl' in resource.data) || request.resource.data.audioUrl == resource.data.audioUrl);
       allow delete: if isValidId(storyId);
     }
 

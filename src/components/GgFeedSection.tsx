@@ -9,9 +9,12 @@ import {
   Image as ImageIcon,
   Loader2,
   MessageCircle,
+  Music,
   Pause,
   Play,
   Plus,
+  RotateCcw,
+  Scissors,
   Send,
   Share2,
   Sparkles,
@@ -32,11 +35,21 @@ import {
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
 import {
+  DEFAULT_STORY_AUDIO_CLIP_SEC,
+  MAX_DIRECT_AUDIO_UPLOAD_BYTES,
+  MAX_STORY_AUDIO_CLIP_SEC,
+  MIN_STORY_AUDIO_CLIP_SEC,
+  formatAudioTimestamp,
+  readAudioFileMetadata,
+  trimAudioSegmentToWavFile,
+} from '../utils/audioTrimmer';
+import {
   dataUrlToFile,
   resizeImageFileToDataUrl,
 } from '../utils/calculations';
 import {
   getOptimizedMediaUrl,
+  uploadAudioToCloudinary,
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
 import { compressVideoFile } from '../utils/videoCompressor';
@@ -238,10 +251,21 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   const [storyDraftType, setStoryDraftType] = useState<GgStoryMediaType>('image');
   const [storyDraftPreviewUrl, setStoryDraftPreviewUrl] = useState('');
   const [storyCaption, setStoryCaption] = useState('');
+  const [storyAudioFile, setStoryAudioFile] = useState<File | null>(null);
+  const [storyAudioPreviewUrl, setStoryAudioPreviewUrl] = useState('');
+  const [storyAudioTitle, setStoryAudioTitle] = useState('');
+  const [storyAudioDurationSec, setStoryAudioDurationSec] = useState(0);
+  const [storyAudioStartSec, setStoryAudioStartSec] = useState(0);
+  const [storyAudioEndSec, setStoryAudioEndSec] = useState(0);
+  const [storyAudioPreviewPlaying, setStoryAudioPreviewPlaying] = useState(false);
+  const [storyAudioPreviewTimeSec, setStoryAudioPreviewTimeSec] = useState(0);
+  const [storyAudioLoading, setStoryAudioLoading] = useState(false);
   const [storyBusyStage, setStoryBusyStage] = useState<string>('');
   const [storyBusyPct, setStoryBusyPct] = useState<number>(0);
   const [storyError, setStoryError] = useState<string>('');
   const storyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const storyAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const storyPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Story Fullscreen Viewer State
   const [viewerAuthorId, setViewerAuthorId] = useState<string | null>(null);
@@ -253,7 +277,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   const [viewerReplySending, setViewerReplySending] = useState(false);
   const [viewersListOpen, setViewersListOpen] = useState(false);
   const [confirmDeleteStoryId, setConfirmDeleteStoryId] = useState<string | null>(null);
+  const [storyAudioError, setStoryAudioError] = useState<string | null>(null);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const storyAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Feed Post / Reel Composer State
   const [postComposerOpen, setPostComposerOpen] = useState(false);
@@ -308,6 +334,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   // Close all Feed overlays when Android/browser back closes inbox modals
   useEffect(() => {
     if (closeOverlaysSignal === 0) return;
+    if (storyAudioRef.current) {
+      storyAudioRef.current.pause();
+    }
+    if (storyPreviewAudioRef.current) {
+      storyPreviewAudioRef.current.pause();
+    }
+    setStoryAudioPreviewPlaying(false);
     setViewerAuthorId(null);
     setViewersListOpen(false);
     setStoryComposerOpen(false);
@@ -316,12 +349,26 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     setSharePost(null);
   }, [closeOverlaysSignal]);
 
+  // Stop composer audio preview whenever the Story Composer closes
+  useEffect(() => {
+    if (!storyComposerOpen && storyPreviewAudioRef.current) {
+      storyPreviewAudioRef.current.pause();
+      setStoryAudioPreviewPlaying(false);
+    }
+  }, [storyComposerOpen]);
+
   // Clean up object URLs on unmount/change
   useEffect(() => {
     return () => {
       if (storyDraftPreviewUrl) URL.revokeObjectURL(storyDraftPreviewUrl);
     };
   }, [storyDraftPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (storyAudioPreviewUrl) URL.revokeObjectURL(storyAudioPreviewUrl);
+    };
+  }, [storyAudioPreviewUrl]);
 
   useEffect(() => {
     return () => {
@@ -470,7 +517,18 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       return () => window.clearInterval(tick);
     }
 
-    const durationMs = 5500;
+    const hasTrimRange =
+      Boolean(currentViewedStory.audioUrl) &&
+      typeof currentViewedStory.audioStartSec === 'number' &&
+      typeof currentViewedStory.audioEndSec === 'number' &&
+      currentViewedStory.audioEndSec > currentViewedStory.audioStartSec;
+    const clipSec = hasTrimRange
+      ? currentViewedStory.audioEndSec! - currentViewedStory.audioStartSec!
+      : currentViewedStory.durationSec || 0;
+    const durationMs =
+      currentViewedStory.audioUrl && clipSec > 0
+        ? Math.min(30_000, Math.max(5500, Math.round(clipSec * 1000)))
+        : 5500;
     const stepMs = 50;
     const startAt = Date.now();
     const timer = window.setInterval(() => {
@@ -496,6 +554,95 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       void vid.play().catch(() => undefined);
     }
   }, [viewerPaused, viewerMuted, viewersListOpen, currentViewedStory]);
+
+  // Reset audio error & guarantee immediate audio stop when switching/closing stories
+  useEffect(() => {
+    setStoryAudioError(null);
+    return () => {
+      const aud = storyAudioRef.current;
+      if (aud) {
+        aud.pause();
+        try {
+          aud.currentTime = 0;
+        } catch {
+          // Ignore seek reset errors during teardown
+        }
+      }
+    };
+  }, [currentViewedStory?.id]);
+
+  // Sync story attached audio playback within [audioStartSec, audioEndSec]
+  useEffect(() => {
+    const aud = storyAudioRef.current;
+    if (!aud || !currentViewedStory?.audioUrl) return;
+
+    aud.muted = viewerMuted;
+    const clipStart = Math.max(0, Number(currentViewedStory.audioStartSec) || 0);
+    const hasExplicitEnd =
+      typeof currentViewedStory.audioEndSec === 'number' &&
+      Number.isFinite(currentViewedStory.audioEndSec) &&
+      currentViewedStory.audioEndSec > clipStart;
+    const resolveClipEnd = () => {
+      const mediaDur = Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : clipStart + 30;
+      return hasExplicitEnd ? Math.min(currentViewedStory.audioEndSec!, mediaDur) : mediaDur;
+    };
+
+    if (viewerPaused || viewersListOpen || confirmDeleteStoryId) {
+      aud.pause();
+      return;
+    }
+
+    if (storyAudioError) {
+      aud.pause();
+      return;
+    }
+
+    const startPlayback = () => {
+      const clipEnd = resolveClipEnd();
+      if (aud.readyState >= 1 && (aud.currentTime < clipStart || aud.currentTime >= clipEnd - 0.05)) {
+        try {
+          aud.currentTime = Math.min(clipStart, Math.max(0, (aud.duration || clipStart) - 0.2));
+        } catch {
+          // Ignore seek errors before metadata completes
+        }
+      }
+      void aud.play().catch(() => {
+        // Fallback if unmuted autoplay is blocked before user gesture
+        if (!aud.muted) {
+          aud.muted = true;
+          void aud.play().catch(() => undefined);
+        }
+      });
+    };
+
+    startPlayback();
+
+    const boundaryGuard = window.setInterval(() => {
+      if (aud.paused || aud.readyState < 1) return;
+      const clipEnd = resolveClipEnd();
+      if (aud.currentTime >= clipEnd - 0.06) {
+        try {
+          aud.currentTime = clipStart;
+        } catch {
+          // Ignore seek errors
+        }
+      }
+    }, 100);
+
+    return () => {
+      window.clearInterval(boundaryGuard);
+    };
+  }, [
+    currentViewedStory?.id,
+    currentViewedStory?.audioUrl,
+    currentViewedStory?.audioStartSec,
+    currentViewedStory?.audioEndSec,
+    viewerPaused,
+    viewerMuted,
+    viewersListOpen,
+    confirmDeleteStoryId,
+    storyAudioError,
+  ]);
 
   // Filtered Feed Posts (search + All/Reels/Photos)
   const filteredPosts = useMemo(() => {
@@ -533,7 +680,44 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   }, [commentsPost]);
 
   // --- Story Handlers ---
+  const stopStoryPreviewAudio = useCallback(() => {
+    const aud = storyPreviewAudioRef.current;
+    if (aud) {
+      aud.pause();
+      try {
+        aud.currentTime = storyAudioStartSec;
+      } catch {
+        // Ignore seek reset errors
+      }
+    }
+    setStoryAudioPreviewPlaying(false);
+    setStoryAudioPreviewTimeSec(storyAudioStartSec);
+  }, [storyAudioStartSec]);
+
+  const clearStoryAudio = useCallback(() => {
+    const aud = storyPreviewAudioRef.current;
+    if (aud) {
+      aud.pause();
+      try {
+        aud.currentTime = 0;
+      } catch {
+        // Ignore
+      }
+    }
+    if (storyAudioPreviewUrl) URL.revokeObjectURL(storyAudioPreviewUrl);
+    setStoryAudioPreviewUrl('');
+    setStoryAudioFile(null);
+    setStoryAudioTitle('');
+    setStoryAudioDurationSec(0);
+    setStoryAudioStartSec(0);
+    setStoryAudioEndSec(0);
+    setStoryAudioPreviewPlaying(false);
+    setStoryAudioPreviewTimeSec(0);
+    setStoryAudioLoading(false);
+  }, [storyAudioPreviewUrl]);
+
   const resetStoryComposer = () => {
+    clearStoryAudio();
     if (storyDraftPreviewUrl) URL.revokeObjectURL(storyDraftPreviewUrl);
     setStoryDraftPreviewUrl('');
     setStoryDraftFile(null);
@@ -557,16 +741,126 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     setStoryComposerOpen(true);
   };
 
+  const handlePickStoryAudio = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setStoryError('');
+    setStoryAudioLoading(true);
+    try {
+      const meta = await readAudioFileMetadata(file);
+      const minClip = Math.min(MIN_STORY_AUDIO_CLIP_SEC, meta.durationSec);
+      const defaultEnd =
+        Math.round(
+          Math.min(
+            meta.durationSec,
+            MAX_STORY_AUDIO_CLIP_SEC,
+            Math.max(minClip, DEFAULT_STORY_AUDIO_CLIP_SEC)
+          ) * 10
+        ) / 10;
+
+      if (storyAudioPreviewUrl) URL.revokeObjectURL(storyAudioPreviewUrl);
+      const nextUrl = URL.createObjectURL(file);
+      setStoryAudioFile(file);
+      setStoryAudioPreviewUrl(nextUrl);
+      setStoryAudioTitle(meta.title);
+      setStoryAudioDurationSec(meta.durationSec);
+      setStoryAudioStartSec(0);
+      setStoryAudioEndSec(defaultEnd);
+      setStoryAudioPreviewTimeSec(0);
+      setStoryAudioPreviewPlaying(false);
+    } catch (err) {
+      setStoryError(
+        formatApiError(err, 'Could not read the selected audio track.')
+      );
+    } finally {
+      setStoryAudioLoading(false);
+    }
+  };
+
+  const handleStoryAudioStartChange = (nextStartRaw: number) => {
+    const minClip = Math.min(MIN_STORY_AUDIO_CLIP_SEC, storyAudioDurationSec);
+    const maxStart = Math.max(0, storyAudioDurationSec - minClip);
+    const nextStart = Math.max(0, Math.min(maxStart, Math.round(nextStartRaw * 10) / 10));
+    const prevClipLen = Math.max(
+      minClip,
+      Math.min(MAX_STORY_AUDIO_CLIP_SEC, storyAudioEndSec - storyAudioStartSec)
+    );
+    const nextEnd =
+      Math.round(Math.min(storyAudioDurationSec, nextStart + prevClipLen) * 10) / 10;
+
+    setStoryAudioStartSec(nextStart);
+    setStoryAudioEndSec(Math.max(nextStart + minClip, nextEnd));
+    setStoryAudioPreviewTimeSec(nextStart);
+    const aud = storyPreviewAudioRef.current;
+    if (aud && aud.readyState >= 1) {
+      try {
+        aud.currentTime = nextStart;
+      } catch {
+        // Ignore seek errors
+      }
+    }
+  };
+
+  const handleStoryAudioEndChange = (nextEndRaw: number) => {
+    const minClip = Math.min(MIN_STORY_AUDIO_CLIP_SEC, storyAudioDurationSec);
+    const minEnd = Math.min(storyAudioDurationSec, storyAudioStartSec + minClip);
+    const maxEnd = Math.min(
+      storyAudioDurationSec,
+      storyAudioStartSec + MAX_STORY_AUDIO_CLIP_SEC
+    );
+    const nextEnd = Math.max(minEnd, Math.min(maxEnd, Math.round(nextEndRaw * 10) / 10));
+    setStoryAudioEndSec(nextEnd);
+    const aud = storyPreviewAudioRef.current;
+    if (aud && aud.currentTime >= nextEnd) {
+      try {
+        aud.currentTime = storyAudioStartSec;
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const handleTimelineJump = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (storyAudioDurationSec <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    handleStoryAudioStartChange(ratio * storyAudioDurationSec);
+  };
+
+  const handleToggleStoryAudioPreview = () => {
+    const aud = storyPreviewAudioRef.current;
+    if (!aud || !storyAudioPreviewUrl) return;
+    if (!aud.paused) {
+      aud.pause();
+      setStoryAudioPreviewPlaying(false);
+      return;
+    }
+    if (aud.currentTime < storyAudioStartSec || aud.currentTime >= storyAudioEndSec - 0.05) {
+      try {
+        aud.currentTime = storyAudioStartSec;
+      } catch {
+        // Ignore
+      }
+    }
+    void aud
+      .play()
+      .then(() => setStoryAudioPreviewPlaying(true))
+      .catch(() => setStoryAudioPreviewPlaying(false));
+  };
+
   const handlePublishStory = async () => {
     if (!storyDraftFile || storyBusyStage) return;
     setStoryError('');
+    stopStoryPreviewAudio();
     try {
       let uploadFile = storyDraftFile;
       let durationSec: number | undefined;
 
       if (storyDraftType === 'image') {
         setStoryBusyStage('Compressing photo (~80–100KB)...');
-        setStoryBusyPct(20);
+        setStoryBusyPct(18);
         const compressedDataUrl = await resizeImageFileToDataUrl(storyDraftFile, 1200, {
           quality: 0.86,
         });
@@ -579,13 +873,14 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           targetMaxBytes: 4 * 1024 * 1024,
           maxDurationSec: 30,
           videoBitsPerSecond: 850_000,
-          onProgress: (pct) => setStoryBusyPct(Math.round(pct * 0.55)),
+          onProgress: (pct) => setStoryBusyPct(Math.round(pct * 0.45)),
         });
         uploadFile = compressed.file;
         durationSec = compressed.durationSec;
       }
 
-      setStoryBusyStage('Uploading story...');
+      setStoryBusyStage('Uploading story media...');
+      const hasAudio = Boolean(storyAudioFile);
       const record = await uploadMediaToCloudinary(uploadFile, {
         role: 'customer',
         appSource: 'glamour-galleria',
@@ -593,11 +888,62 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         relatedEntityType: 'gg_story',
         uploadedByUid: myId,
         allowedTypes: [storyDraftType],
-        onProgress: (pct) =>
-          setStoryBusyPct(storyDraftType === 'video' ? 55 + Math.round(pct * 0.45) : pct),
+        onProgress: (pct) => {
+          const scaled = hasAudio ? Math.round(pct * 0.55) : pct;
+          setStoryBusyPct(storyDraftType === 'video' ? 45 + Math.round(pct * 0.35) : scaled);
+        },
       });
 
+      let audioUrl: string | undefined;
+      let audioPublicId: string | undefined;
+      let audioTitle: string | undefined;
+      let audioStartSec: number | undefined;
+      let audioEndSec: number | undefined;
+      let audioDurationSec: number | undefined;
+
+      if (storyAudioFile) {
+        let audioUploadFile = storyAudioFile;
+        let finalStart = storyAudioStartSec;
+        let finalEnd = storyAudioEndSec;
+        let finalTrackDur = storyAudioDurationSec;
+
+        if (storyAudioFile.size > MAX_DIRECT_AUDIO_UPLOAD_BYTES) {
+          setStoryBusyStage('Trimming large audio segment...');
+          setStoryBusyPct(62);
+          const trimmed = await trimAudioSegmentToWavFile(
+            storyAudioFile,
+            storyAudioStartSec,
+            storyAudioEndSec
+          );
+          audioUploadFile = trimmed.file;
+          finalStart = 0;
+          finalEnd = trimmed.durationSec;
+          finalTrackDur = trimmed.durationSec;
+        }
+
+        setStoryBusyStage('Uploading music clip...');
+        const audioRecord = await uploadAudioToCloudinary(audioUploadFile, {
+          role: 'customer',
+          appSource: 'glamour-galleria',
+          folder: 'glamour-galleria/gg-story-audio',
+          relatedEntityType: 'gg_story',
+          uploadedByUid: myId,
+          onProgress: (pct) => setStoryBusyPct(65 + Math.round(pct * 0.3)),
+        });
+        audioUrl = audioRecord.secureUrl;
+        audioPublicId = audioRecord.publicId;
+        audioTitle = storyAudioTitle.trim() || 'Music Clip';
+        audioStartSec = finalStart;
+        audioEndSec = finalEnd;
+        audioDurationSec = finalTrackDur || audioRecord.duration;
+
+        if (storyDraftType === 'image' && audioEndSec > audioStartSec) {
+          durationSec = Math.min(30, Math.max(5.5, audioEndSec - audioStartSec));
+        }
+      }
+
       setStoryBusyStage('Publishing 24h story...');
+      setStoryBusyPct(98);
       await api.createGgStory({
         author: {
           id: loggedInCustomer.id,
@@ -609,6 +955,12 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         cloudinaryPublicId: record.publicId,
         caption: storyCaption.trim() || undefined,
         durationSec: durationSec ?? record.duration,
+        audioUrl,
+        audioPublicId,
+        audioTitle,
+        audioStartSec,
+        audioEndSec,
+        audioDurationSec,
       });
 
       resetStoryComposer();
@@ -1522,7 +1874,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {currentViewedStory.mediaType === 'video' && (
+                  {(currentViewedStory.mediaType === 'video' ||
+                    Boolean(currentViewedStory.audioUrl)) && (
                     <button
                       type="button"
                       onClick={() => setViewerMuted((m) => !m)}
@@ -1574,6 +1927,15 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      const aud = storyAudioRef.current;
+                      if (aud) {
+                        aud.pause();
+                        try {
+                          aud.currentTime = 0;
+                        } catch {
+                          // Ignore
+                        }
+                      }
                       setViewerAuthorId(null);
                       setViewersListOpen(false);
                       setConfirmDeleteStoryId(null);
@@ -1585,7 +1947,102 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   </button>
                 </div>
               </div>
+
+              {currentViewedStory.audioUrl && (
+                <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-white/90">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Music className="w-3.5 h-3.5 text-[#5EEAD4] shrink-0" />
+                    <span className="font-semibold truncate">
+                      {currentViewedStory.audioTitle || 'Music Clip'}
+                    </span>
+                    {typeof currentViewedStory.audioStartSec === 'number' &&
+                      typeof currentViewedStory.audioEndSec === 'number' &&
+                      currentViewedStory.audioEndSec > currentViewedStory.audioStartSec && (
+                        <>
+                          <span aria-hidden="true" className="text-white/50">
+                            ·
+                          </span>
+                          <span className="font-mono-num text-white/75 shrink-0">
+                            {formatAudioTimestamp(currentViewedStory.audioStartSec)}–
+                            {formatAudioTimestamp(currentViewedStory.audioEndSec)}
+                          </span>
+                        </>
+                      )}
+                  </div>
+                  {storyAudioError && (
+                    <span className="text-[10px] font-semibold text-amber-300 shrink-0">
+                      {storyAudioError}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
+
+            {/* Attached Story Audio Player (Hidden, Strictly Trim-Bounded) */}
+            {currentViewedStory.audioUrl && (
+              <audio
+                key={`story-aud-${currentViewedStory.id}`}
+                ref={storyAudioRef}
+                src={currentViewedStory.audioUrl}
+                muted={viewerMuted}
+                preload="auto"
+                playsInline
+                onLoadedMetadata={(e) => {
+                  const aud = e.currentTarget;
+                  const clipStart = Math.max(0, Number(currentViewedStory.audioStartSec) || 0);
+                  try {
+                    aud.currentTime = Math.min(
+                      clipStart,
+                      Math.max(0, (aud.duration || clipStart) - 0.2)
+                    );
+                  } catch {
+                    // Ignore seek errors
+                  }
+                  if (!viewerPaused && !viewersListOpen && !confirmDeleteStoryId) {
+                    void aud.play().catch(() => undefined);
+                  }
+                }}
+                onTimeUpdate={(e) => {
+                  const aud = e.currentTarget;
+                  const clipStart = Math.max(0, Number(currentViewedStory.audioStartSec) || 0);
+                  const hasEnd =
+                    typeof currentViewedStory.audioEndSec === 'number' &&
+                    currentViewedStory.audioEndSec > clipStart;
+                  const clipEnd = hasEnd
+                    ? Math.min(
+                        currentViewedStory.audioEndSec!,
+                        Number.isFinite(aud.duration) && aud.duration > 0
+                          ? aud.duration
+                          : currentViewedStory.audioEndSec!
+                      )
+                    : Number.isFinite(aud.duration) && aud.duration > 0
+                      ? aud.duration
+                      : clipStart + 30;
+                  if (aud.currentTime >= clipEnd - 0.05) {
+                    try {
+                      aud.currentTime = clipStart;
+                    } catch {
+                      // Ignore
+                    }
+                  }
+                }}
+                onEnded={(e) => {
+                  if (viewerPaused || viewersListOpen) return;
+                  const aud = e.currentTarget;
+                  const clipStart = Math.max(0, Number(currentViewedStory.audioStartSec) || 0);
+                  try {
+                    aud.currentTime = clipStart;
+                    void aud.play().catch(() => undefined);
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                onError={() => {
+                  setStoryAudioError('Audio unavailable');
+                }}
+                className="hidden"
+              />
+            )}
 
             {/* Center Story Media + Tap-to-skip Zones */}
             <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
@@ -1773,8 +2230,16 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl overflow-hidden flex flex-col max-h-[90dvh]"
             >
+              <input
+                ref={storyAudioInputRef}
+                type="file"
+                accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac,.opus,.flac,.3gp"
+                className="hidden"
+                onChange={(e) => void handlePickStoryAudio(e)}
+              />
+
               <div className="px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-bold text-[#111b21]">
@@ -1799,20 +2264,35 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
               <div className="p-4 space-y-3 overflow-y-auto">
                 {storyDraftPreviewUrl && (
-                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 max-h-[320px] flex items-center justify-center">
+                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 max-h-[260px] flex items-center justify-center">
                     {storyDraftType === 'video' ? (
                       <video
                         src={storyDraftPreviewUrl}
                         controls
                         playsInline
-                        className="max-h-[320px] w-full object-contain"
+                        className="max-h-[260px] w-full object-contain"
                       />
                     ) : (
                       <img
                         src={storyDraftPreviewUrl}
                         alt="Story preview"
-                        className="max-h-[320px] w-full object-contain"
+                        className="max-h-[260px] w-full object-contain"
                       />
+                    )}
+                    {storyAudioFile && (
+                      <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/65 backdrop-blur-xs px-2.5 py-1 text-[11px] font-semibold text-white max-w-full truncate">
+                          <Music className="w-3.5 h-3.5 text-[#5EEAD4] shrink-0" />
+                          <span className="truncate">{storyAudioTitle || 'Music Clip'}</span>
+                          <span aria-hidden="true" className="text-white/50">
+                            ·
+                          </span>
+                          <span className="font-mono-num shrink-0">
+                            {formatAudioTimestamp(storyAudioStartSec)}–
+                            {formatAudioTimestamp(storyAudioEndSec)}
+                          </span>
+                        </span>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1825,6 +2305,269 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   placeholder="Add a caption (optional)..."
                   className="w-full min-h-[42px] rounded-xl border border-[#D1D5DB] px-3.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
                 />
+
+                {/* Device Music Picker & Clip Trimmer */}
+                {!storyAudioFile ? (
+                  <button
+                    type="button"
+                    disabled={Boolean(storyBusyStage) || storyAudioLoading}
+                    onClick={() => storyAudioInputRef.current?.click()}
+                    className="w-full min-h-[44px] rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#0F4C5C] px-3.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-lg bg-[#0F4C5C]/10 text-[#0F4C5C] flex items-center justify-center shrink-0">
+                        {storyAudioLoading ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Music className="w-4 h-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111b21]">
+                          {storyAudioLoading ? 'Reading audio track...' : 'Add Music'}
+                        </div>
+                        <div className="text-[11px] text-[#667781] truncate">
+                          Pick device audio (.mp3, .m4a, .wav, .ogg) &amp; trim clip
+                        </div>
+                      </div>
+                    </div>
+                    <Plus className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                  </button>
+                ) : (
+                  <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-3 space-y-2.5">
+                    {storyAudioPreviewUrl && (
+                      <audio
+                        ref={storyPreviewAudioRef}
+                        src={storyAudioPreviewUrl}
+                        preload="auto"
+                        onTimeUpdate={(e) => {
+                          const aud = e.currentTarget;
+                          setStoryAudioPreviewTimeSec(aud.currentTime);
+                          if (aud.currentTime >= storyAudioEndSec - 0.05) {
+                            try {
+                              aud.currentTime = storyAudioStartSec;
+                            } catch {
+                              // Ignore
+                            }
+                          }
+                        }}
+                        onPause={() => setStoryAudioPreviewPlaying(false)}
+                        onPlay={() => setStoryAudioPreviewPlaying(true)}
+                        onEnded={() => {
+                          const aud = storyPreviewAudioRef.current;
+                          if (aud) {
+                            try {
+                              aud.currentTime = storyAudioStartSec;
+                            } catch {
+                              // Ignore
+                            }
+                          }
+                          setStoryAudioPreviewPlaying(false);
+                        }}
+                        className="hidden"
+                      />
+                    )}
+
+                    {/* Track Header & Actions */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={handleToggleStoryAudioPreview}
+                          aria-label={
+                            storyAudioPreviewPlaying
+                              ? 'Pause music preview'
+                              : 'Preview selected clip'
+                          }
+                          className="min-h-[40px] min-w-[40px] rounded-full bg-[#0F4C5C] text-white flex items-center justify-center shrink-0 hover:bg-[#0c3e4b] cursor-pointer"
+                        >
+                          {storyAudioPreviewPlaying ? (
+                            <Pause className="w-4 h-4" />
+                          ) : (
+                            <Play className="w-4 h-4 ml-0.5" />
+                          )}
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <input
+                            type="text"
+                            value={storyAudioTitle}
+                            onChange={(e) => setStoryAudioTitle(e.target.value)}
+                            maxLength={120}
+                            aria-label="Track title"
+                            className="w-full bg-transparent text-xs font-bold text-[#111b21] border-b border-transparent focus:border-[#0F4C5C] focus:outline-none truncate"
+                          />
+                          <div className="flex items-center gap-1.5 text-[11px] text-[#667781] font-mono-num">
+                            <span>Total {formatAudioTimestamp(storyAudioDurationSec)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatBytesShort(storyAudioFile.size)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(storyBusyStage)}
+                          onClick={() => storyAudioInputRef.current?.click()}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-[#D1D5DB] bg-white text-[11px] font-semibold text-[#111b21] hover:bg-[#F1F5F9] cursor-pointer"
+                        >
+                          Change
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(storyBusyStage)}
+                          onClick={clearStoryAudio}
+                          aria-label="Remove music"
+                          className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-rose-50 text-rose-600 flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Visual Track Bar Highlighting Selected [Start, End] Clip */}
+                    {storyAudioDurationSec > 0 && (
+                      <div className="space-y-1.5">
+                        <div
+                          onClick={handleTimelineJump}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowRight') {
+                              handleStoryAudioStartChange(storyAudioStartSec + 1);
+                            } else if (e.key === 'ArrowLeft') {
+                              handleStoryAudioStartChange(storyAudioStartSec - 1);
+                            }
+                          }}
+                          aria-label="Tap audio bar to position clip start"
+                          className="relative h-8 rounded-lg bg-[#E2E8F0] overflow-hidden cursor-pointer select-none"
+                        >
+                          {/* Subtle static bar ticks */}
+                          <div
+                            className="absolute inset-y-0 bg-[#0F4C5C]/25 border-x-2 border-[#0F4C5C]"
+                            style={{
+                              left: `${Math.min(100, (storyAudioStartSec / storyAudioDurationSec) * 100)}%`,
+                              width: `${Math.max(
+                                4,
+                                ((storyAudioEndSec - storyAudioStartSec) /
+                                  storyAudioDurationSec) *
+                                  100
+                              )}%`,
+                            }}
+                          />
+                          {storyAudioPreviewPlaying && (
+                            <div
+                              className="absolute inset-y-0 w-0.5 bg-[#0F4C5C]"
+                              style={{
+                                left: `${Math.min(
+                                  100,
+                                  Math.max(0, (storyAudioPreviewTimeSec / storyAudioDurationSec) * 100)
+                                )}%`,
+                              }}
+                            />
+                          )}
+                          <div className="relative z-10 h-full px-2.5 flex items-center justify-between text-[10px] font-mono-num font-bold text-[#0F172A]">
+                            <span>0:00</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Scissors className="w-3 h-3 text-[#0F4C5C]" />
+                              <span>
+                                {formatAudioTimestamp(storyAudioStartSec)} –{' '}
+                                {formatAudioTimestamp(storyAudioEndSec)} ·{' '}
+                                {Math.max(1, Math.round(storyAudioEndSec - storyAudioStartSec))}s
+                              </span>
+                            </span>
+                            <span>{formatAudioTimestamp(storyAudioDurationSec)}</span>
+                          </div>
+                        </div>
+
+                        {/* Start & End Range Sliders */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+                          <label className="block space-y-1">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-[#334155]">
+                              <span>Start</span>
+                              <span className="font-mono-num text-[#0F4C5C]">
+                                {formatAudioTimestamp(storyAudioStartSec)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={Math.max(
+                                0,
+                                Math.round(
+                                  (storyAudioDurationSec -
+                                    Math.min(MIN_STORY_AUDIO_CLIP_SEC, storyAudioDurationSec)) *
+                                    10
+                                ) / 10
+                              )}
+                              step={0.5}
+                              value={storyAudioStartSec}
+                              disabled={Boolean(storyBusyStage) || storyAudioDurationSec <= MIN_STORY_AUDIO_CLIP_SEC}
+                              onChange={(e) =>
+                                handleStoryAudioStartChange(Number(e.target.value))
+                              }
+                              className="w-full accent-[#0F4C5C] h-5 cursor-pointer"
+                            />
+                          </label>
+
+                          <label className="block space-y-1">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-[#334155]">
+                              <span>End (up to 30s)</span>
+                              <span className="font-mono-num text-[#0F4C5C]">
+                                {formatAudioTimestamp(storyAudioEndSec)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={
+                                Math.round(
+                                  Math.min(
+                                    storyAudioDurationSec,
+                                    storyAudioStartSec +
+                                      Math.min(MIN_STORY_AUDIO_CLIP_SEC, storyAudioDurationSec)
+                                  ) * 10
+                                ) / 10
+                              }
+                              max={
+                                Math.round(
+                                  Math.min(
+                                    storyAudioDurationSec,
+                                    storyAudioStartSec + MAX_STORY_AUDIO_CLIP_SEC
+                                  ) * 10
+                                ) / 10
+                              }
+                              step={0.5}
+                              value={storyAudioEndSec}
+                              disabled={Boolean(storyBusyStage) || storyAudioDurationSec <= MIN_STORY_AUDIO_CLIP_SEC}
+                              onChange={(e) =>
+                                handleStoryAudioEndChange(Number(e.target.value))
+                              }
+                              className="w-full accent-[#0F4C5C] h-5 cursor-pointer"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-[#667781]">
+                          <span>
+                            Selected clip:{' '}
+                            <strong className="text-[#111b21] font-mono-num">
+                              {Math.max(1, Math.round(storyAudioEndSec - storyAudioStartSec))}s
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={Boolean(storyBusyStage)}
+                            onClick={() => handleStoryAudioStartChange(0)}
+                            className="inline-flex items-center gap-1 font-semibold text-[#0F4C5C] hover:underline cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reset to 0:00</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {storyBusyStage && (
                   <div className="space-y-1.5">
@@ -1856,7 +2599,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!storyDraftFile || Boolean(storyBusyStage)}
+                    disabled={!storyDraftFile || Boolean(storyBusyStage) || storyAudioLoading}
                     onClick={() => void handlePublishStory()}
                     className="flex-1 min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold hover:bg-[#0c3e4b] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
