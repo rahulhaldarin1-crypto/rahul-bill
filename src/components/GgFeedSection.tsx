@@ -1,25 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Bell,
+  Check,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Clock,
   Eye,
   Heart,
   Image as ImageIcon,
   Loader2,
   MessageCircle,
+  MessageSquare,
   Music,
+  Newspaper,
   Pause,
+  Phone,
   Play,
   Plus,
   RotateCcw,
   Scissors,
   Send,
   Share2,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  UserCheck,
+  UserMinus,
   UserPlus,
+  Users,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -27,9 +39,12 @@ import {
 import {
   Client,
   CustomerChatPeer,
+  GgCallMode,
+  GgConnectionRecord,
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
+  GgNotification,
   GgStory,
   GgStoryMediaType,
 } from '../types/business';
@@ -45,6 +60,7 @@ import {
 } from '../utils/audioTrimmer';
 import {
   dataUrlToFile,
+  formatGgHandle,
   resizeImageFileToDataUrl,
 } from '../utils/calculations';
 import {
@@ -52,8 +68,11 @@ import {
   uploadAudioToCloudinary,
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
+import { formatPeerLastSeen } from '../utils/ggPresence';
 import { compressVideoFile } from '../utils/videoCompressor';
 import { CustomerAvatar } from './CustomerAvatar';
+
+export type GgFeedSubTab = 'feed' | 'friends' | 'videos' | 'notifications';
 
 interface GgFeedSectionProps {
   loggedInCustomer: Client;
@@ -61,11 +80,32 @@ interface GgFeedSectionProps {
   posts: GgFeedPost[];
   peersById: Map<string, CustomerChatPeer>;
   matchedContactsList: CustomerChatPeer[];
+  connections: GgConnectionRecord[];
+  notifications: GgNotification[];
+  busyPeerId: string | null;
+  exactPhoneSearchStatus: 'idle' | 'searching' | 'found' | 'not_found';
+  exactPhoneMatchPeer: CustomerChatPeer | null;
   searchText: string;
+  activeSubTab?: GgFeedSubTab;
+  onSubTabChange?: (tab: GgFeedSubTab) => void;
+  focusPostAction?: {
+    postId: string;
+    openComments?: boolean;
+    nonce: number;
+  } | null;
   closeOverlaysSignal: number;
   onOverlayOpenChange: (hasOpen: boolean) => void;
   onOpenContactsDirectory: () => void;
   onOpenPeerChat: (peer: CustomerChatPeer) => void;
+  onStartPeerCall: (peer: CustomerChatPeer, mode: GgCallMode) => void;
+  onInspectPeerProfile: (peer: CustomerChatPeer) => void;
+  onSendFriendRequest: (peer: CustomerChatPeer) => void;
+  onRespondFriendRequest: (
+    conn: GgConnectionRecord,
+    decision: 'accepted' | 'rejected',
+    peer?: CustomerChatPeer
+  ) => void;
+  onCancelOrRemoveFriend: (conn: GgConnectionRecord, peerName: string) => void;
   onOpenMediaLightbox: (media: {
     url: string;
     type: 'image' | 'video';
@@ -232,18 +272,42 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   posts,
   peersById,
   matchedContactsList,
+  connections,
+  notifications,
+  busyPeerId,
+  exactPhoneSearchStatus,
+  exactPhoneMatchPeer,
   searchText,
+  activeSubTab,
+  onSubTabChange,
+  focusPostAction,
   closeOverlaysSignal,
   onOverlayOpenChange,
   onOpenContactsDirectory,
   onOpenPeerChat,
+  onStartPeerCall,
+  onInspectPeerProfile,
+  onSendFriendRequest,
+  onRespondFriendRequest,
+  onCancelOrRemoveFriend,
   onOpenMediaLightbox,
   onToast,
 }) => {
   const myId = loggedInCustomer.id;
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [internalSubTab, setInternalSubTab] = useState<GgFeedSubTab>('feed');
+  const feedSubTab: GgFeedSubTab = activeSubTab || internalSubTab;
+  const setFeedSubTab = useCallback(
+    (next: GgFeedSubTab) => {
+      setInternalSubTab(next);
+      onSubTabChange?.(next);
+    },
+    [onSubTabChange]
+  );
   const [feedFilter, setFeedFilter] = useState<'all' | 'reels' | 'photos'>('all');
   const [reelsMuted, setReelsMuted] = useState(true);
+  const [confirmRemoveConnId, setConfirmRemoveConnId] = useState<string | null>(null);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
 
   // Story Composer State
   const [storyComposerOpen, setStoryComposerOpen] = useState(false);
@@ -644,6 +708,22 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     storyAudioError,
   ]);
 
+  // Deep-link to post or comments when tapped from Notifications
+  useEffect(() => {
+    if (!focusPostAction?.postId) return;
+    const matched = posts.find((p) => p.id === focusPostAction.postId);
+    if (!matched) return;
+    if (matched.kind === 'reel' || matched.mediaType === 'video') {
+      setFeedSubTab('videos');
+    } else {
+      setFeedSubTab('feed');
+      setFeedFilter('all');
+    }
+    if (focusPostAction.openComments) {
+      setCommentsPost(matched);
+    }
+  }, [focusPostAction?.nonce, focusPostAction?.postId, focusPostAction?.openComments, posts, setFeedSubTab]);
+
   // Filtered Feed Posts (search + All/Reels/Photos)
   const filteredPosts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -658,6 +738,149 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       );
     });
   }, [posts, feedFilter, searchText, resolveAuthorMeta]);
+
+  // Video / Reels Posts for dedicated Top Bar "Videos" tab
+  const filteredVideoPosts = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return posts.filter((post) => {
+      if (post.kind !== 'reel' && post.mediaType !== 'video') return false;
+      if (!q) return true;
+      const meta = resolveAuthorMeta(post.authorId, post.authorName, post.authorAvatar);
+      return (
+        meta.name.toLowerCase().includes(q) ||
+        post.text.toLowerCase().includes(q)
+      );
+    });
+  }, [posts, searchText, resolveAuthorMeta]);
+
+  // Friends & Friend Request categorization
+  const {
+    incomingFriendRequests,
+    outgoingFriendRequests,
+    acceptedFriendItems,
+    discoverableContacts,
+    connectionByPeerId,
+  } = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    const byPeer = new Map<string, GgConnectionRecord>();
+    const incoming: Array<{ conn: GgConnectionRecord; peer: CustomerChatPeer }> = [];
+    const outgoing: Array<{ conn: GgConnectionRecord; peer: CustomerChatPeer }> = [];
+    const accepted: Array<{ conn: GgConnectionRecord; peer: CustomerChatPeer }> = [];
+
+    const buildPeerFromConn = (conn: GgConnectionRecord): CustomerChatPeer => {
+      const isReq = conn.requesterId === myId;
+      const peerId = isReq ? conn.receiverId : conn.requesterId;
+      const known = peersById.get(peerId);
+      if (known) return known;
+      return {
+        id: peerId,
+        name: (isReq ? conn.receiverName : conn.requesterName) || 'Customer',
+        profilePhotoDataUrl: isReq ? conn.receiverAvatar : conn.requesterAvatar,
+      };
+    };
+
+    const matchesQuery = (peer: CustomerChatPeer): boolean => {
+      if (!q) return true;
+      const qDigits = q.replace(/\D/g, '');
+      return (
+        peer.name.toLowerCase().includes(q) ||
+        Boolean(peer.savedContactName?.toLowerCase().includes(q)) ||
+        Boolean(peer.ggHandle?.toLowerCase().includes(q)) ||
+        peer.id.toLowerCase().includes(q) ||
+        Boolean(qDigits.length >= 4 && (peer.phoneTail?.includes(qDigits.slice(-4)) || peer.fullPhone?.includes(qDigits)))
+      );
+    };
+
+    for (const conn of connections) {
+      const otherId = conn.requesterId === myId ? conn.receiverId : conn.requesterId;
+      if (!otherId || otherId === myId) continue;
+      if (conn.status === 'pending' || conn.status === 'accepted') {
+        const existing = byPeer.get(otherId);
+        if (!existing || conn.status === 'accepted') {
+          byPeer.set(otherId, conn);
+        }
+      }
+      const peer = buildPeerFromConn(conn);
+      if (!matchesQuery(peer)) continue;
+      if (conn.status === 'pending') {
+        if (conn.receiverId === myId) {
+          incoming.push({ conn, peer });
+        } else if (conn.requesterId === myId) {
+          outgoing.push({ conn, peer });
+        }
+      } else if (conn.status === 'accepted') {
+        accepted.push({ conn, peer });
+      }
+    }
+
+    accepted.sort((a, b) =>
+      (a.peer.savedContactName || a.peer.name).localeCompare(
+        b.peer.savedContactName || b.peer.name
+      )
+    );
+
+    const discoverable = matchedContactsList.filter((peer) => {
+      if (!peer.id || peer.id === myId) return false;
+      const conn = byPeer.get(peer.id);
+      if (conn && (conn.status === 'accepted' || conn.status === 'pending')) {
+        return false;
+      }
+      return matchesQuery(peer);
+    });
+
+    return {
+      incomingFriendRequests: incoming,
+      outgoingFriendRequests: outgoing,
+      acceptedFriendItems: accepted,
+      discoverableContacts: discoverable,
+      connectionByPeerId: byPeer,
+    };
+  }, [connections, myId, peersById, matchedContactsList, searchText]);
+
+  const incomingRequestCount = useMemo(
+    () =>
+      connections.filter(
+        (c) => c.receiverId === myId && c.status === 'pending'
+      ).length,
+    [connections, myId]
+  );
+
+  // Merge Firestore notifications + pending friend requests fallback
+  const mergedNotifications = useMemo(() => {
+    const existingFriendReqActorIds = new Set(
+      notifications
+        .filter((n) => n.type === 'friend_request' && !n.read)
+        .map((n) => n.actorId)
+    );
+    const pendingExtras: GgNotification[] = [];
+    for (const conn of connections) {
+      if (conn.receiverId === myId && conn.status === 'pending') {
+        if (existingFriendReqActorIds.has(conn.requesterId)) continue;
+        // Skip synthetic duplicate if already present in notifications for the same connectionId
+        if (notifications.some((n) => n.connectionId === conn.id)) continue;
+        pendingExtras.push({
+          id: `pending-req-${conn.id}`,
+          recipientId: myId,
+          actorId: conn.requesterId,
+          actorName: conn.requesterName || 'Customer',
+          actorAvatar: conn.requesterAvatar,
+          type: 'friend_request',
+          connectionId: conn.id,
+          previewText: `${conn.requesterName || 'Someone'} sent you a friend request`,
+          read: false,
+          createdAt: conn.updatedAt || conn.createdAt,
+        });
+      }
+    }
+    return [...pendingExtras, ...notifications].sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+  }, [notifications, connections, myId]);
+
+  const unreadNotificationsCount = useMemo(
+    () => mergedNotifications.filter((n) => !n.read).length,
+    [mergedNotifications]
+  );
 
   // Subscribe to comments when Comments Drawer is open
   useEffect(() => {
@@ -1205,7 +1428,11 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     if (likingPostIds[post.id]) return;
     setLikingPostIds((prev) => ({ ...prev, [post.id]: true }));
     try {
-      await api.toggleGgFeedPostLike(post.id, myId);
+      await api.toggleGgFeedPostLike(post.id, myId, {
+        id: loggedInCustomer.id,
+        name: loggedInCustomer.name,
+        profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+      });
     } catch (err) {
       onToast(formatApiError(err, 'Could not update reaction.'));
     } finally {
@@ -1335,10 +1562,381 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     }
   };
 
+  const handleMarkAllNotificationsRead = async () => {
+    if (markingAllRead) return;
+    setMarkingAllRead(true);
+    try {
+      await api.markAllGgNotificationsRead(myId);
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not clear notification badges.'));
+    } finally {
+      setMarkingAllRead(false);
+    }
+  };
+
+  const handleNotificationTap = async (notif: GgNotification) => {
+    if (!notif.read && !notif.id.startsWith('pending-req-')) {
+      void api.markGgNotificationRead(notif.id);
+    }
+    if (notif.type === 'friend_request' || notif.type === 'friend_accepted') {
+      const peer = peersById.get(notif.actorId) || {
+        id: notif.actorId,
+        name: notif.actorName,
+        profilePhotoDataUrl: notif.actorAvatar,
+      };
+      if (notif.type === 'friend_request') {
+        setFeedSubTab('friends');
+      } else {
+        onInspectPeerProfile(peer);
+      }
+      return;
+    }
+    if (notif.postId) {
+      const targetPost = posts.find((p) => p.id === notif.postId);
+      if (targetPost) {
+        setFeedSubTab(
+          targetPost.kind === 'reel' || targetPost.mediaType === 'video'
+            ? 'videos'
+            : 'feed'
+        );
+        setCommentsPost(targetPost);
+      } else {
+        setFeedSubTab('feed');
+        onToast('This post is no longer available.');
+      }
+    }
+  };
+
+  const renderFriendStatusButton = (peer: CustomerChatPeer, compact = false) => {
+    const conn = connectionByPeerId.get(peer.id);
+    const isBusy = busyPeerId === peer.id;
+
+    if (!conn) {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => onSendFriendRequest(peer)}
+          className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F4C5C] text-white font-bold hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer shrink-0 ${
+            compact ? 'px-2.5 text-[11px]' : 'px-3.5 text-xs'
+          }`}
+        >
+          {isBusy ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <UserPlus className="w-3.5 h-3.5" />
+          )}
+          <span>Add Friend</span>
+        </button>
+      );
+    }
+
+    if (conn.status === 'pending' && conn.requesterId === myId) {
+      return (
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="inline-flex items-center gap-1 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] font-semibold text-[#475569]">
+            <Clock className="w-3 h-3" />
+            <span>Requested</span>
+          </span>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() =>
+              onCancelOrRemoveFriend(conn, peer.savedContactName || peer.name)
+            }
+            className="min-h-[36px] rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-[11px] font-semibold text-[#54656f] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
+      );
+    }
+
+    if (conn.status === 'pending' && conn.receiverId === myId) {
+      return (
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => onRespondFriendRequest(conn, 'accepted', peer)}
+            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 text-[11px] font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>Accept</span>
+          </button>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => onRespondFriendRequest(conn, 'rejected', peer)}
+            className="min-h-[38px] rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-[11px] font-semibold text-[#54656f] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer"
+          >
+            Decline
+          </button>
+        </div>
+      );
+    }
+
+    if (conn.status === 'accepted') {
+      if (confirmRemoveConnId === conn.id) {
+        return (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                setConfirmRemoveConnId(null);
+                onCancelOrRemoveFriend(conn, peer.savedContactName || peer.name);
+              }}
+              className="min-h-[36px] rounded-xl bg-rose-600 px-2.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+            >
+              Confirm
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmRemoveConnId(null)}
+              className="min-h-[36px] rounded-xl border border-[#E5E7EB] px-2 text-[11px] font-semibold text-[#54656f] cursor-pointer"
+            >
+              Keep
+            </button>
+          </div>
+        );
+      }
+
+      return (
+        <button
+          type="button"
+          onClick={() => setConfirmRemoveConnId(conn.id)}
+          className="min-h-[36px] inline-flex items-center gap-1 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 text-[11px] font-bold text-[#047857] hover:bg-[#D1FAE5] cursor-pointer shrink-0"
+        >
+          <UserCheck className="w-3.5 h-3.5" />
+          <span>Friends</span>
+        </button>
+      );
+    }
+
+    return null;
+  };
+
+  const renderPostCard = (post: GgFeedPost, keyPrefix = 'feed') => {
+    const authorMeta = resolveAuthorMeta(
+      post.authorId,
+      post.authorName,
+      post.authorAvatar
+    );
+    const isOwn = post.authorId === myId;
+    const likedByMe = Array.isArray(post.likedByIds)
+      ? post.likedByIds.includes(myId)
+      : false;
+    const likesCount = Number(post.likesCount ?? post.likedByIds?.length) || 0;
+    const commentsCount = Number(post.commentsCount) || 0;
+    const sharesCount = Number(post.sharesCount) || 0;
+    const peerObj = !isOwn ? peersById.get(post.authorId) : undefined;
+
+    return (
+      <article
+        key={`${keyPrefix}-post-${post.id}`}
+        className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs"
+      >
+        {/* Author Header */}
+        <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (peerObj) {
+                onInspectPeerProfile(peerObj);
+              }
+            }}
+            className={`flex items-center gap-2.5 min-w-0 text-left ${
+              peerObj ? 'cursor-pointer' : 'cursor-default'
+            }`}
+          >
+            <CustomerAvatar
+              photoDataUrl={authorMeta.avatar}
+              name={authorMeta.name}
+              size={40}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-sm font-bold text-[#111b21] truncate">
+                  {authorMeta.name}
+                </span>
+                {peerObj?.kycVerified && (
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#047857] shrink-0" />
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-[#667781]">
+                <span>{formatRelativeTime(post.createdAt, nowMs)}</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {post.kind === 'reel'
+                    ? 'Reel Video'
+                    : post.kind === 'photo'
+                      ? 'Photo'
+                      : 'Post'}
+                </span>
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {!isOwn && peerObj && (
+              <button
+                type="button"
+                onClick={() => onOpenPeerChat(peerObj)}
+                aria-label={`Message ${authorMeta.name}`}
+                className="min-h-[36px] rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-[#F0FDFA] px-2.5 text-[11px] font-semibold text-[#0F4C5C] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Chat</span>
+              </button>
+            )}
+            {isOwn && (
+              <div>
+                {confirmDeletePostId === post.id ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={deletingPostId === post.id}
+                      onClick={() => void handleDeletePost(post.id)}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingPostId === post.id ? 'Deleting...' : 'Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePostId(null)}
+                      className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] text-[11px] font-semibold text-[#54656f] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeletePostId(post.id)}
+                    aria-label="Delete post"
+                    className="min-h-[40px] min-w-[40px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Caption / Text */}
+        {post.text && (
+          <p className="px-3.5 pb-2.5 text-sm text-[#111b21] whitespace-pre-wrap break-words leading-relaxed">
+            {post.text}
+          </p>
+        )}
+
+        {/* Media: Photo or Vertical Reel */}
+        {post.mediaUrl && post.kind === 'photo' && (
+          <button
+            type="button"
+            onClick={() =>
+              onOpenMediaLightbox({
+                url: post.mediaUrl!,
+                type: 'image',
+                caption: post.text || authorMeta.name,
+              })
+            }
+            className="block w-full bg-[#F8FAFC] cursor-pointer"
+          >
+            <img
+              src={getOptimizedMediaUrl(post.mediaUrl, 'image')}
+              alt={post.text || `${authorMeta.name} photo`}
+              referrerPolicy="no-referrer"
+              className="w-full max-h-[480px] object-cover"
+            />
+          </button>
+        )}
+
+        {post.mediaUrl && (post.kind === 'reel' || post.mediaType === 'video') && (
+          <div className="px-3 pb-2">
+            <FeedReelPlayer
+              mediaUrl={post.mediaUrl}
+              muted={reelsMuted}
+              durationSec={post.mediaDurationSec}
+              onToggleMute={() => setReelsMuted((m) => !m)}
+            />
+          </div>
+        )}
+
+        {/* Counts Summary */}
+        {(likesCount > 0 || commentsCount > 0 || sharesCount > 0) && (
+          <div className="px-3.5 py-2 flex items-center justify-between text-[11px] font-mono-num text-[#667781] border-t border-[#F1F5F9]">
+            <span>
+              {likesCount > 0
+                ? `${likesCount} ${likesCount === 1 ? 'like' : 'likes'}`
+                : ''}
+            </span>
+            <div className="flex items-center gap-2">
+              {commentsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCommentsPost(post)}
+                  className="hover:underline cursor-pointer"
+                >
+                  {commentsCount} {commentsCount === 1 ? 'comment' : 'comments'}
+                </button>
+              )}
+              {commentsCount > 0 && sharesCount > 0 && (
+                <span aria-hidden="true">·</span>
+              )}
+              {sharesCount > 0 && (
+                <span>
+                  {sharesCount} {sharesCount === 1 ? 'share' : 'shares'}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Like / Comment / Share Action Row */}
+        <div className="grid grid-cols-3 border-t border-[#F1F5F9] px-1.5 py-1">
+          <button
+            type="button"
+            onClick={() => void handleToggleLike(post)}
+            disabled={Boolean(likingPostIds[post.id])}
+            className={`min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              likedByMe ? 'text-rose-600' : 'text-[#54656f]'
+            }`}
+          >
+            <Heart
+              className={`w-4 h-4 ${likedByMe ? 'fill-rose-600 text-rose-600' : ''}`}
+            />
+            <span>{likedByMe ? 'Liked' : 'Like'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCommentsPost(post)}
+            className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>Comment</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSharePost(post)}
+            className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
+          >
+            <Share2 className="w-4 h-4" />
+            <span>Share</span>
+          </button>
+        </div>
+      </article>
+    );
+  };
+
   const canPortal = typeof document !== 'undefined';
 
   return (
-    <div className="p-3 sm:p-4 space-y-3.5 pb-20 max-w-2xl mx-auto">
+    <div className="pb-20 max-w-2xl mx-auto">
       {/* Hidden input for quick Story picking */}
       <input
         ref={storyFileInputRef}
@@ -1348,476 +1946,942 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         onChange={handlePickStoryFile}
       />
 
-      {/* 1. Top Horizontal Stories Row (24-Hour Stories) */}
-      <section aria-label="24-Hour Stories" className="rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-2xs">
-        <div className="flex items-center justify-between gap-2 mb-2.5 px-0.5">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-bold text-[#111b21]">Stories</h2>
-            <span className="text-[11px] text-[#667781]">
-              24h · Contacts only
-            </span>
-          </div>
-          <span className="text-[11px] font-mono-num text-[#667781]">
-            {activeStories.length} active
-          </span>
-        </div>
-
-        <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 snap-x">
-          {/* + Add Story Card */}
-          <button
-            type="button"
-            onClick={() => storyFileInputRef.current?.click()}
-            className="snap-start shrink-0 w-[100px] h-[160px] rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] overflow-hidden flex flex-col hover:border-[#0F4C5C]/50 active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <div className="relative flex-1 w-full bg-[#E2E8F0] overflow-hidden">
-              {loggedInCustomer.profilePhotoDataUrl ? (
-                <img
-                  src={getOptimizedMediaUrl(loggedInCustomer.profilePhotoDataUrl, 'image')}
-                  alt={loggedInCustomer.name}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0F4C5C] to-[#1E293B] text-white text-xl font-bold">
-                  {(loggedInCustomer.name || 'G').slice(0, 1).toUpperCase()}
-                </div>
-              )}
-            </div>
-            <div className="relative bg-white pt-4 pb-2 px-1.5 text-center">
-              <span className="absolute -top-4 left-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[#0F4C5C] text-white border-2 border-white flex items-center justify-center shadow-xs">
-                <Plus className="w-4 h-4" />
-              </span>
-              <span className="block text-[11px] font-bold text-[#111b21] truncate">
-                Add Story
-              </span>
-            </div>
-          </button>
-
-          {/* Current user's active story card if published */}
-          {myStoryGroup && (
-            <button
-              type="button"
-              onClick={() => {
-                setViewerAuthorId(myStoryGroup.authorId);
-                setViewerIndex(0);
-                setViewerProgressPct(0);
-                setViewerPaused(false);
-              }}
-              className="snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 border-2 border-[#0F4C5C] shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left"
-            >
-              {myStoryGroup.stories[0].mediaType === 'video' ? (
-                <video
-                  src={getOptimizedMediaUrl(myStoryGroup.stories[0].mediaUrl, 'video')}
-                  muted
-                  playsInline
-                  preload="metadata"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <img
-                  src={getOptimizedMediaUrl(myStoryGroup.stories[0].mediaUrl, 'image')}
-                  alt="Your Story"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              )}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
-              <div className="absolute top-2 left-2 rounded-full ring-2 ring-[#0F4C5C]">
-                <CustomerAvatar
-                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
-                  name={loggedInCustomer.name}
-                  size={28}
-                />
-              </div>
-              {myStoryGroup.stories.length > 1 && (
-                <span className="absolute top-2 right-2 text-[10px] font-mono-num font-bold text-white bg-black/55 px-1.5 py-0.5 rounded-md">
-                  {myStoryGroup.stories.length}
-                </span>
-              )}
-              <div className="absolute bottom-2 left-2 right-2">
-                <div className="text-[11px] font-bold text-white truncate">
-                  Your Story
-                </div>
-                <div className="text-[10px] text-white/80 font-mono-num">
-                  {myStoryGroup.stories[0].viewCount || 0} views
-                </div>
-              </div>
-            </button>
-          )}
-
-          {/* Active 24h Contact Story Cards */}
-          {contactStoryGroups.map((group) => {
-            const cover = group.stories[group.stories.length - 1];
-            return (
-              <button
-                key={`story-card-${group.authorId}`}
-                type="button"
-                onClick={() => {
-                  setViewerAuthorId(group.authorId);
-                  setViewerIndex(0);
-                  setViewerProgressPct(0);
-                  setViewerPaused(false);
-                }}
-                className={`snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left border-2 ${
-                  group.hasUnseen ? 'border-[#0F4C5C]' : 'border-[#CBD5E1]'
-                }`}
-              >
-                {cover.mediaType === 'video' ? (
-                  <video
-                    src={getOptimizedMediaUrl(cover.mediaUrl, 'video')}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <img
-                    src={getOptimizedMediaUrl(cover.mediaUrl, 'image')}
-                    alt={group.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
-                <div
-                  className={`absolute top-2 left-2 rounded-full ring-2 ${
-                    group.hasUnseen ? 'ring-[#14B8A6]' : 'ring-white/80'
-                  }`}
-                >
-                  <CustomerAvatar
-                    photoDataUrl={group.avatarUrl}
-                    name={group.displayName}
-                    size={28}
-                  />
-                </div>
-                {group.stories.length > 1 && (
-                  <span className="absolute top-2 right-2 text-[10px] font-mono-num font-bold text-white bg-black/55 px-1.5 py-0.5 rounded-md">
-                    {group.stories.length}
-                  </span>
-                )}
-                <div className="absolute bottom-2 left-2 right-2">
-                  <div className="text-[11px] font-bold text-white line-clamp-2 leading-tight">
-                    {group.displayName}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 2. Facebook-Style "What's on your mind?" Composer Box */}
-      <section
-        aria-label="Create post"
-        className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 shadow-2xs"
-      >
-        <div className="flex items-center gap-2.5">
-          <CustomerAvatar
-            photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
-            name={loggedInCustomer.name}
-            size={40}
-          />
-          <button
-            type="button"
-            onClick={() => openPostComposerWithMode('text', false)}
-            className="flex-1 min-h-[44px] rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB]/80 px-4 text-left text-xs sm:text-sm text-[#667781] transition-colors cursor-pointer truncate"
-          >
-            What&apos;s on your mind, {(loggedInCustomer.name || 'Friend').split(' ')[0]}?
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 gap-1.5 border-t border-[#F1F5F9] pt-2.5 mt-3">
-          <button
-            type="button"
-            onClick={() => openPostComposerWithMode('photo', true)}
-            className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
-          >
-            <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Photo</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openPostComposerWithMode('reel', true)}
-            className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
-          >
-            <Clapperboard className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>Reels Video</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => storyFileInputRef.current?.click()}
-            className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
-          >
-            <Sparkles className="w-4 h-4 text-[#0F4C5C] shrink-0" />
-            <span>Story</span>
-          </button>
-        </div>
-      </section>
-
-      {/* 3. Feed Mode Filter Strip */}
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#E5E7EB]">
+      {/* TOP BAR ABOVE FEED: Feed | Friends | Videos | Notifications */}
+      <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-xs border-b border-[#E5E7EB] px-2.5 sm:px-3.5 py-2">
+        <div
+          role="tablist"
+          aria-label="Feed navigation"
+          className="grid grid-cols-4 gap-1 rounded-2xl bg-[#F3F4F6] p-1"
+        >
           {(
             [
-              { id: 'all', label: 'All Feed' },
-              { id: 'reels', label: 'Reels' },
-              { id: 'photos', label: 'Photos' },
+              { id: 'feed', label: 'Feed', icon: Newspaper, badge: 0 },
+              {
+                id: 'friends',
+                label: 'Friends',
+                icon: Users,
+                badge: incomingRequestCount,
+              },
+              { id: 'videos', label: 'Videos', icon: Clapperboard, badge: 0 },
+              {
+                id: 'notifications',
+                label: 'Alerts',
+                icon: Bell,
+                badge: unreadNotificationsCount,
+              },
             ] as const
           ).map((tab) => {
-            const active = feedFilter === tab.id;
+            const Icon = tab.icon;
+            const active = feedSubTab === tab.id;
             return (
               <button
-                key={tab.id}
+                key={`feed-top-${tab.id}`}
                 type="button"
-                onClick={() => setFeedFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFeedSubTab(tab.id)}
+                className={`relative min-h-[40px] rounded-xl px-1.5 flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-[#0F4C5C] text-white'
+                    ? 'bg-white text-[#0F4C5C] shadow-2xs'
                     : 'text-[#54656f] hover:text-[#111b21]'
                 }`}
               >
-                {tab.label}
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+                {tab.badge > 0 && (
+                  <span className="min-w-[17px] h-[17px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
+                    {tab.badge > 99 ? '99+' : tab.badge}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
-
-        <span className="text-[11px] font-mono-num text-[#667781] shrink-0">
-          {filteredPosts.length} {filteredPosts.length === 1 ? 'post' : 'posts'}
-        </span>
       </div>
 
-      {/* 4. Posts & Vertical Reels Feed */}
-      {filteredPosts.length === 0 ? (
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-7 text-center space-y-3">
-          <Clapperboard className="w-9 h-9 text-[#94A3B8] mx-auto" />
-          <div className="text-sm font-bold text-[#111b21]">
-            {feedFilter === 'reels'
-              ? 'No Reels from your contacts yet'
-              : feedFilter === 'photos'
-                ? 'No photo posts from your contacts yet'
-                : 'Your contacts Feed is quiet'}
-          </div>
-          <p className="text-xs text-[#667781] max-w-sm mx-auto leading-relaxed">
-            Share a photo, vertical Reel, or status update above — only you and your saved GG MESSAGE contacts can see each other&apos;s posts and stories.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => openPostComposerWithMode('reel', true)}
-              className="min-h-[40px] rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+      {/* BODY BY ACTIVE TOP TAB */}
+      <div className="p-3 sm:p-4 space-y-3.5">
+        {feedSubTab === 'feed' && (
+          <>
+            {/* 1. Top Horizontal Stories Row (24-Hour Stories) */}
+            <section
+              aria-label="24-Hour Stories"
+              className="rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-2xs"
             >
-              <Clapperboard className="w-3.5 h-3.5" />
-              <span>Post a Reel</span>
-            </button>
-            {matchedContactsList.length === 0 && (
-              <button
-                type="button"
-                onClick={onOpenContactsDirectory}
-                className="min-h-[40px] rounded-xl border border-[#D1D5DB] bg-white px-4 py-2 text-xs font-bold text-[#111b21] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5 text-[#0F4C5C]" />
-                <span>Sync Contacts</span>
-              </button>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="space-y-3.5">
-          {filteredPosts.map((post) => {
-            const authorMeta = resolveAuthorMeta(
-              post.authorId,
-              post.authorName,
-              post.authorAvatar
-            );
-            const isOwn = post.authorId === myId;
-            const likedByMe = Array.isArray(post.likedByIds)
-              ? post.likedByIds.includes(myId)
-              : false;
-            const likesCount = Number(post.likesCount ?? post.likedByIds?.length) || 0;
-            const commentsCount = Number(post.commentsCount) || 0;
-            const sharesCount = Number(post.sharesCount) || 0;
-            const peerObj = !isOwn ? peersById.get(post.authorId) : undefined;
+              <div className="flex items-center justify-between gap-2 mb-2.5 px-0.5">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-bold text-[#111b21]">Stories</h2>
+                  <span className="text-[11px] text-[#667781]">
+                    24h · Contacts only
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono-num text-[#667781]">
+                  {activeStories.length} active
+                </span>
+              </div>
 
-            return (
-              <article
-                key={`feed-post-${post.id}`}
-                className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs"
-              >
-                {/* Author Header */}
-                <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 snap-x">
+                {/* + Add Story Card */}
+                <button
+                  type="button"
+                  onClick={() => storyFileInputRef.current?.click()}
+                  className="snap-start shrink-0 w-[100px] h-[160px] rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] overflow-hidden flex flex-col hover:border-[#0F4C5C]/50 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <div className="relative flex-1 w-full bg-[#E2E8F0] overflow-hidden">
+                    {loggedInCustomer.profilePhotoDataUrl ? (
+                      <img
+                        src={getOptimizedMediaUrl(
+                          loggedInCustomer.profilePhotoDataUrl,
+                          'image'
+                        )}
+                        alt={loggedInCustomer.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0F4C5C] to-[#1E293B] text-white text-xl font-bold">
+                        {(loggedInCustomer.name || 'G').slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+                  <div className="relative bg-white pt-4 pb-2 px-1.5 text-center">
+                    <span className="absolute -top-4 left-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[#0F4C5C] text-white border-2 border-white flex items-center justify-center shadow-xs">
+                      <Plus className="w-4 h-4" />
+                    </span>
+                    <span className="block text-[11px] font-bold text-[#111b21] truncate">
+                      Add Story
+                    </span>
+                  </div>
+                </button>
+
+                {/* Current user's active story card if published */}
+                {myStoryGroup && (
                   <button
                     type="button"
                     onClick={() => {
-                      if (peerObj) onOpenPeerChat(peerObj);
+                      setViewerAuthorId(myStoryGroup.authorId);
+                      setViewerIndex(0);
+                      setViewerProgressPct(0);
+                      setViewerPaused(false);
                     }}
-                    className={`flex items-center gap-2.5 min-w-0 text-left ${
-                      peerObj ? 'cursor-pointer' : 'cursor-default'
-                    }`}
+                    className="snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 border-2 border-[#0F4C5C] shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left"
                   >
-                    <CustomerAvatar
-                      photoDataUrl={authorMeta.avatar}
-                      name={authorMeta.name}
-                      size={40}
-                    />
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#111b21] truncate">
-                        {authorMeta.name}
+                    {myStoryGroup.stories[0].mediaType === 'video' ? (
+                      <video
+                        src={getOptimizedMediaUrl(
+                          myStoryGroup.stories[0].mediaUrl,
+                          'video'
+                        )}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={getOptimizedMediaUrl(
+                          myStoryGroup.stories[0].mediaUrl,
+                          'image'
+                        )}
+                        alt="Your Story"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
+                    <div className="absolute top-2 left-2 rounded-full ring-2 ring-[#0F4C5C]">
+                      <CustomerAvatar
+                        photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                        name={loggedInCustomer.name}
+                        size={28}
+                      />
+                    </div>
+                    {myStoryGroup.stories.length > 1 && (
+                      <span className="absolute top-2 right-2 text-[10px] font-mono-num font-bold text-white bg-black/55 px-1.5 py-0.5 rounded-md">
+                        {myStoryGroup.stories.length}
+                      </span>
+                    )}
+                    <div className="absolute bottom-2 left-2 right-2">
+                      <div className="text-[11px] font-bold text-white truncate">
+                        Your Story
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#667781]">
-                        <span>{formatRelativeTime(post.createdAt, nowMs)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {post.kind === 'reel'
-                            ? 'Reel Video'
-                            : post.kind === 'photo'
-                              ? 'Photo'
-                              : 'Post'}
-                        </span>
+                      <div className="text-[10px] text-white/80 font-mono-num">
+                        {myStoryGroup.stories[0].viewCount || 0} views
                       </div>
                     </div>
                   </button>
+                )}
 
-                  {isOwn && (
-                    <div className="shrink-0">
-                      {confirmDeletePostId === post.id ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={deletingPostId === post.id}
-                            onClick={() => void handleDeletePost(post.id)}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                          >
-                            {deletingPostId === post.id ? 'Deleting...' : 'Delete'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeletePostId(null)}
-                            className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] text-[11px] font-semibold text-[#54656f] cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
+                {/* Active 24h Contact Story Cards */}
+                {contactStoryGroups.map((group) => {
+                  const cover = group.stories[group.stories.length - 1];
+                  return (
+                    <button
+                      key={`story-card-${group.authorId}`}
+                      type="button"
+                      onClick={() => {
+                        setViewerAuthorId(group.authorId);
+                        setViewerIndex(0);
+                        setViewerProgressPct(0);
+                        setViewerPaused(false);
+                      }}
+                      className={`snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left border-2 ${
+                        group.hasUnseen ? 'border-[#0F4C5C]' : 'border-[#CBD5E1]'
+                      }`}
+                    >
+                      {cover.mediaType === 'video' ? (
+                        <video
+                          src={getOptimizedMediaUrl(cover.mediaUrl, 'video')}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="w-full h-full object-cover"
+                        />
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeletePostId(post.id)}
-                          aria-label="Delete post"
-                          className="min-h-[40px] min-w-[40px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <img
+                          src={getOptimizedMediaUrl(cover.mediaUrl, 'image')}
+                          alt={group.displayName}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
                       )}
-                    </div>
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
+                      <div
+                        className={`absolute top-2 left-2 rounded-full ring-2 ${
+                          group.hasUnseen ? 'ring-[#14B8A6]' : 'ring-white/80'
+                        }`}
+                      >
+                        <CustomerAvatar
+                          photoDataUrl={group.avatarUrl}
+                          name={group.displayName}
+                          size={28}
+                        />
+                      </div>
+                      {group.stories.length > 1 && (
+                        <span className="absolute top-2 right-2 text-[10px] font-mono-num font-bold text-white bg-black/55 px-1.5 py-0.5 rounded-md">
+                          {group.stories.length}
+                        </span>
+                      )}
+                      <div className="absolute bottom-2 left-2 right-2">
+                        <div className="text-[11px] font-bold text-white line-clamp-2 leading-tight">
+                          {group.displayName}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 2. Facebook-Style "What's on your mind?" Composer Box */}
+            <section
+              aria-label="Create post"
+              className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 shadow-2xs"
+            >
+              <div className="flex items-center gap-2.5">
+                <CustomerAvatar
+                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                  name={loggedInCustomer.name}
+                  size={40}
+                />
+                <button
+                  type="button"
+                  onClick={() => openPostComposerWithMode('text', false)}
+                  className="flex-1 min-h-[44px] rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB]/80 px-4 text-left text-xs sm:text-sm text-[#667781] transition-colors cursor-pointer truncate"
+                >
+                  What&apos;s on your mind, {(loggedInCustomer.name || 'Friend').split(' ')[0]}?
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 border-t border-[#F1F5F9] pt-2.5 mt-3">
+                <button
+                  type="button"
+                  onClick={() => openPostComposerWithMode('photo', true)}
+                  className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
+                >
+                  <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Photo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPostComposerWithMode('reel', true)}
+                  className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
+                >
+                  <Clapperboard className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>Reels Video</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => storyFileInputRef.current?.click()}
+                  className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                  <span>Story</span>
+                </button>
+              </div>
+            </section>
+
+            {/* 3. Feed Mode Filter Strip */}
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#E5E7EB]">
+                {(
+                  [
+                    { id: 'all', label: 'All Feed' },
+                    { id: 'reels', label: 'Reels' },
+                    { id: 'photos', label: 'Photos' },
+                  ] as const
+                ).map((tab) => {
+                  const active = feedFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setFeedFilter(tab.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#0F4C5C] text-white'
+                          : 'text-[#54656f] hover:text-[#111b21]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span className="text-[11px] font-mono-num text-[#667781] shrink-0">
+                {filteredPosts.length} {filteredPosts.length === 1 ? 'post' : 'posts'}
+              </span>
+            </div>
+
+            {/* 4. Posts & Vertical Reels Feed */}
+            {filteredPosts.length === 0 ? (
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-7 text-center space-y-3">
+                <Clapperboard className="w-9 h-9 text-[#94A3B8] mx-auto" />
+                <div className="text-sm font-bold text-[#111b21]">
+                  {feedFilter === 'reels'
+                    ? 'No Reels from your friends or contacts yet'
+                    : feedFilter === 'photos'
+                      ? 'No photo posts yet'
+                      : 'Your Feed is quiet'}
+                </div>
+                <p className="text-xs text-[#667781] max-w-sm mx-auto leading-relaxed">
+                  Share a photo, vertical Reel, or status update above — only your friends and saved GG MESSAGE contacts appear in your Feed.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openPostComposerWithMode('reel', true)}
+                    className="min-h-[40px] rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Clapperboard className="w-3.5 h-3.5" />
+                    <span>Post a Reel</span>
+                  </button>
+                  {matchedContactsList.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setFeedSubTab('friends')}
+                      className="min-h-[40px] rounded-xl border border-[#D1D5DB] bg-white px-4 py-2 text-xs font-bold text-[#111b21] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                      <span>Find Friends</span>
+                    </button>
                   )}
                 </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {filteredPosts.map((post) => renderPostCard(post, 'feed'))}
+              </div>
+            )}
+          </>
+        )}
 
-                {/* Caption / Text */}
-                {post.text && (
-                  <p className="px-3.5 pb-2.5 text-sm text-[#111b21] whitespace-pre-wrap break-words leading-relaxed">
-                    {post.text}
-                  </p>
-                )}
+        {/* FRIENDS TOP TAB */}
+        {feedSubTab === 'friends' && (
+          <div className="space-y-3.5">
+            {/* Friends Header */}
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
+              <div>
+                <h2 className="text-sm font-bold text-[#111b21]">
+                  Friends &amp; Contacts
+                </h2>
+                <p className="text-[11px] text-[#667781]">
+                  Search by name or exact mobile number to add friends, chat, or call.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenContactsDirectory}
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] px-3 text-xs font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Sync / Import Contacts</span>
+              </button>
+            </div>
 
-                {/* Media: Photo or Vertical Reel */}
-                {post.mediaUrl && post.kind === 'photo' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenMediaLightbox({
-                        url: post.mediaUrl!,
-                        type: 'image',
-                        caption: post.text || authorMeta.name,
-                      })
-                    }
-                    className="block w-full bg-[#F8FAFC] cursor-pointer"
-                  >
-                    <img
-                      src={getOptimizedMediaUrl(post.mediaUrl, 'image')}
-                      alt={post.text || `${authorMeta.name} photo`}
-                      referrerPolicy="no-referrer"
-                      className="w-full max-h-[480px] object-cover"
-                    />
-                  </button>
-                )}
-
-                {post.mediaUrl && post.kind === 'reel' && (
-                  <div className="px-3 pb-2">
-                    <FeedReelPlayer
-                      mediaUrl={post.mediaUrl}
-                      muted={reelsMuted}
-                      durationSec={post.mediaDurationSec}
-                      onToggleMute={() => setReelsMuted((m) => !m)}
-                    />
+            {/* Exact Phone Match Result inside Friends */}
+            {(exactPhoneSearchStatus !== 'idle' || exactPhoneMatchPeer) && (
+              <section className="rounded-2xl border border-[#A7F3D0] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2 bg-[#ECFDF5] text-[11px] font-bold uppercase tracking-wider text-[#047857]">
+                  {exactPhoneSearchStatus === 'searching'
+                    ? 'Searching Exact Phone Number...'
+                    : exactPhoneMatchPeer
+                      ? 'GG MESSAGE Account Found'
+                      : 'Phone Number Lookup'}
+                </div>
+                {exactPhoneSearchStatus === 'searching' ? (
+                  <div className="p-3.5 flex items-center gap-2 text-xs text-[#54656f]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C]" />
+                    <span>Checking registered accounts...</span>
                   </div>
-                )}
+                ) : exactPhoneMatchPeer ? (
+                  <div className="p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onInspectPeerProfile(exactPhoneMatchPeer)}
+                      className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                    >
+                      <CustomerAvatar
+                        photoDataUrl={exactPhoneMatchPeer.profilePhotoDataUrl}
+                        name={
+                          exactPhoneMatchPeer.savedContactName ||
+                          exactPhoneMatchPeer.name
+                        }
+                        size={46}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[#111b21] truncate">
+                          {exactPhoneMatchPeer.savedContactName ||
+                            exactPhoneMatchPeer.name}
+                        </div>
+                        <div className="text-[11px] font-bold text-[#0F4C5C] truncate">
+                          {formatGgHandle(
+                            exactPhoneMatchPeer.ggHandle,
+                            exactPhoneMatchPeer.name,
+                            exactPhoneMatchPeer.id
+                          )}
+                        </div>
+                        {exactPhoneMatchPeer.fullPhone && (
+                          <div className="text-[11px] font-mono-num text-[#667781] truncate">
+                            {exactPhoneMatchPeer.fullPhone}
+                          </div>
+                        )}
+                      </div>
+                    </button>
 
-                {/* Counts Summary (Quiet Unboxed Metadata) */}
-                {(likesCount > 0 || commentsCount > 0 || sharesCount > 0) && (
-                  <div className="px-3.5 py-2 flex items-center justify-between text-[11px] font-mono-num text-[#667781] border-t border-[#F1F5F9]">
-                    <span>
-                      {likesCount > 0
-                        ? `${likesCount} ${likesCount === 1 ? 'like' : 'likes'}`
-                        : ''}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {commentsCount > 0 && (
-                        <span>
-                          {commentsCount}{' '}
-                          {commentsCount === 1 ? 'comment' : 'comments'}
-                        </span>
-                      )}
-                      {commentsCount > 0 && sharesCount > 0 && (
-                        <span aria-hidden="true">·</span>
-                      )}
-                      {sharesCount > 0 && (
-                        <span>
-                          {sharesCount} {sharesCount === 1 ? 'share' : 'shares'}
-                        </span>
-                      )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {renderFriendStatusButton(exactPhoneMatchPeer)}
+                      <button
+                        type="button"
+                        onClick={() => onOpenPeerChat(exactPhoneMatchPeer)}
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#D1D5DB] bg-white px-3 text-xs font-bold text-[#111b21] hover:bg-[#F8FAFC] cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                        <span>Message</span>
+                      </button>
                     </div>
                   </div>
+                ) : (
+                  <div className="p-3.5 text-xs text-[#667781]">
+                    No GG MESSAGE account registered for that number.
+                  </div>
                 )}
+              </section>
+            )}
 
-                {/* Like / Comment / Share Action Row */}
-                <div className="grid grid-cols-3 border-t border-[#F1F5F9] px-1.5 py-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleLike(post)}
-                    disabled={Boolean(likingPostIds[post.id])}
-                    className={`min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                      likedByMe ? 'text-rose-600' : 'text-[#54656f]'
-                    }`}
-                  >
-                    <Heart
-                      className={`w-4 h-4 ${likedByMe ? 'fill-rose-600 text-rose-600' : ''}`}
-                    />
-                    <span>{likedByMe ? 'Liked' : 'Like'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setCommentsPost(post)}
-                    className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                    <span>Comment</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSharePost(post)}
-                    className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
-                  >
-                    <Share2 className="w-4 h-4" />
-                    <span>Share</span>
-                  </button>
+            {/* Incoming Friend Requests */}
+            {incomingFriendRequests.length > 0 && (
+              <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2.5 bg-[#FFF7ED] border-b border-[#FED7AA] flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#9A3412]">
+                    Friend Requests ({incomingFriendRequests.length})
+                  </span>
                 </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
+                <div className="divide-y divide-[#F1F5F9]">
+                  {incomingFriendRequests.map(({ conn, peer }) => {
+                    const displayName = peer.savedContactName || peer.name;
+                    const isBusy = busyPeerId === peer.id;
+                    return (
+                      <div
+                        key={`in-req-${conn.id}`}
+                        className="p-3.5 flex items-center justify-between gap-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onInspectPeerProfile(peer)}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <CustomerAvatar
+                            photoDataUrl={peer.profilePhotoDataUrl}
+                            name={displayName}
+                            size={44}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-[#111b21] truncate">
+                              {displayName}
+                            </div>
+                            <div className="text-[11px] text-[#667781] truncate">
+                              {formatGgHandle(peer.ggHandle, peer.name, peer.id)}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              onRespondFriendRequest(conn, 'accepted', peer)
+                            }
+                            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Confirm</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              onRespondFriendRequest(conn, 'rejected', peer)
+                            }
+                            className="min-h-[38px] rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-[#54656f] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Sent Friend Requests */}
+            {outgoingFriendRequests.length > 0 && (
+              <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E5E7EB]">
+                  <span className="text-xs font-bold text-[#334155]">
+                    Sent Requests ({outgoingFriendRequests.length})
+                  </span>
+                </div>
+                <div className="divide-y divide-[#F1F5F9]">
+                  {outgoingFriendRequests.map(({ conn, peer }) => {
+                    const displayName = peer.savedContactName || peer.name;
+                    return (
+                      <div
+                        key={`out-req-${conn.id}`}
+                        className="p-3.5 flex items-center justify-between gap-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onInspectPeerProfile(peer)}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <CustomerAvatar
+                            photoDataUrl={peer.profilePhotoDataUrl}
+                            name={displayName}
+                            size={42}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-bold text-[#111b21] truncate">
+                              {displayName}
+                            </div>
+                            <div className="text-[11px] text-[#667781] truncate">
+                              Request pending
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyPeerId === peer.id}
+                          onClick={() => onCancelOrRemoveFriend(conn, displayName)}
+                          className="min-h-[38px] rounded-xl border border-[#D1D5DB] bg-white px-3 text-xs font-semibold text-[#54656f] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          Cancel Request
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Your Friends List */}
+            <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
+              <div className="px-3.5 py-2.5 bg-[#F0FDFA] border-b border-[#CCFBF1] flex items-center justify-between">
+                <span className="text-xs font-bold text-[#0F4C5C]">
+                  Your Friends ({acceptedFriendItems.length})
+                </span>
+              </div>
+              {acceptedFriendItems.length === 0 ? (
+                <div className="p-5 text-center text-xs text-[#667781]">
+                  No friends added yet. Tap &ldquo;Add Friend&rdquo; on any contact below or search a phone number above.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F1F5F9]">
+                  {acceptedFriendItems.map(({ conn, peer }) => {
+                    const displayName = peer.savedContactName || peer.name;
+                    const presence = formatPeerLastSeen(peer, nowMs);
+                    return (
+                      <div
+                        key={`friend-row-${conn.id}`}
+                        className="p-3.5 flex items-center justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onInspectPeerProfile(peer)}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <CustomerAvatar
+                            photoDataUrl={peer.profilePhotoDataUrl}
+                            name={displayName}
+                            size={44}
+                            showOnlineDot={presence.online}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="text-sm font-bold text-[#111b21] truncate">
+                                {displayName}
+                              </span>
+                              {peer.kycVerified && (
+                                <ShieldCheck className="w-3.5 h-3.5 text-[#047857] shrink-0" />
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#667781] truncate">
+                              {presence.online
+                                ? 'Active now'
+                                : peer.city || formatGgHandle(peer.ggHandle, peer.name, peer.id)}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenPeerChat(peer)}
+                            aria-label={`Message ${displayName}`}
+                            className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                          >
+                            <MessageSquare className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onStartPeerCall(peer, 'audio')}
+                            aria-label={`Audio call ${displayName}`}
+                            className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                          >
+                            <Phone className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onStartPeerCall(peer, 'video')}
+                            aria-label={`Video call ${displayName}`}
+                            className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                          >
+                            <Video className="w-4 h-4" />
+                          </button>
+                          {confirmRemoveConnId === conn.id ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmRemoveConnId(null);
+                                onCancelOrRemoveFriend(conn, displayName);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-[11px] font-bold text-white cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveConnId(conn.id)}
+                              aria-label={`Unfriend ${displayName}`}
+                              title="Unfriend"
+                              className="w-9 h-9 rounded-full hover:bg-rose-50 text-[#667781] hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                            >
+                              <UserMinus className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Saved Contacts on GG MESSAGE (Not yet Friends) */}
+            {discoverableContacts.length > 0 && (
+              <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E5E7EB]">
+                  <span className="text-xs font-bold text-[#334155]">
+                    Contacts You Can Add ({discoverableContacts.length})
+                  </span>
+                </div>
+                <div className="divide-y divide-[#F1F5F9]">
+                  {discoverableContacts.map((peer) => {
+                    const displayName = peer.savedContactName || peer.name;
+                    return (
+                      <div
+                        key={`disc-peer-${peer.id}`}
+                        className="p-3.5 flex items-center justify-between gap-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onInspectPeerProfile(peer)}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <CustomerAvatar
+                            photoDataUrl={peer.profilePhotoDataUrl}
+                            name={displayName}
+                            size={44}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-[#111b21] truncate">
+                              {displayName}
+                            </div>
+                            <div className="text-[11px] text-[#667781] truncate">
+                              {peer.city || formatGgHandle(peer.ggHandle, peer.name, peer.id)}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {renderFriendStatusButton(peer, true)}
+                          <button
+                            type="button"
+                            onClick={() => onOpenPeerChat(peer)}
+                            aria-label={`Chat with ${displayName}`}
+                            className="min-h-[38px] w-9 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                          >
+                            <MessageSquare className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
+        {/* VIDEOS / REELS TOP TAB */}
+        {feedSubTab === 'videos' && (
+          <div className="space-y-3.5">
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 flex items-center justify-between gap-2 shadow-2xs">
+              <div>
+                <h2 className="text-sm font-bold text-[#111b21]">
+                  Videos &amp; Reels
+                </h2>
+                <p className="text-[11px] text-[#667781]">
+                  Short videos from you, your friends, and saved contacts
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openPostComposerWithMode('reel', true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Post Reel</span>
+              </button>
+            </div>
+
+            {filteredVideoPosts.length === 0 ? (
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-8 text-center space-y-3">
+                <Clapperboard className="w-10 h-10 text-[#94A3B8] mx-auto" />
+                <div className="text-sm font-bold text-[#111b21]">
+                  No Reels videos yet
+                </div>
+                <p className="text-xs text-[#667781] max-w-xs mx-auto">
+                  Upload a vertical short video from your device — it automatically compresses cleanly before sharing.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openPostComposerWithMode('reel', true)}
+                  className="min-h-[42px] rounded-xl bg-[#0F4C5C] px-4 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Clapperboard className="w-4 h-4" />
+                  <span>Create First Reel</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {filteredVideoPosts.map((post) => renderPostCard(post, 'videos'))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* NOTIFICATIONS TOP TAB */}
+        {feedSubTab === 'notifications' && (
+          <div className="space-y-3.5">
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 flex items-center justify-between gap-2 shadow-2xs">
+              <div>
+                <h2 className="text-sm font-bold text-[#111b21]">
+                  Notifications
+                </h2>
+                <p className="text-[11px] text-[#667781]">
+                  Friend requests, likes, and comments from GG MESSAGE
+                </p>
+              </div>
+              {unreadNotificationsCount > 0 && (
+                <button
+                  type="button"
+                  disabled={markingAllRead}
+                  onClick={() => void handleMarkAllNotificationsRead()}
+                  className="min-h-[36px] inline-flex items-center gap-1 rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  <span>{markingAllRead ? 'Clearing...' : 'Mark all read'}</span>
+                </button>
+              )}
+            </div>
+
+            {mergedNotifications.length === 0 ? (
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-8 text-center space-y-2.5">
+                <Bell className="w-9 h-9 text-[#94A3B8] mx-auto" />
+                <div className="text-sm font-bold text-[#111b21]">
+                  You&apos;re all caught up
+                </div>
+                <p className="text-xs text-[#667781] max-w-xs mx-auto">
+                  Friend requests, post likes, and replies will appear here in real time.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white divide-y divide-[#F1F5F9] overflow-hidden shadow-2xs">
+                {mergedNotifications.map((notif) => {
+                  const actorMeta = resolveAuthorMeta(
+                    notif.actorId,
+                    notif.actorName,
+                    notif.actorAvatar
+                  );
+                  const pendingConn =
+                    notif.type === 'friend_request'
+                      ? connections.find(
+                          (c) =>
+                            c.status === 'pending' &&
+                            c.receiverId === myId &&
+                            (c.id === notif.connectionId ||
+                              c.requesterId === notif.actorId)
+                        )
+                      : undefined;
+                  const actorPeer = peersById.get(notif.actorId) || {
+                    id: notif.actorId,
+                    name: actorMeta.name,
+                    profilePhotoDataUrl: actorMeta.avatar,
+                  };
+
+                  return (
+                    <div
+                      key={`notif-${notif.id}`}
+                      className={`p-3.5 transition-colors ${
+                        notif.read ? 'bg-white' : 'bg-[#F0FDFA]/70'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void handleNotificationTap(notif)}
+                          className="flex items-start gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <div className="relative shrink-0">
+                            <CustomerAvatar
+                              photoDataUrl={actorMeta.avatar}
+                              name={actorMeta.name}
+                              size={42}
+                            />
+                            <span
+                              className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full border-2 border-white flex items-center justify-center text-white ${
+                                notif.type === 'post_like'
+                                  ? 'bg-rose-600'
+                                  : notif.type === 'post_comment'
+                                    ? 'bg-sky-600'
+                                    : notif.type === 'friend_accepted'
+                                      ? 'bg-emerald-600'
+                                      : 'bg-[#0F4C5C]'
+                              }`}
+                            >
+                              {notif.type === 'post_like' ? (
+                                <Heart className="w-2.5 h-2.5 fill-white" />
+                              ) : notif.type === 'post_comment' ? (
+                                <MessageCircle className="w-2.5 h-2.5" />
+                              ) : notif.type === 'friend_accepted' ? (
+                                <UserCheck className="w-2.5 h-2.5" />
+                              ) : (
+                                <UserPlus className="w-2.5 h-2.5" />
+                              )}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs sm:text-sm text-[#111b21] leading-snug">
+                              <span className="font-bold">{actorMeta.name}</span>{' '}
+                              <span className="text-[#334155]">
+                                {notif.type === 'friend_request'
+                                  ? 'sent you a friend request.'
+                                  : notif.type === 'friend_accepted'
+                                    ? 'accepted your friend request.'
+                                    : notif.type === 'post_like'
+                                      ? 'liked your post.'
+                                      : 'commented on your post.'}
+                              </span>
+                            </div>
+                            {notif.type === 'post_comment' && notif.previewText && (
+                              <p className="text-[11px] text-[#54656f] truncate mt-0.5">
+                                {notif.previewText}
+                              </p>
+                            )}
+                            <div className="flex items-center gap-2 mt-1 text-[10px] text-[#667781]">
+                              <span>{formatRelativeTime(notif.createdAt, nowMs)}</span>
+                              {!notif.read && (
+                                <span className="w-2 h-2 rounded-full bg-[#0F4C5C]" />
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      </div>
+
+                      {pendingConn && (
+                        <div className="flex items-center gap-2 mt-2.5 pl-[54px]">
+                          <button
+                            type="button"
+                            disabled={busyPeerId === notif.actorId}
+                            onClick={() => {
+                              if (!notif.read && !notif.id.startsWith('pending-req-')) {
+                                void api.markGgNotificationRead(notif.id);
+                              }
+                              onRespondFriendRequest(pendingConn, 'accepted', actorPeer);
+                            }}
+                            className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Accept</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyPeerId === notif.actorId}
+                            onClick={() => {
+                              if (!notif.read && !notif.id.startsWith('pending-req-')) {
+                                void api.markGgNotificationRead(notif.id);
+                              }
+                              onRespondFriendRequest(pendingConn, 'rejected', actorPeer);
+                            }}
+                            className="min-h-[36px] rounded-xl border border-[#D1D5DB] bg-white px-3 text-xs font-semibold text-[#54656f] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* --- PORTAL MODALS --- */}
 

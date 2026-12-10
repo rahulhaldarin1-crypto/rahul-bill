@@ -78,6 +78,11 @@
         "totalCategoryOrders": { "type": "number" },
         "detectedCountry": { "type": "string", "maxLength": 20 },
         "profilePhotoDataUrl": { "type": "string", "maxLength": 1000 },
+        "coverPhotoDataUrl": { "type": "string", "maxLength": 1000 },
+        "bio": { "type": "string", "maxLength": 400 },
+        "workplace": { "type": "string", "maxLength": 120 },
+        "education": { "type": "string", "maxLength": 120 },
+        "hometown": { "type": "string", "maxLength": 120 },
         "ggHandle": { "type": "string", "maxLength": 80 },
         "isOnline": { "type": "boolean" },
         "lastSeen": { "type": "string", "maxLength": 60 },
@@ -623,6 +628,26 @@
         "createdAt": { "type": "string", "maxLength": 60 }
       },
       "required": ["id", "postId", "authorId", "authorName", "text", "createdAt"]
+    },
+    "GgNotification": {
+      "title": "GgNotification",
+      "description": "Real-time social notifications for friend requests, accepted friends, likes, and comments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "recipientId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actorAvatar": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["friend_request", "friend_accepted", "post_like", "post_comment"] },
+        "postId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "postKind": { "type": "string", "enum": ["text", "photo", "reel"] },
+        "connectionId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "previewText": { "type": "string", "maxLength": 300 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "recipientId", "actorId", "actorName", "type", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -729,6 +754,10 @@
     "/gg_feed_posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/GgFeedComment" },
       "description": "Comments on GG MESSAGE Feed posts and Reels."
+    },
+    "/gg_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/GgNotification" },
+      "description": "Real-time activity notifications for GG MESSAGE users."
     }
   }
 }

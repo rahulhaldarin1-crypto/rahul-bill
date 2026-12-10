@@ -37,6 +37,11 @@ service cloud.firestore {
         && data.id is string && data.id.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
         && data.mobile is string && data.mobile.size() >= 0 && data.mobile.size() <= 40
+        && (!('coverPhotoDataUrl' in data) || (data.coverPhotoDataUrl is string && data.coverPhotoDataUrl.size() <= 1000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 400))
+        && (!('workplace' in data) || (data.workplace is string && data.workplace.size() <= 120))
+        && (!('education' in data) || (data.education is string && data.education.size() <= 120))
+        && (!('hometown' in data) || (data.hometown is string && data.hometown.size() <= 120))
         && (!('kycVerified' in data) || data.kycVerified is bool)
         && (!('kycEmail' in data) || (data.kycEmail is string && data.kycEmail.size() <= 160))
         && (!('kycVerifiedAt' in data) || (data.kycVerifiedAt is string && data.kycVerifiedAt.size() <= 60));
@@ -714,6 +719,42 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/gg_feed_posts/$(postId));
         allow delete: if isValidId(postId) && isValidId(commentId);
       }
+    }
+
+    function isValidGgNotification(data) {
+      return data.keys().hasAll(['id', 'recipientId', 'actorId', 'actorName', 'type', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientId', 'actorId', 'actorName', 'actorAvatar', 'type', 'postId', 'postKind', 'connectionId', 'previewText', 'read', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.recipientId)
+        && isValidId(data.actorId)
+        && data.recipientId != data.actorId
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 160
+        && (!('actorAvatar' in data) || (data.actorAvatar is string && data.actorAvatar.size() <= 1000))
+        && data.type in ['friend_request', 'friend_accepted', 'post_like', 'post_comment']
+        && (!('postId' in data) || isValidId(data.postId))
+        && (!('postKind' in data) || data.postKind in ['text', 'photo', 'reel'])
+        && (!('connectionId' in data) || isValidId(data.connectionId))
+        && (!('previewText' in data) || (data.previewText is string && data.previewText.size() <= 300))
+        && data.read is bool
+        && data.createdAt is string && data.createdAt.size() <= 60;
+    }
+
+    match /gg_notifications/{notificationId} {
+      allow list: if true;
+      allow get: if isValidId(notificationId);
+      allow create: if isValidId(notificationId)
+        && isValidGgNotification(request.resource.data)
+        && request.resource.data.id == notificationId
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.recipientId))
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.actorId));
+      allow update: if isValidId(notificationId)
+        && isValidGgNotification(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.recipientId == resource.data.recipientId
+        && request.resource.data.actorId == resource.data.actorId
+        && request.resource.data.type == resource.data.type
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isValidId(notificationId);
     }
 
     match /test/connection {

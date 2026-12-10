@@ -28,6 +28,8 @@ import {
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
+  GgNotification,
+  GgNotificationType,
   GgStory,
   GgStoryMediaType,
   HighlightRequest,
@@ -156,6 +158,13 @@ export const api = {
     );
   },
 
+  updateCustomerCoverPhoto(clientId: string, coverPhotoDataUrl: string) {
+    return firestoreService.updateCustomerCoverPhoto(
+      clientId,
+      coverPhotoDataUrl
+    );
+  },
+
   updateCustomerDisplayProfile(
     clientId: string,
     payload: {
@@ -166,6 +175,11 @@ export const api = {
       city?: string;
       state?: string;
       pinCode?: string;
+      bio?: string;
+      workplace?: string;
+      education?: string;
+      hometown?: string;
+      coverPhotoDataUrl?: string;
     }
   ) {
     return firestoreService.updateCustomerDisplayProfile(clientId, payload);
@@ -1194,6 +1208,10 @@ export const api = {
     return firestoreService.respondGgConnectionRequest(payload);
   },
 
+  cancelOrRemoveGgConnection(connectionId: string, requesterId: string) {
+    return firestoreService.cancelOrRemoveGgConnection(connectionId, requesterId);
+  },
+
   getOrCreateGgChatThread(
     currentCustomer: { id: string; name: string; profilePhotoDataUrl?: string },
     peer: { id: string; name: string; profilePhotoDataUrl?: string }
@@ -1388,8 +1406,12 @@ export const api = {
     return firestoreService.subscribeGgFeedPosts(allowedAuthorIds, onPosts, onError);
   },
 
-  toggleGgFeedPostLike(postId: string, userId: string) {
-    return firestoreService.toggleGgFeedPostLike(postId, userId);
+  toggleGgFeedPostLike(
+    postId: string,
+    userId: string,
+    actor?: { id: string; name: string; profilePhotoDataUrl?: string }
+  ) {
+    return firestoreService.toggleGgFeedPostLike(postId, userId, actor);
   },
 
   incrementGgFeedPostShare(postId: string) {
@@ -1414,6 +1436,38 @@ export const api = {
     text: string
   ) {
     return firestoreService.addGgFeedComment(postId, author, text);
+  },
+
+  createGgNotification(payload: {
+    recipientId: string;
+    actor: { id: string; name: string; profilePhotoDataUrl?: string };
+    type: GgNotificationType;
+    postId?: string;
+    postKind?: GgFeedPostKind;
+    connectionId?: string;
+    previewText?: string;
+  }) {
+    return firestoreService.createGgNotification(payload);
+  },
+
+  subscribeGgNotifications(
+    recipientId: string,
+    onNotifications: (notifications: GgNotification[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgNotifications(
+      recipientId,
+      onNotifications,
+      onError
+    );
+  },
+
+  markGgNotificationRead(notificationId: string) {
+    return firestoreService.markGgNotificationRead(notificationId);
+  },
+
+  markAllGgNotificationsRead(recipientId: string) {
+    return firestoreService.markAllGgNotificationsRead(recipientId);
   },
 };
 

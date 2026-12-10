@@ -340,6 +340,11 @@ export interface Client {
   pinCode: string;
   detectedCountry?: string;
   profilePhotoDataUrl?: string;
+  coverPhotoDataUrl?: string;
+  bio?: string;
+  workplace?: string;
+  education?: string;
+  hometown?: string;
   ggHandle?: string;
   ggBlockedPeerIds?: string[];
   ggMutedPeerIds?: string[];
@@ -976,6 +981,11 @@ export interface CustomerChatPeer {
   fullPhone?: string;
   phoneDigitsList?: string[];
   kycVerified?: boolean;
+  coverPhotoDataUrl?: string;
+  bio?: string;
+  workplace?: string;
+  education?: string;
+  hometown?: string;
 }
 
 export type GgConnectionStatus = 'pending' | 'accepted' | 'rejected';
@@ -1135,4 +1145,23 @@ export interface GgFeedComment {
   createdAt: string;
 }
 
+export type GgNotificationType =
+  | 'friend_request'
+  | 'friend_accepted'
+  | 'post_like'
+  | 'post_comment';
 
+export interface GgNotification {
+  id: string;
+  recipientId: string;
+  actorId: string;
+  actorName: string;
+  actorAvatar?: string;
+  type: GgNotificationType;
+  postId?: string;
+  postKind?: GgFeedPostKind;
+  connectionId?: string;
+  previewText?: string;
+  read: boolean;
+  createdAt: string;
+}

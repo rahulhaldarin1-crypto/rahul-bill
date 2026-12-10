@@ -49,6 +49,8 @@ import {
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
+  GgNotification,
+  GgNotificationType,
   GgStory,
   GgStoryMediaType,
   HighlightRequest,
@@ -200,6 +202,7 @@ const GG_CALL_CALLEE_CANDIDATES_SUBCOL = 'calleeCandidates';
 const GG_STORIES_COL = 'gg_stories';
 const GG_FEED_POSTS_COL = 'gg_feed_posts';
 const GG_FEED_COMMENTS_SUBCOL = 'comments';
+const GG_NOTIFICATIONS_COL = 'gg_notifications';
 const SENT_MAIL_BOX_DOC = 'sent_mail_box';
 const SENT_MAIL_LOCAL_KEY = 'gg_admin_sent_mail_box_v1';
 
@@ -319,6 +322,13 @@ function clientToCustomerChatPeer(
     fullPhone,
     email: resolveClientDisplayEmail(data),
     kycVerified: Boolean(data.kycVerified && data.kycEmail),
+    coverPhotoDataUrl:
+      safeHttpsAvatarUrl(data.coverPhotoDataUrl) ||
+      (String(data.coverPhotoDataUrl || '').trim() || undefined),
+    bio: String(data.bio || '').trim() || undefined,
+    workplace: String(data.workplace || '').trim() || undefined,
+    education: String(data.education || '').trim() || undefined,
+    hometown: String(data.hometown || '').trim() || undefined,
     savedContactName,
     isOnline: Boolean(data.isOnline),
     lastSeen: String(data.lastSeen || '').trim() || undefined,
@@ -2808,6 +2818,31 @@ export const firestoreService = {
     }
   },
 
+  async updateCustomerCoverPhoto(
+    clientId: string,
+    coverPhotoDataUrl: string
+  ): Promise<Client> {
+    const ref = doc(db, CLIENTS_COL, clientId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Customer account not found.');
+      const existing = snap.data() as Client;
+      const now = new Date().toISOString();
+      const updated: Client = stripUndefinedDeep({
+        ...existing,
+        coverPhotoDataUrl: String(coverPhotoDataUrl || '').trim().slice(0, 1000),
+        updatedAt: now,
+      });
+      await setDoc(ref, updated);
+      return sanitizePublicClient(updated);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Customer account not found.') {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${clientId}`);
+    }
+  },
+
   async createGuestGgCustomer(preferredName?: string): Promise<Client> {
     const cleanedName = String(preferredName || '').trim();
     if (cleanedName) {
@@ -3192,6 +3227,11 @@ export const firestoreService = {
       city?: string;
       state?: string;
       pinCode?: string;
+      bio?: string;
+      workplace?: string;
+      education?: string;
+      hometown?: string;
+      coverPhotoDataUrl?: string;
     }
   ): Promise<Client> {
     const ref = doc(db, CLIENTS_COL, clientId);
@@ -3231,20 +3271,40 @@ export const firestoreService = {
         whatsapp: formattedWhatsapp,
         address:
           payload.address !== undefined
-            ? String(payload.address).trim()
+            ? String(payload.address).trim().slice(0, 400)
             : existing.address || '',
         city:
           payload.city !== undefined
-            ? String(payload.city).trim()
+            ? String(payload.city).trim().slice(0, 80)
             : existing.city || '',
         state:
           payload.state !== undefined
-            ? String(payload.state).trim()
+            ? String(payload.state).trim().slice(0, 80)
             : existing.state || '',
         pinCode:
           payload.pinCode !== undefined
-            ? String(payload.pinCode).trim()
+            ? String(payload.pinCode).trim().slice(0, 20)
             : existing.pinCode || '',
+        bio:
+          payload.bio !== undefined
+            ? String(payload.bio).trim().slice(0, 400)
+            : existing.bio || '',
+        workplace:
+          payload.workplace !== undefined
+            ? String(payload.workplace).trim().slice(0, 120)
+            : existing.workplace || '',
+        education:
+          payload.education !== undefined
+            ? String(payload.education).trim().slice(0, 120)
+            : existing.education || '',
+        hometown:
+          payload.hometown !== undefined
+            ? String(payload.hometown).trim().slice(0, 120)
+            : existing.hometown || '',
+        coverPhotoDataUrl:
+          payload.coverPhotoDataUrl !== undefined
+            ? String(payload.coverPhotoDataUrl).trim().slice(0, 1000)
+            : existing.coverPhotoDataUrl,
         updatedAt: now,
       });
       await setDoc(ref, updated);
@@ -9982,6 +10042,13 @@ export const firestoreService = {
         updatedAt: nowIso,
       });
       await setDoc(ref, record);
+      void this.createGgNotification({
+        recipientId: recId,
+        actor: payload.requester,
+        type: 'friend_request',
+        connectionId: connId,
+        previewText: 'Sent you a friend request',
+      });
       return record;
     } catch (error) {
       handleFirestoreError(
@@ -10081,6 +10148,17 @@ export const firestoreService = {
           );
         }
         await batch.commit();
+        void this.createGgNotification({
+          recipientId: existing.requesterId,
+          actor: {
+            id: existing.receiverId,
+            name: existing.receiverName,
+            profilePhotoDataUrl: existing.receiverAvatar,
+          },
+          type: 'friend_accepted',
+          connectionId: connId,
+          previewText: 'Accepted your friend request',
+        });
       } else {
         await setDoc(ref, updated);
       }
@@ -10098,6 +10176,35 @@ export const firestoreService = {
       handleFirestoreError(
         error,
         OperationType.UPDATE,
+        `${GG_CONNECTIONS_COL}/${connId}`
+      );
+    }
+  },
+
+  async cancelOrRemoveGgConnection(
+    connectionId: string,
+    requesterId: string
+  ): Promise<{ ok: boolean }> {
+    const connId = String(connectionId || '').trim();
+    const cleanReq = String(requesterId || '').trim();
+    if (!connId || !cleanReq) return { ok: true };
+    const ref = doc(db, GG_CONNECTIONS_COL, connId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return { ok: true };
+      const existing = snap.data() as GgConnectionRecord;
+      if (!existing.participantIds?.includes(cleanReq)) {
+        throw new Error('You do not have permission to update this connection.');
+      }
+      await deleteDoc(ref);
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('permission')) {
+        throw error;
+      }
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
         `${GG_CONNECTIONS_COL}/${connId}`
       );
     }
@@ -11288,7 +11395,11 @@ export const firestoreService = {
     };
   },
 
-  async toggleGgFeedPostLike(postId: string, userId: string): Promise<void> {
+  async toggleGgFeedPostLike(
+    postId: string,
+    userId: string,
+    actor?: { id: string; name: string; profilePhotoDataUrl?: string }
+  ): Promise<void> {
     const cleanPostId = String(postId || '').trim();
     const cleanUserId = String(userId || '').trim();
     if (!cleanPostId || !cleanUserId) return;
@@ -11307,6 +11418,18 @@ export const firestoreService = {
         likesCount: nextLiked.length,
         updatedAt: new Date().toISOString(),
       });
+      if (!alreadyLiked && post.authorId !== cleanUserId && actor?.id) {
+        void this.createGgNotification({
+          recipientId: post.authorId,
+          actor,
+          type: 'post_like',
+          postId: cleanPostId,
+          postKind: post.kind,
+          previewText:
+            String(post.text || '').trim().slice(0, 140) ||
+            (post.kind === 'reel' ? 'Liked your Reel' : 'Liked your post'),
+        });
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${GG_FEED_POSTS_COL}/${cleanPostId}`);
     }
@@ -11422,6 +11545,24 @@ export const firestoreService = {
         updatedAt: now,
       });
       await batch.commit();
+      try {
+        const postSnap = await getDoc(postRef);
+        if (postSnap.exists()) {
+          const postData = postSnap.data() as GgFeedPost;
+          if (postData.authorId && postData.authorId !== cleanAuthorId) {
+            void this.createGgNotification({
+              recipientId: postData.authorId,
+              actor: author,
+              type: 'post_comment',
+              postId: cleanPostId,
+              postKind: postData.kind,
+              previewText: cleanText.slice(0, 160),
+            });
+          }
+        }
+      } catch {
+        // Non-blocking notification
+      }
       return comment;
     } catch (error) {
       handleFirestoreError(
@@ -11429,6 +11570,111 @@ export const firestoreService = {
         OperationType.CREATE,
         `${GG_FEED_POSTS_COL}/${cleanPostId}/${GG_FEED_COMMENTS_SUBCOL}/${comment.id}`
       );
+    }
+  },
+
+  async createGgNotification(payload: {
+    recipientId: string;
+    actor: { id: string; name: string; profilePhotoDataUrl?: string };
+    type: GgNotificationType;
+    postId?: string;
+    postKind?: GgFeedPostKind;
+    connectionId?: string;
+    previewText?: string;
+  }): Promise<void> {
+    const recipientId = String(payload.recipientId || '').trim();
+    const actorId = sanitizeGgDocIdSegment(payload.actor.id);
+    if (!recipientId || !actorId || recipientId === actorId) return;
+    const notifId = `ntf-${crypto.randomUUID()}`;
+    const record: GgNotification = stripUndefinedDeep({
+      id: notifId,
+      recipientId,
+      actorId,
+      actorName:
+        String(payload.actor.name || 'Customer').trim().slice(0, 160) || 'Customer',
+      actorAvatar: safeHttpsAvatarUrl(payload.actor.profilePhotoDataUrl),
+      type: payload.type,
+      postId: payload.postId ? String(payload.postId).trim() : undefined,
+      postKind: payload.postKind,
+      connectionId: payload.connectionId ? String(payload.connectionId).trim() : undefined,
+      previewText: payload.previewText
+        ? String(payload.previewText).trim().slice(0, 300)
+        : undefined,
+      read: false,
+      createdAt: new Date().toISOString(),
+    });
+    try {
+      await setDoc(doc(db, GG_NOTIFICATIONS_COL, notifId), record);
+    } catch {
+      // Non-blocking social notification creation
+    }
+  },
+
+  subscribeGgNotifications(
+    recipientId: string,
+    onNotifications: (notifications: GgNotification[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanId = String(recipientId || '').trim();
+    if (!cleanId) {
+      onNotifications([]);
+      return () => undefined;
+    }
+    return onSnapshot(
+      query(
+        collection(db, GG_NOTIFICATIONS_COL),
+        where('recipientId', '==', cleanId),
+        limit(80)
+      ),
+      (snap) => {
+        onNotifications(
+          sortDescByCreated(snap.docs.map((d) => d.data() as GgNotification))
+        );
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onNotifications([]);
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.LIST, GG_NOTIFICATIONS_COL);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  async markGgNotificationRead(notificationId: string): Promise<void> {
+    const cleanId = String(notificationId || '').trim();
+    if (!cleanId) return;
+    try {
+      await updateDoc(doc(db, GG_NOTIFICATIONS_COL, cleanId), { read: true });
+    } catch {
+      // Non-blocking
+    }
+  },
+
+  async markAllGgNotificationsRead(recipientId: string): Promise<void> {
+    const cleanId = String(recipientId || '').trim();
+    if (!cleanId) return;
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, GG_NOTIFICATIONS_COL),
+          where('recipientId', '==', cleanId),
+          where('read', '==', false),
+          limit(60)
+        )
+      );
+      if (snap.empty) return;
+      const batch = writeBatch(db);
+      for (const d of snap.docs) {
+        batch.update(d.ref, { read: true });
+      }
+      await batch.commit();
+    } catch {
+      // Non-blocking
     }
   },
 };
