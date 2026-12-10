@@ -606,6 +606,107 @@ service cloud.firestore {
       }
     }
 
+    function isValidGgStory(data) {
+      return data.keys().hasAll(['id', 'authorId', 'authorName', 'mediaType', 'mediaUrl', 'createdAt', 'expiresAt'])
+        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'mediaType', 'mediaUrl', 'cloudinaryPublicId', 'caption', 'durationSec', 'viewedByIds', 'viewCount', 'createdAt', 'expiresAt'])
+        && isValidId(data.id)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
+        && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 1000))
+        && data.mediaType in ['image', 'video']
+        && data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 1000 && data.mediaUrl.matches('^https://.*')
+        && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 300))
+        && (!('caption' in data) || (data.caption is string && data.caption.size() <= 500))
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 60))
+        && (!('viewedByIds' in data) || (data.viewedByIds is list && data.viewedByIds.size() <= 500))
+        && (!('viewCount' in data) || (data.viewCount is number && data.viewCount >= 0))
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.expiresAt is string && data.expiresAt.size() <= 60;
+    }
+
+    match /gg_stories/{storyId} {
+      allow list: if true;
+      allow get: if isValidId(storyId);
+      allow create: if isValidId(storyId)
+        && isValidGgStory(request.resource.data)
+        && request.resource.data.id == storyId
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.authorId));
+      allow update: if isValidId(storyId)
+        && isValidGgStory(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.authorId == resource.data.authorId
+        && request.resource.data.mediaUrl == resource.data.mediaUrl
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.expiresAt == resource.data.expiresAt;
+      allow delete: if isValidId(storyId);
+    }
+
+    function isValidGgFeedPost(data) {
+      return data.keys().hasAll(['id', 'authorId', 'authorName', 'kind', 'text', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'kind', 'text', 'mediaUrl', 'mediaType', 'cloudinaryPublicId', 'mediaWidth', 'mediaHeight', 'mediaBytes', 'mediaDurationSec', 'likedByIds', 'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
+        && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 1000))
+        && data.kind in ['text', 'photo', 'reel']
+        && data.text is string && data.text.size() <= 3000
+        && (data.kind != 'text' || data.text.size() >= 1)
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 1000 && data.mediaUrl.matches('^https://.*')))
+        && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
+        && (!(data.kind in ['photo', 'reel']) || ('mediaUrl' in data && 'mediaType' in data))
+        && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 300))
+        && (!('mediaWidth' in data) || (data.mediaWidth is number && data.mediaWidth >= 0))
+        && (!('mediaHeight' in data) || (data.mediaHeight is number && data.mediaHeight >= 0))
+        && (!('mediaBytes' in data) || (data.mediaBytes is number && data.mediaBytes >= 0))
+        && (!('mediaDurationSec' in data) || (data.mediaDurationSec is number && data.mediaDurationSec >= 0))
+        && (!('likedByIds' in data) || (data.likedByIds is list && data.likedByIds.size() <= 500))
+        && (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0))
+        && (!('commentsCount' in data) || (data.commentsCount is number && data.commentsCount >= 0))
+        && (!('sharesCount' in data) || (data.sharesCount is number && data.sharesCount >= 0))
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.updatedAt is string && data.updatedAt.size() <= 60;
+    }
+
+    function isValidGgFeedComment(data, postId) {
+      return data.keys().hasAll(['id', 'postId', 'authorId', 'authorName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'postId', 'authorId', 'authorName', 'authorAvatar', 'text', 'createdAt'])
+        && isValidId(data.id)
+        && data.postId == postId
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
+        && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 1000))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && data.createdAt is string && data.createdAt.size() <= 60;
+    }
+
+    match /gg_feed_posts/{postId} {
+      allow list: if true;
+      allow get: if isValidId(postId);
+      allow create: if isValidId(postId)
+        && isValidGgFeedPost(request.resource.data)
+        && request.resource.data.id == postId
+        && exists(/databases/$(database)/documents/clients/$(request.resource.data.authorId));
+      allow update: if isValidId(postId)
+        && isValidGgFeedPost(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.authorId == resource.data.authorId
+        && request.resource.data.kind == resource.data.kind
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isValidId(postId);
+
+      match /comments/{commentId} {
+        allow list: if isValidId(postId);
+        allow get: if isValidId(postId) && isValidId(commentId);
+        allow create: if isValidId(postId)
+          && isValidId(commentId)
+          && isValidGgFeedComment(request.resource.data, postId)
+          && request.resource.data.id == commentId
+          && exists(/databases/$(database)/documents/clients/$(request.resource.data.authorId))
+          && existsAfter(/databases/$(database)/documents/gg_feed_posts/$(postId));
+        allow delete: if isValidId(postId) && isValidId(commentId);
+      }
+    }
+
     match /test/connection {
       allow get: if true;
     }

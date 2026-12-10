@@ -55,6 +55,8 @@ export type MediaEntityType =
   | 'seller_profile'
   | 'customer_avatar'
   | 'gg_chat'
+  | 'gg_story'
+  | 'gg_feed'
   | 'branding';
 
 export interface CloudinaryMediaRecord {
@@ -1074,4 +1076,57 @@ export interface GgCallSession {
   createdAt: string;
   updatedAt: string;
 }
+
+export type GgStoryMediaType = 'image' | 'video';
+
+export interface GgStory {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  mediaType: GgStoryMediaType;
+  mediaUrl: string;
+  cloudinaryPublicId?: string;
+  caption?: string;
+  durationSec?: number;
+  viewedByIds?: string[];
+  viewCount?: number;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export type GgFeedPostKind = 'text' | 'photo' | 'reel';
+
+export interface GgFeedPost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  kind: GgFeedPostKind;
+  text: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video';
+  cloudinaryPublicId?: string;
+  mediaWidth?: number;
+  mediaHeight?: number;
+  mediaBytes?: number;
+  mediaDurationSec?: number;
+  likedByIds?: string[];
+  likesCount?: number;
+  commentsCount?: number;
+  sharesCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GgFeedComment {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  text: string;
+  createdAt: string;
+}
+
 

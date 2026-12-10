@@ -25,6 +25,11 @@ import {
   GgChatMessageType,
   GgChatThread,
   GgConnectionRecord,
+  GgFeedComment,
+  GgFeedPost,
+  GgFeedPostKind,
+  GgStory,
+  GgStoryMediaType,
   HighlightRequest,
   HighlightRequestStatus,
   Invoice,
@@ -1326,4 +1331,83 @@ export const api = {
   }) {
     return firestoreService.completePhoneSignInOrRegister(payload);
   },
+
+  createGgStory(payload: {
+    author: { id: string; name: string; profilePhotoDataUrl?: string };
+    mediaType: GgStoryMediaType;
+    mediaUrl: string;
+    cloudinaryPublicId?: string;
+    caption?: string;
+    durationSec?: number;
+  }) {
+    return firestoreService.createGgStory(payload);
+  },
+
+  subscribeGgStories(
+    allowedAuthorIds: string[],
+    onStories: (stories: GgStory[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgStories(allowedAuthorIds, onStories, onError);
+  },
+
+  markGgStoryViewed(storyId: string, viewerId: string) {
+    return firestoreService.markGgStoryViewed(storyId, viewerId);
+  },
+
+  deleteGgStory(storyId: string, requesterId: string) {
+    return firestoreService.deleteGgStory(storyId, requesterId);
+  },
+
+  createGgFeedPost(payload: {
+    author: { id: string; name: string; profilePhotoDataUrl?: string };
+    kind: GgFeedPostKind;
+    text?: string;
+    mediaUrl?: string;
+    mediaType?: 'image' | 'video';
+    cloudinaryPublicId?: string;
+    mediaWidth?: number;
+    mediaHeight?: number;
+    mediaBytes?: number;
+    mediaDurationSec?: number;
+  }) {
+    return firestoreService.createGgFeedPost(payload);
+  },
+
+  subscribeGgFeedPosts(
+    allowedAuthorIds: string[],
+    onPosts: (posts: GgFeedPost[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgFeedPosts(allowedAuthorIds, onPosts, onError);
+  },
+
+  toggleGgFeedPostLike(postId: string, userId: string) {
+    return firestoreService.toggleGgFeedPostLike(postId, userId);
+  },
+
+  incrementGgFeedPostShare(postId: string) {
+    return firestoreService.incrementGgFeedPostShare(postId);
+  },
+
+  deleteGgFeedPost(postId: string, requesterId: string) {
+    return firestoreService.deleteGgFeedPost(postId, requesterId);
+  },
+
+  subscribeGgFeedComments(
+    postId: string,
+    onComments: (comments: GgFeedComment[]) => void,
+    onError: (err: Error) => void
+  ) {
+    return firestoreService.subscribeGgFeedComments(postId, onComments, onError);
+  },
+
+  addGgFeedComment(
+    postId: string,
+    author: { id: string; name: string; profilePhotoDataUrl?: string },
+    text: string
+  ) {
+    return firestoreService.addGgFeedComment(postId, author, text);
+  },
 };
+

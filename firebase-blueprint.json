@@ -554,6 +554,69 @@
         "createdAt": { "type": "string", "maxLength": 60 }
       },
       "required": ["id", "candidate", "senderId", "createdAt"]
+    },
+    "GgStory": {
+      "title": "GgStory",
+      "description": "24-hour photo or short-video story visible to saved/matched GG MESSAGE contacts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "authorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "mediaUrl": { "type": "string", "pattern": "^https://.*", "maxLength": 1000 },
+        "cloudinaryPublicId": { "type": "string", "maxLength": 300 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "durationSec": { "type": "number" },
+        "viewedByIds": { "type": "array" },
+        "viewCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "expiresAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "authorId", "authorName", "mediaType", "mediaUrl", "createdAt", "expiresAt"]
+    },
+    "GgFeedPost": {
+      "title": "GgFeedPost",
+      "description": "Facebook-style Feed post or vertical Reels video scoped to matched GG MESSAGE contacts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "authorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "kind": { "type": "string", "enum": ["text", "photo", "reel"] },
+        "text": { "type": "string", "maxLength": 3000 },
+        "mediaUrl": { "type": "string", "pattern": "^https://.*", "maxLength": 1000 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "cloudinaryPublicId": { "type": "string", "maxLength": 300 },
+        "mediaWidth": { "type": "number" },
+        "mediaHeight": { "type": "number" },
+        "mediaBytes": { "type": "number" },
+        "mediaDurationSec": { "type": "number" },
+        "likedByIds": { "type": "array" },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "authorId", "authorName", "kind", "text", "createdAt", "updatedAt"]
+    },
+    "GgFeedComment": {
+      "title": "GgFeedComment",
+      "description": "Comment on a GG MESSAGE Feed post or Reel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "postId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "authorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "postId", "authorId", "authorName", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -648,6 +711,19 @@
     "/gg_calls/{callId}/calleeCandidates/{candidateId}": {
       "schema": { "$ref": "#/entities/GgCallIceCandidate" },
       "description": "Callee WebRTC ICE candidates."
+    },
+    "/gg_stories/{storyId}": {
+      "schema": { "$ref": "#/entities/GgStory" },
+      "description": "GG MESSAGE 24-hour contact-scoped Stories."
+    },
+    "/gg_feed_posts/{postId}": {
+      "schema": { "$ref": "#/entities/GgFeedPost" },
+      "description": "GG MESSAGE contact-scoped Facebook-style Feed posts and Reels videos."
+    },
+    "/gg_feed_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/GgFeedComment" },
+      "description": "Comments on GG MESSAGE Feed posts and Reels."
     }
   }
 }
+

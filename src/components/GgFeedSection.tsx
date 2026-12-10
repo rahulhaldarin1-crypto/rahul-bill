@@ -1,0 +1,2291 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Clapperboard,
+  Eye,
+  Heart,
+  Image as ImageIcon,
+  Loader2,
+  MessageCircle,
+  Pause,
+  Play,
+  Plus,
+  Send,
+  Share2,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  Client,
+  CustomerChatPeer,
+  GgFeedComment,
+  GgFeedPost,
+  GgFeedPostKind,
+  GgStory,
+  GgStoryMediaType,
+} from '../types/business';
+import { api, formatApiError } from '../utils/api';
+import {
+  dataUrlToFile,
+  resizeImageFileToDataUrl,
+} from '../utils/calculations';
+import {
+  getOptimizedMediaUrl,
+  uploadMediaToCloudinary,
+} from '../utils/cloudinary';
+import { compressVideoFile } from '../utils/videoCompressor';
+import { CustomerAvatar } from './CustomerAvatar';
+
+interface GgFeedSectionProps {
+  loggedInCustomer: Client;
+  stories: GgStory[];
+  posts: GgFeedPost[];
+  peersById: Map<string, CustomerChatPeer>;
+  matchedContactsList: CustomerChatPeer[];
+  searchText: string;
+  closeOverlaysSignal: number;
+  onOverlayOpenChange: (hasOpen: boolean) => void;
+  onOpenContactsDirectory: () => void;
+  onOpenPeerChat: (peer: CustomerChatPeer) => void;
+  onOpenMediaLightbox: (media: {
+    url: string;
+    type: 'image' | 'video';
+    caption?: string;
+  }) => void;
+  onToast: (message: string) => void;
+}
+
+interface StoryAuthorGroup {
+  authorId: string;
+  displayName: string;
+  avatarUrl?: string;
+  stories: GgStory[];
+  hasUnseen: boolean;
+  latestCreatedAt: string;
+}
+
+function formatRelativeTime(iso?: string, nowMs = Date.now()): string {
+  if (!iso) return 'Just now';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 'Just now';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 45) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  const days = Math.floor(diffSec / 86400);
+  if (days < 7) return `${days}d ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+function formatBytesShort(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDurationBadge(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '';
+  const total = Math.round(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+const FeedReelPlayer: React.FC<{
+  mediaUrl: string;
+  muted: boolean;
+  durationSec?: number;
+  onToggleMute: () => void;
+}> = ({ mediaUrl, muted, durationSec, onToggleMute }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (vid) {
+      vid.muted = muted;
+    }
+  }, [muted]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    const vid = videoRef.current;
+    if (!el || !vid || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.62) {
+            void vid
+              .play()
+              .then(() => setIsPlaying(true))
+              .catch(() => setIsPlaying(false));
+          } else {
+            vid.pause();
+            setIsPlaying(false);
+          }
+        }
+      },
+      { threshold: [0.25, 0.65, 0.9] }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [mediaUrl]);
+
+  const handleTogglePlay = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      void vid
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => setIsPlaying(false));
+    } else {
+      vid.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative w-full max-w-[360px] mx-auto aspect-[9/16] max-h-[540px] rounded-2xl overflow-hidden bg-slate-950 shadow-sm"
+    >
+      <video
+        ref={videoRef}
+        src={getOptimizedMediaUrl(mediaUrl, 'video')}
+        loop
+        muted={muted}
+        playsInline
+        preload="metadata"
+        onClick={handleTogglePlay}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        className="w-full h-full object-cover cursor-pointer"
+      />
+
+      {/* Subtle top-left Reels indicator */}
+      <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-1.5 rounded-lg bg-black/55 backdrop-blur-xs px-2.5 py-1 text-[11px] font-semibold text-white">
+        <Clapperboard className="w-3.5 h-3.5" />
+        <span>Reel</span>
+        {durationSec ? (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-num">{formatDurationBadge(durationSec)}</span>
+          </>
+        ) : null}
+      </div>
+
+      {/* Center Play/Pause overlay when paused */}
+      {!isPlaying && (
+        <button
+          type="button"
+          onClick={handleTogglePlay}
+          aria-label="Play reel"
+          className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-xs hover:bg-black/75 transition-colors cursor-pointer"
+        >
+          <Play className="w-7 h-7 fill-white ml-0.5" />
+        </button>
+      )}
+
+      {/* Bottom-right Mute / Unmute */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleMute();
+        }}
+        aria-label={muted ? 'Unmute reel' : 'Mute reel'}
+        className="absolute bottom-3 right-3 min-h-[40px] min-w-[40px] rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
+      >
+        {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+      </button>
+    </div>
+  );
+};
+
+export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
+  loggedInCustomer,
+  stories,
+  posts,
+  peersById,
+  matchedContactsList,
+  searchText,
+  closeOverlaysSignal,
+  onOverlayOpenChange,
+  onOpenContactsDirectory,
+  onOpenPeerChat,
+  onOpenMediaLightbox,
+  onToast,
+}) => {
+  const myId = loggedInCustomer.id;
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [feedFilter, setFeedFilter] = useState<'all' | 'reels' | 'photos'>('all');
+  const [reelsMuted, setReelsMuted] = useState(true);
+
+  // Story Composer State
+  const [storyComposerOpen, setStoryComposerOpen] = useState(false);
+  const [storyDraftFile, setStoryDraftFile] = useState<File | null>(null);
+  const [storyDraftType, setStoryDraftType] = useState<GgStoryMediaType>('image');
+  const [storyDraftPreviewUrl, setStoryDraftPreviewUrl] = useState('');
+  const [storyCaption, setStoryCaption] = useState('');
+  const [storyBusyStage, setStoryBusyStage] = useState<string>('');
+  const [storyBusyPct, setStoryBusyPct] = useState<number>(0);
+  const [storyError, setStoryError] = useState<string>('');
+  const storyFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Story Fullscreen Viewer State
+  const [viewerAuthorId, setViewerAuthorId] = useState<string | null>(null);
+  const [viewerIndex, setViewerIndex] = useState<number>(0);
+  const [viewerPaused, setViewerPaused] = useState(false);
+  const [viewerMuted, setViewerMuted] = useState(false);
+  const [viewerProgressPct, setViewerProgressPct] = useState(0);
+  const [viewerReplyText, setViewerReplyText] = useState('');
+  const [viewerReplySending, setViewerReplySending] = useState(false);
+  const [viewersListOpen, setViewersListOpen] = useState(false);
+  const [confirmDeleteStoryId, setConfirmDeleteStoryId] = useState<string | null>(null);
+  const storyVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Feed Post / Reel Composer State
+  const [postComposerOpen, setPostComposerOpen] = useState(false);
+  const [postDraftKind, setPostDraftKind] = useState<GgFeedPostKind>('text');
+  const [postDraftText, setPostDraftText] = useState('');
+  const [postDraftFile, setPostDraftFile] = useState<File | null>(null);
+  const [postDraftPreviewUrl, setPostDraftPreviewUrl] = useState('');
+  const [postMediaStats, setPostMediaStats] = useState<{
+    originalBytes: number;
+    compressedBytes: number;
+    width?: number;
+    height?: number;
+    durationSec?: number;
+  } | null>(null);
+  const [postBusyStage, setPostBusyStage] = useState('');
+  const [postBusyPct, setPostBusyPct] = useState(0);
+  const [postError, setPostError] = useState('');
+  const postPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const postReelInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Feed Post Interaction States
+  const [likingPostIds, setLikingPostIds] = useState<Record<string, boolean>>({});
+  const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
+  const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+
+  // Comments Drawer State
+  const [commentsPost, setCommentsPost] = useState<GgFeedPost | null>(null);
+  const [commentsList, setCommentsList] = useState<GgFeedComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentInput, setCommentInput] = useState('');
+  const [commentSending, setCommentSending] = useState(false);
+
+  // Share-to-Chat Sheet State
+  const [sharePost, setSharePost] = useState<GgFeedPost | null>(null);
+  const [sharingToPeerId, setSharingToPeerId] = useState<string | null>(null);
+
+  // Periodically refresh nowMs so 24h expiry & relative timestamps stay live
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Notify parent when any Feed modal/viewer is open (for Android back button)
+  const hasAnyOverlayOpen = Boolean(
+    viewerAuthorId || storyComposerOpen || postComposerOpen || commentsPost || sharePost
+  );
+
+  useEffect(() => {
+    onOverlayOpenChange(hasAnyOverlayOpen);
+  }, [hasAnyOverlayOpen, onOverlayOpenChange]);
+
+  // Close all Feed overlays when Android/browser back closes inbox modals
+  useEffect(() => {
+    if (closeOverlaysSignal === 0) return;
+    setViewerAuthorId(null);
+    setViewersListOpen(false);
+    setStoryComposerOpen(false);
+    setPostComposerOpen(false);
+    setCommentsPost(null);
+    setSharePost(null);
+  }, [closeOverlaysSignal]);
+
+  // Clean up object URLs on unmount/change
+  useEffect(() => {
+    return () => {
+      if (storyDraftPreviewUrl) URL.revokeObjectURL(storyDraftPreviewUrl);
+    };
+  }, [storyDraftPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (postDraftPreviewUrl) URL.revokeObjectURL(postDraftPreviewUrl);
+    };
+  }, [postDraftPreviewUrl]);
+
+  const resolveAuthorMeta = useCallback(
+    (authorId: string, fallbackName: string, fallbackAvatar?: string) => {
+      if (authorId === myId) {
+        return {
+          name: loggedInCustomer.name || fallbackName || 'You',
+          avatar: loggedInCustomer.profilePhotoDataUrl || fallbackAvatar,
+        };
+      }
+      const peer = peersById.get(authorId);
+      return {
+        name: peer?.savedContactName || peer?.name || fallbackName || 'Contact',
+        avatar: peer?.profilePhotoDataUrl || fallbackAvatar,
+      };
+    },
+    [myId, loggedInCustomer.name, loggedInCustomer.profilePhotoDataUrl, peersById]
+  );
+
+  // Filter strictly active (unexpired 24h) stories
+  const activeStories = useMemo(() => {
+    const nowIso = new Date(nowMs).toISOString();
+    return stories.filter((s) => String(s.expiresAt || '') > nowIso);
+  }, [stories, nowMs]);
+
+  const { myStoryGroup, contactStoryGroups, allStoryGroups } = useMemo(() => {
+    const byAuthor = new Map<string, GgStory[]>();
+    for (const s of activeStories) {
+      const list = byAuthor.get(s.authorId) || [];
+      list.push(s);
+      byAuthor.set(s.authorId, list);
+    }
+
+    const buildGroup = (authorId: string, list: GgStory[]): StoryAuthorGroup => {
+      const sorted = [...list].sort((a, b) =>
+        String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      );
+      const latest = sorted[sorted.length - 1];
+      const meta = resolveAuthorMeta(authorId, latest.authorName, latest.authorAvatar);
+      const hasUnseen =
+        authorId !== myId &&
+        sorted.some((st) => !(st.viewedByIds || []).includes(myId));
+      return {
+        authorId,
+        displayName: authorId === myId ? 'Your Story' : meta.name,
+        avatarUrl: meta.avatar,
+        stories: sorted,
+        hasUnseen,
+        latestCreatedAt: latest.createdAt,
+      };
+    };
+
+    const mineRaw = byAuthor.get(myId);
+    const mine = mineRaw && mineRaw.length > 0 ? buildGroup(myId, mineRaw) : null;
+
+    const others: StoryAuthorGroup[] = [];
+    for (const [aid, list] of byAuthor.entries()) {
+      if (aid === myId || list.length === 0) continue;
+      others.push(buildGroup(aid, list));
+    }
+
+    others.sort((a, b) => {
+      if (a.hasUnseen !== b.hasUnseen) return a.hasUnseen ? -1 : 1;
+      return String(b.latestCreatedAt).localeCompare(String(a.latestCreatedAt));
+    });
+
+    const combined = mine ? [mine, ...others] : others;
+    return {
+      myStoryGroup: mine,
+      contactStoryGroups: others,
+      allStoryGroups: combined,
+    };
+  }, [activeStories, myId, resolveAuthorMeta]);
+
+  const currentViewerGroupIndex = useMemo(() => {
+    if (!viewerAuthorId) return -1;
+    return allStoryGroups.findIndex((g) => g.authorId === viewerAuthorId);
+  }, [viewerAuthorId, allStoryGroups]);
+
+  const currentViewerGroup =
+    currentViewerGroupIndex >= 0 ? allStoryGroups[currentViewerGroupIndex] : null;
+  const currentViewedStory =
+    currentViewerGroup && currentViewerGroup.stories[viewerIndex]
+      ? currentViewerGroup.stories[viewerIndex]
+      : null;
+
+  // Record view count when opening another user's story
+  useEffect(() => {
+    if (!currentViewedStory || !myId) return;
+    if (currentViewedStory.authorId === myId) return;
+    if ((currentViewedStory.viewedByIds || []).includes(myId)) return;
+    void api.markGgStoryViewed(currentViewedStory.id, myId);
+  }, [currentViewedStory, myId]);
+
+  const advanceViewerNext = useCallback(() => {
+    if (!currentViewerGroup) {
+      setViewerAuthorId(null);
+      return;
+    }
+    if (viewerIndex + 1 < currentViewerGroup.stories.length) {
+      setViewerIndex((i) => i + 1);
+      setViewerProgressPct(0);
+      return;
+    }
+    const nextGroup = allStoryGroups[currentViewerGroupIndex + 1];
+    if (nextGroup) {
+      setViewerAuthorId(nextGroup.authorId);
+      setViewerIndex(0);
+      setViewerProgressPct(0);
+    } else {
+      setViewerAuthorId(null);
+    }
+  }, [currentViewerGroup, viewerIndex, allStoryGroups, currentViewerGroupIndex]);
+
+  const advanceViewerPrev = useCallback(() => {
+    if (!currentViewerGroup) return;
+    if (viewerIndex > 0) {
+      setViewerIndex((i) => i - 1);
+      setViewerProgressPct(0);
+      return;
+    }
+    const prevGroup = allStoryGroups[currentViewerGroupIndex - 1];
+    if (prevGroup) {
+      setViewerAuthorId(prevGroup.authorId);
+      setViewerIndex(Math.max(0, prevGroup.stories.length - 1));
+      setViewerProgressPct(0);
+    }
+  }, [currentViewerGroup, viewerIndex, allStoryGroups, currentViewerGroupIndex]);
+
+  // Story progress bar & auto-advance timer
+  useEffect(() => {
+    if (!currentViewedStory || viewerPaused || viewersListOpen) return;
+
+    if (currentViewedStory.mediaType === 'video') {
+      const tick = window.setInterval(() => {
+        const vid = storyVideoRef.current;
+        if (!vid || !vid.duration || !Number.isFinite(vid.duration)) return;
+        const pct = Math.min(100, (vid.currentTime / vid.duration) * 100);
+        setViewerProgressPct(pct);
+      }, 80);
+      return () => window.clearInterval(tick);
+    }
+
+    const durationMs = 5500;
+    const stepMs = 50;
+    const startAt = Date.now();
+    const timer = window.setInterval(() => {
+      const elapsed = Date.now() - startAt;
+      const pct = Math.min(100, (elapsed / durationMs) * 100);
+      setViewerProgressPct(pct);
+      if (elapsed >= durationMs) {
+        window.clearInterval(timer);
+        advanceViewerNext();
+      }
+    }, stepMs);
+    return () => window.clearInterval(timer);
+  }, [currentViewedStory, viewerPaused, viewersListOpen, advanceViewerNext]);
+
+  // Sync story video play/pause & mute state
+  useEffect(() => {
+    const vid = storyVideoRef.current;
+    if (!vid || !currentViewedStory || currentViewedStory.mediaType !== 'video') return;
+    vid.muted = viewerMuted;
+    if (viewerPaused || viewersListOpen) {
+      vid.pause();
+    } else {
+      void vid.play().catch(() => undefined);
+    }
+  }, [viewerPaused, viewerMuted, viewersListOpen, currentViewedStory]);
+
+  // Filtered Feed Posts (search + All/Reels/Photos)
+  const filteredPosts = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return posts.filter((post) => {
+      if (feedFilter === 'reels' && post.kind !== 'reel') return false;
+      if (feedFilter === 'photos' && post.kind !== 'photo') return false;
+      if (!q) return true;
+      const meta = resolveAuthorMeta(post.authorId, post.authorName, post.authorAvatar);
+      return (
+        meta.name.toLowerCase().includes(q) ||
+        post.text.toLowerCase().includes(q)
+      );
+    });
+  }, [posts, feedFilter, searchText, resolveAuthorMeta]);
+
+  // Subscribe to comments when Comments Drawer is open
+  useEffect(() => {
+    if (!commentsPost) {
+      setCommentsList([]);
+      return undefined;
+    }
+    setCommentsLoading(true);
+    const unsub = api.subscribeGgFeedComments(
+      commentsPost.id,
+      (list) => {
+        setCommentsList(list);
+        setCommentsLoading(false);
+      },
+      () => {
+        setCommentsLoading(false);
+      }
+    );
+    return () => unsub();
+  }, [commentsPost]);
+
+  // --- Story Handlers ---
+  const resetStoryComposer = () => {
+    if (storyDraftPreviewUrl) URL.revokeObjectURL(storyDraftPreviewUrl);
+    setStoryDraftPreviewUrl('');
+    setStoryDraftFile(null);
+    setStoryCaption('');
+    setStoryBusyStage('');
+    setStoryBusyPct(0);
+    setStoryError('');
+  };
+
+  const handlePickStoryFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setStoryError('');
+    const isVideo =
+      file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv)$/i.test(file.name);
+    if (storyDraftPreviewUrl) URL.revokeObjectURL(storyDraftPreviewUrl);
+    setStoryDraftType(isVideo ? 'video' : 'image');
+    setStoryDraftFile(file);
+    setStoryDraftPreviewUrl(URL.createObjectURL(file));
+    setStoryComposerOpen(true);
+  };
+
+  const handlePublishStory = async () => {
+    if (!storyDraftFile || storyBusyStage) return;
+    setStoryError('');
+    try {
+      let uploadFile = storyDraftFile;
+      let durationSec: number | undefined;
+
+      if (storyDraftType === 'image') {
+        setStoryBusyStage('Compressing photo (~80–100KB)...');
+        setStoryBusyPct(20);
+        const compressedDataUrl = await resizeImageFileToDataUrl(storyDraftFile, 1200, {
+          quality: 0.86,
+        });
+        uploadFile = dataUrlToFile(compressedDataUrl, `gg-story-${Date.now()}.jpg`);
+      } else {
+        setStoryBusyStage('Compressing short video...');
+        setStoryBusyPct(10);
+        const compressed = await compressVideoFile(storyDraftFile, {
+          maxDimension: 960,
+          targetMaxBytes: 4 * 1024 * 1024,
+          maxDurationSec: 30,
+          videoBitsPerSecond: 850_000,
+          onProgress: (pct) => setStoryBusyPct(Math.round(pct * 0.55)),
+        });
+        uploadFile = compressed.file;
+        durationSec = compressed.durationSec;
+      }
+
+      setStoryBusyStage('Uploading story...');
+      const record = await uploadMediaToCloudinary(uploadFile, {
+        role: 'customer',
+        appSource: 'glamour-galleria',
+        folder: 'glamour-galleria/gg-stories',
+        relatedEntityType: 'gg_story',
+        uploadedByUid: myId,
+        allowedTypes: [storyDraftType],
+        onProgress: (pct) =>
+          setStoryBusyPct(storyDraftType === 'video' ? 55 + Math.round(pct * 0.45) : pct),
+      });
+
+      setStoryBusyStage('Publishing 24h story...');
+      await api.createGgStory({
+        author: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        mediaType: storyDraftType,
+        mediaUrl: record.secureUrl,
+        cloudinaryPublicId: record.publicId,
+        caption: storyCaption.trim() || undefined,
+        durationSec: durationSec ?? record.duration,
+      });
+
+      resetStoryComposer();
+      setStoryComposerOpen(false);
+      onToast('Your 24-hour story is live for contacts.');
+    } catch (err) {
+      setStoryError(formatApiError(err, 'Could not publish story. Please try again.'));
+    } finally {
+      setStoryBusyStage('');
+      setStoryBusyPct(0);
+    }
+  };
+
+  const handleSendStoryReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentViewedStory || viewerReplySending) return;
+    const clean = viewerReplyText.trim();
+    if (!clean) return;
+    const peer = peersById.get(currentViewedStory.authorId);
+    if (!peer) {
+      onToast('Open contacts to chat with this user.');
+      return;
+    }
+    setViewerReplySending(true);
+    try {
+      const thread = await api.getOrCreateGgChatThread(
+        {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        peer
+      );
+      await api.sendGgChatMessage({
+        threadId: thread.id,
+        sender: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        receiver: peer,
+        type: 'text',
+        text: `Replied to your story: ${clean}`,
+      });
+      setViewerReplyText('');
+      onToast(`Reply sent to ${peer.savedContactName || peer.name}`);
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not send story reply.'));
+    } finally {
+      setViewerReplySending(false);
+    }
+  };
+
+  const handleDeleteViewedStory = async (storyId: string) => {
+    try {
+      await api.deleteGgStory(storyId, myId);
+      setConfirmDeleteStoryId(null);
+      onToast('Story deleted.');
+      if (currentViewerGroup && currentViewerGroup.stories.length <= 1) {
+        setViewerAuthorId(null);
+      } else if (
+        currentViewerGroup &&
+        viewerIndex >= currentViewerGroup.stories.length - 1
+      ) {
+        setViewerIndex((i) => Math.max(0, i - 1));
+      }
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not delete story.'));
+    }
+  };
+
+  // --- Post / Reels Composer Handlers ---
+  const resetPostComposer = () => {
+    if (postDraftPreviewUrl) URL.revokeObjectURL(postDraftPreviewUrl);
+    setPostDraftPreviewUrl('');
+    setPostDraftFile(null);
+    setPostDraftText('');
+    setPostDraftKind('text');
+    setPostMediaStats(null);
+    setPostBusyStage('');
+    setPostBusyPct(0);
+    setPostError('');
+  };
+
+  const openPostComposerWithMode = (mode: GgFeedPostKind, triggerPicker = false) => {
+    resetPostComposer();
+    setPostDraftKind(mode);
+    setPostComposerOpen(true);
+    if (triggerPicker) {
+      window.setTimeout(() => {
+        if (mode === 'photo') postPhotoInputRef.current?.click();
+        if (mode === 'reel') postReelInputRef.current?.click();
+      }, 120);
+    }
+  };
+
+  const handlePickPostPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPostError('');
+    setPostBusyStage('Compressing photo (~80–100KB)...');
+    setPostBusyPct(35);
+    try {
+      const compressedDataUrl = await resizeImageFileToDataUrl(file, 1200, {
+        quality: 0.86,
+      });
+      const compressedFile = dataUrlToFile(
+        compressedDataUrl,
+        `gg-post-${Date.now()}.jpg`
+      );
+      if (postDraftPreviewUrl) URL.revokeObjectURL(postDraftPreviewUrl);
+      setPostDraftKind('photo');
+      setPostDraftFile(compressedFile);
+      setPostDraftPreviewUrl(URL.createObjectURL(compressedFile));
+      setPostMediaStats({
+        originalBytes: file.size,
+        compressedBytes: compressedFile.size,
+      });
+    } catch (err) {
+      setPostError(formatApiError(err, 'Could not compress selected photo.'));
+    } finally {
+      setPostBusyStage('');
+      setPostBusyPct(0);
+    }
+  };
+
+  const handlePickPostReel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPostError('');
+    setPostBusyStage('Compressing Reels video...');
+    setPostBusyPct(8);
+    try {
+      const compressed = await compressVideoFile(file, {
+        maxDimension: 1280,
+        targetMaxBytes: 6.5 * 1024 * 1024,
+        maxDurationSec: 60,
+        videoBitsPerSecond: 1_050_000,
+        onProgress: (pct) => setPostBusyPct(pct),
+      });
+      if (postDraftPreviewUrl) URL.revokeObjectURL(postDraftPreviewUrl);
+      setPostDraftKind('reel');
+      setPostDraftFile(compressed.file);
+      setPostDraftPreviewUrl(URL.createObjectURL(compressed.file));
+      setPostMediaStats({
+        originalBytes: compressed.originalBytes,
+        compressedBytes: compressed.compressedBytes,
+        width: compressed.width,
+        height: compressed.height,
+        durationSec: compressed.durationSec,
+      });
+    } catch (err) {
+      setPostError(formatApiError(err, 'Could not prepare Reels video.'));
+    } finally {
+      setPostBusyStage('');
+      setPostBusyPct(0);
+    }
+  };
+
+  const handlePublishPost = async () => {
+    if (postBusyStage) return;
+    setPostError('');
+
+    if (postDraftKind === 'text' && !postDraftText.trim()) {
+      setPostError("Write something on your mind before posting.");
+      return;
+    }
+    if ((postDraftKind === 'photo' || postDraftKind === 'reel') && !postDraftFile) {
+      setPostError(
+        postDraftKind === 'reel'
+          ? 'Please select a vertical video for your Reel.'
+          : 'Please select a photo to upload.'
+      );
+      return;
+    }
+
+    try {
+      let mediaUrl: string | undefined;
+      let mediaType: 'image' | 'video' | undefined;
+      let cloudinaryPublicId: string | undefined;
+
+      if (postDraftFile && (postDraftKind === 'photo' || postDraftKind === 'reel')) {
+        const expectedType = postDraftKind === 'reel' ? 'video' : 'image';
+        setPostBusyStage(
+          expectedType === 'video' ? 'Uploading Reel video...' : 'Uploading compressed photo...'
+        );
+        setPostBusyPct(10);
+        const record = await uploadMediaToCloudinary(postDraftFile, {
+          role: 'customer',
+          appSource: 'glamour-galleria',
+          folder:
+            postDraftKind === 'reel'
+              ? 'glamour-galleria/gg-reels'
+              : 'glamour-galleria/gg-feed',
+          relatedEntityType: 'gg_feed',
+          uploadedByUid: myId,
+          allowedTypes: [expectedType],
+          onProgress: (pct) => setPostBusyPct(pct),
+        });
+        mediaUrl = record.secureUrl;
+        mediaType = record.resourceType;
+        cloudinaryPublicId = record.publicId;
+      }
+
+      setPostBusyStage('Publishing to Feed...');
+      await api.createGgFeedPost({
+        author: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        kind: postDraftKind,
+        text: postDraftText.trim(),
+        mediaUrl,
+        mediaType,
+        cloudinaryPublicId,
+        mediaWidth: postMediaStats?.width,
+        mediaHeight: postMediaStats?.height,
+        mediaBytes: postMediaStats?.compressedBytes,
+        mediaDurationSec: postMediaStats?.durationSec,
+      });
+
+      resetPostComposer();
+      setPostComposerOpen(false);
+      onToast(
+        postDraftKind === 'reel'
+          ? 'Reel published to your contacts feed.'
+          : 'Post published to your contacts feed.'
+      );
+    } catch (err) {
+      setPostError(formatApiError(err, 'Could not publish post right now.'));
+    } finally {
+      setPostBusyStage('');
+      setPostBusyPct(0);
+    }
+  };
+
+  // --- Post Interaction Handlers ---
+  const handleToggleLike = async (post: GgFeedPost) => {
+    if (likingPostIds[post.id]) return;
+    setLikingPostIds((prev) => ({ ...prev, [post.id]: true }));
+    try {
+      await api.toggleGgFeedPostLike(post.id, myId);
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not update reaction.'));
+    } finally {
+      setLikingPostIds((prev) => {
+        const next = { ...prev };
+        delete next[post.id];
+        return next;
+      });
+    }
+  };
+
+  const handleSendComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentsPost || commentSending) return;
+    const clean = commentInput.trim();
+    if (!clean) return;
+    setCommentSending(true);
+    try {
+      await api.addGgFeedComment(
+        commentsPost.id,
+        {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        clean
+      );
+      setCommentInput('');
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not post comment.'));
+    } finally {
+      setCommentSending(false);
+    }
+  };
+
+  const handleSharePostToPeer = async (peer: CustomerChatPeer) => {
+    if (!sharePost || sharingToPeerId) return;
+    setSharingToPeerId(peer.id);
+    try {
+      const thread = await api.getOrCreateGgChatThread(
+        {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        peer
+      );
+      const authorMeta = resolveAuthorMeta(
+        sharePost.authorId,
+        sharePost.authorName,
+        sharePost.authorAvatar
+      );
+      const caption = sharePost.text
+        ? `${authorMeta.name} posted: ${sharePost.text}`
+        : `Shared ${sharePost.kind === 'reel' ? 'Reel' : 'Post'} from ${authorMeta.name}`;
+
+      await api.sendGgChatMessage({
+        threadId: thread.id,
+        sender: {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        },
+        receiver: peer,
+        type:
+          sharePost.mediaUrl && sharePost.mediaType
+            ? sharePost.mediaType
+            : 'text',
+        text: caption,
+        mediaUrl: sharePost.mediaUrl,
+        mediaType: sharePost.mediaType,
+        cloudinaryPublicId: sharePost.cloudinaryPublicId,
+      });
+      await api.incrementGgFeedPostShare(sharePost.id);
+      setSharePost(null);
+      onToast(`Shared with ${peer.savedContactName || peer.name}.`);
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not share post in chat.'));
+    } finally {
+      setSharingToPeerId(null);
+    }
+  };
+
+  const handleExternalShare = async (post: GgFeedPost) => {
+    const authorMeta = resolveAuthorMeta(post.authorId, post.authorName, post.authorAvatar);
+    const shareText = `${authorMeta.name} on GG MESSAGE${post.text ? `: ${post.text}` : ''}`;
+    const shareUrl = post.mediaUrl || 'https://message.glamourgalleria.top';
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `GG MESSAGE · ${authorMeta.name}`,
+          text: shareText,
+          url: shareUrl,
+        });
+        await api.incrementGgFeedPostShare(post.id);
+        setSharePost(null);
+        return;
+      } catch (err) {
+        const name =
+          err && typeof err === 'object' && 'name' in err
+            ? String((err as { name?: unknown }).name || '')
+            : '';
+        if (name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(`${shareText} — ${shareUrl}`);
+      await api.incrementGgFeedPostShare(post.id);
+      setSharePost(null);
+      onToast('Post link copied to clipboard.');
+    } catch {
+      onToast('Copy or share is unavailable on this browser.');
+    }
+  };
+
+  const handleDeletePost = async (postId: string) => {
+    if (deletingPostId) return;
+    setDeletingPostId(postId);
+    try {
+      await api.deleteGgFeedPost(postId, myId);
+      setConfirmDeletePostId(null);
+      onToast('Post deleted.');
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not delete post.'));
+    } finally {
+      setDeletingPostId(null);
+    }
+  };
+
+  const canPortal = typeof document !== 'undefined';
+
+  return (
+    <div className="p-3 sm:p-4 space-y-3.5 pb-20 max-w-2xl mx-auto">
+      {/* Hidden input for quick Story picking */}
+      <input
+        ref={storyFileInputRef}
+        type="file"
+        accept="image/*,video/*"
+        className="hidden"
+        onChange={handlePickStoryFile}
+      />
+
+      {/* 1. Top Horizontal Stories Row (24-Hour Stories) */}
+      <section aria-label="24-Hour Stories" className="rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-2xs">
+        <div className="flex items-center justify-between gap-2 mb-2.5 px-0.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-bold text-[#111b21]">Stories</h2>
+            <span className="text-[11px] text-[#667781]">
+              24h · Contacts only
+            </span>
+          </div>
+          <span className="text-[11px] font-mono-num text-[#667781]">
+            {activeStories.length} active
+          </span>
+        </div>
+
+        <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 snap-x">
+          {/* + Add Story Card */}
+          <button
+            type="button"
+            onClick={() => storyFileInputRef.current?.click()}
+            className="snap-start shrink-0 w-[100px] h-[160px] rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] overflow-hidden flex flex-col hover:border-[#0F4C5C]/50 active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <div className="relative flex-1 w-full bg-[#E2E8F0] overflow-hidden">
+              {loggedInCustomer.profilePhotoDataUrl ? (
+                <img
+                  src={getOptimizedMediaUrl(loggedInCustomer.profilePhotoDataUrl, 'image')}
+                  alt={loggedInCustomer.name}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0F4C5C] to-[#1E293B] text-white text-xl font-bold">
+                  {(loggedInCustomer.name || 'G').slice(0, 1).toUpperCase()}
+                </div>
+              )}
+            </div>
+            <div className="relative bg-white pt-4 pb-2 px-1.5 text-center">
+              <span className="absolute -top-4 left-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[#0F4C5C] text-white border-2 border-white flex items-center justify-center shadow-xs">
+                <Plus className="w-4 h-4" />
+              </span>
+              <span className="block text-[11px] font-bold text-[#111b21] truncate">
+                Add Story
+              </span>
+            </div>
+          </button>
+
+          {/* Current user's active story card if published */}
+          {myStoryGroup && (
+            <button
+              type="button"
+              onClick={() => {
+                setViewerAuthorId(myStoryGroup.authorId);
+                setViewerIndex(0);
+                setViewerProgressPct(0);
+                setViewerPaused(false);
+              }}
+              className="snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 border-2 border-[#0F4C5C] shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left"
+            >
+              {myStoryGroup.stories[0].mediaType === 'video' ? (
+                <video
+                  src={getOptimizedMediaUrl(myStoryGroup.stories[0].mediaUrl, 'video')}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <img
+                  src={getOptimizedMediaUrl(myStoryGroup.stories[0].mediaUrl, 'image')}
+                  alt="Your Story"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
+              <div className="absolute top-2 left-2 rounded-full ring-2 ring-[#0F4C5C]">
+                <CustomerAvatar
+                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                  name={loggedInCustomer.name}
+                  size={28}
+                />
+              </div>
+              {myStoryGroup.stories.length > 1 && (
+                <span className="absolute top-2 right-2 text-[10px] font-mono-num font-bold text-white bg-black/55 px-1.5 py-0.5 rounded-md">
+                  {myStoryGroup.stories.length}
+                </span>
+              )}
+              <div className="absolute bottom-2 left-2 right-2">
+                <div className="text-[11px] font-bold text-white truncate">
+                  Your Story
+                </div>
+                <div className="text-[10px] text-white/80 font-mono-num">
+                  {myStoryGroup.stories[0].viewCount || 0} views
+                </div>
+              </div>
+            </button>
+          )}
+
+          {/* Active 24h Contact Story Cards */}
+          {contactStoryGroups.map((group) => {
+            const cover = group.stories[group.stories.length - 1];
+            return (
+              <button
+                key={`story-card-${group.authorId}`}
+                type="button"
+                onClick={() => {
+                  setViewerAuthorId(group.authorId);
+                  setViewerIndex(0);
+                  setViewerProgressPct(0);
+                  setViewerPaused(false);
+                }}
+                className={`snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left border-2 ${
+                  group.hasUnseen ? 'border-[#0F4C5C]' : 'border-[#CBD5E1]'
+                }`}
+              >
+                {cover.mediaType === 'video' ? (
+                  <video
+                    src={getOptimizedMediaUrl(cover.mediaUrl, 'video')}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={getOptimizedMediaUrl(cover.mediaUrl, 'image')}
+                    alt={group.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
+                <div
+                  className={`absolute top-2 left-2 rounded-full ring-2 ${
+                    group.hasUnseen ? 'ring-[#14B8A6]' : 'ring-white/80'
+                  }`}
+                >
+                  <CustomerAvatar
+                    photoDataUrl={group.avatarUrl}
+                    name={group.displayName}
+                    size={28}
+                  />
+                </div>
+                {group.stories.length > 1 && (
+                  <span className="absolute top-2 right-2 text-[10px] font-mono-num font-bold text-white bg-black/55 px-1.5 py-0.5 rounded-md">
+                    {group.stories.length}
+                  </span>
+                )}
+                <div className="absolute bottom-2 left-2 right-2">
+                  <div className="text-[11px] font-bold text-white line-clamp-2 leading-tight">
+                    {group.displayName}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2. Facebook-Style "What's on your mind?" Composer Box */}
+      <section
+        aria-label="Create post"
+        className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 shadow-2xs"
+      >
+        <div className="flex items-center gap-2.5">
+          <CustomerAvatar
+            photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+            name={loggedInCustomer.name}
+            size={40}
+          />
+          <button
+            type="button"
+            onClick={() => openPostComposerWithMode('text', false)}
+            className="flex-1 min-h-[44px] rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB]/80 px-4 text-left text-xs sm:text-sm text-[#667781] transition-colors cursor-pointer truncate"
+          >
+            What&apos;s on your mind, {(loggedInCustomer.name || 'Friend').split(' ')[0]}?
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 border-t border-[#F1F5F9] pt-2.5 mt-3">
+          <button
+            type="button"
+            onClick={() => openPostComposerWithMode('photo', true)}
+            className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
+          >
+            <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Photo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openPostComposerWithMode('reel', true)}
+            className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
+          >
+            <Clapperboard className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>Reels Video</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => storyFileInputRef.current?.click()}
+            className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+            <span>Story</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 3. Feed Mode Filter Strip */}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#E5E7EB]">
+          {(
+            [
+              { id: 'all', label: 'All Feed' },
+              { id: 'reels', label: 'Reels' },
+              { id: 'photos', label: 'Photos' },
+            ] as const
+          ).map((tab) => {
+            const active = feedFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFeedFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-[#0F4C5C] text-white'
+                    : 'text-[#54656f] hover:text-[#111b21]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <span className="text-[11px] font-mono-num text-[#667781] shrink-0">
+          {filteredPosts.length} {filteredPosts.length === 1 ? 'post' : 'posts'}
+        </span>
+      </div>
+
+      {/* 4. Posts & Vertical Reels Feed */}
+      {filteredPosts.length === 0 ? (
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-7 text-center space-y-3">
+          <Clapperboard className="w-9 h-9 text-[#94A3B8] mx-auto" />
+          <div className="text-sm font-bold text-[#111b21]">
+            {feedFilter === 'reels'
+              ? 'No Reels from your contacts yet'
+              : feedFilter === 'photos'
+                ? 'No photo posts from your contacts yet'
+                : 'Your contacts Feed is quiet'}
+          </div>
+          <p className="text-xs text-[#667781] max-w-sm mx-auto leading-relaxed">
+            Share a photo, vertical Reel, or status update above — only you and your saved GG MESSAGE contacts can see each other&apos;s posts and stories.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => openPostComposerWithMode('reel', true)}
+              className="min-h-[40px] rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+              <span>Post a Reel</span>
+            </button>
+            {matchedContactsList.length === 0 && (
+              <button
+                type="button"
+                onClick={onOpenContactsDirectory}
+                className="min-h-[40px] rounded-xl border border-[#D1D5DB] bg-white px-4 py-2 text-xs font-bold text-[#111b21] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                <span>Sync Contacts</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3.5">
+          {filteredPosts.map((post) => {
+            const authorMeta = resolveAuthorMeta(
+              post.authorId,
+              post.authorName,
+              post.authorAvatar
+            );
+            const isOwn = post.authorId === myId;
+            const likedByMe = Array.isArray(post.likedByIds)
+              ? post.likedByIds.includes(myId)
+              : false;
+            const likesCount = Number(post.likesCount ?? post.likedByIds?.length) || 0;
+            const commentsCount = Number(post.commentsCount) || 0;
+            const sharesCount = Number(post.sharesCount) || 0;
+            const peerObj = !isOwn ? peersById.get(post.authorId) : undefined;
+
+            return (
+              <article
+                key={`feed-post-${post.id}`}
+                className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs"
+              >
+                {/* Author Header */}
+                <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (peerObj) onOpenPeerChat(peerObj);
+                    }}
+                    className={`flex items-center gap-2.5 min-w-0 text-left ${
+                      peerObj ? 'cursor-pointer' : 'cursor-default'
+                    }`}
+                  >
+                    <CustomerAvatar
+                      photoDataUrl={authorMeta.avatar}
+                      name={authorMeta.name}
+                      size={40}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111b21] truncate">
+                        {authorMeta.name}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#667781]">
+                        <span>{formatRelativeTime(post.createdAt, nowMs)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {post.kind === 'reel'
+                            ? 'Reel Video'
+                            : post.kind === 'photo'
+                              ? 'Photo'
+                              : 'Post'}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+
+                  {isOwn && (
+                    <div className="shrink-0">
+                      {confirmDeletePostId === post.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={deletingPostId === post.id}
+                            onClick={() => void handleDeletePost(post.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingPostId === post.id ? 'Deleting...' : 'Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePostId(null)}
+                            className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] text-[11px] font-semibold text-[#54656f] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeletePostId(post.id)}
+                          aria-label="Delete post"
+                          className="min-h-[40px] min-w-[40px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Caption / Text */}
+                {post.text && (
+                  <p className="px-3.5 pb-2.5 text-sm text-[#111b21] whitespace-pre-wrap break-words leading-relaxed">
+                    {post.text}
+                  </p>
+                )}
+
+                {/* Media: Photo or Vertical Reel */}
+                {post.mediaUrl && post.kind === 'photo' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenMediaLightbox({
+                        url: post.mediaUrl!,
+                        type: 'image',
+                        caption: post.text || authorMeta.name,
+                      })
+                    }
+                    className="block w-full bg-[#F8FAFC] cursor-pointer"
+                  >
+                    <img
+                      src={getOptimizedMediaUrl(post.mediaUrl, 'image')}
+                      alt={post.text || `${authorMeta.name} photo`}
+                      referrerPolicy="no-referrer"
+                      className="w-full max-h-[480px] object-cover"
+                    />
+                  </button>
+                )}
+
+                {post.mediaUrl && post.kind === 'reel' && (
+                  <div className="px-3 pb-2">
+                    <FeedReelPlayer
+                      mediaUrl={post.mediaUrl}
+                      muted={reelsMuted}
+                      durationSec={post.mediaDurationSec}
+                      onToggleMute={() => setReelsMuted((m) => !m)}
+                    />
+                  </div>
+                )}
+
+                {/* Counts Summary (Quiet Unboxed Metadata) */}
+                {(likesCount > 0 || commentsCount > 0 || sharesCount > 0) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between text-[11px] font-mono-num text-[#667781] border-t border-[#F1F5F9]">
+                    <span>
+                      {likesCount > 0
+                        ? `${likesCount} ${likesCount === 1 ? 'like' : 'likes'}`
+                        : ''}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {commentsCount > 0 && (
+                        <span>
+                          {commentsCount}{' '}
+                          {commentsCount === 1 ? 'comment' : 'comments'}
+                        </span>
+                      )}
+                      {commentsCount > 0 && sharesCount > 0 && (
+                        <span aria-hidden="true">·</span>
+                      )}
+                      {sharesCount > 0 && (
+                        <span>
+                          {sharesCount} {sharesCount === 1 ? 'share' : 'shares'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Like / Comment / Share Action Row */}
+                <div className="grid grid-cols-3 border-t border-[#F1F5F9] px-1.5 py-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleLike(post)}
+                    disabled={Boolean(likingPostIds[post.id])}
+                    className={`min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      likedByMe ? 'text-rose-600' : 'text-[#54656f]'
+                    }`}
+                  >
+                    <Heart
+                      className={`w-4 h-4 ${likedByMe ? 'fill-rose-600 text-rose-600' : ''}`}
+                    />
+                    <span>{likedByMe ? 'Liked' : 'Like'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCommentsPost(post)}
+                    className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>Comment</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSharePost(post)}
+                    className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>Share</span>
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* --- PORTAL MODALS --- */}
+
+      {/* A. Full-Screen 24h Story Viewer */}
+      {canPortal &&
+        currentViewerGroup &&
+        currentViewedStory &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Story viewer"
+            className="fixed inset-0 z-[10015] bg-black text-white flex flex-col select-none"
+          >
+            {/* Top multi-segment progress bars */}
+            <div className="shrink-0 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2 z-20 space-y-2.5 bg-gradient-to-b from-black/75 via-black/35 to-transparent">
+              <div className="flex items-center gap-1">
+                {currentViewerGroup.stories.map((st, idx) => {
+                  const pct =
+                    idx < viewerIndex
+                      ? 100
+                      : idx > viewerIndex
+                        ? 0
+                        : viewerProgressPct;
+                  return (
+                    <div
+                      key={`seg-${st.id}`}
+                      className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden"
+                    >
+                      <div
+                        className="h-full bg-white transition-[width] duration-75"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CustomerAvatar
+                    photoDataUrl={currentViewerGroup.avatarUrl}
+                    name={currentViewerGroup.displayName}
+                    size={36}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate">
+                      {currentViewerGroup.displayName}
+                    </div>
+                    <div className="text-[11px] text-white/75">
+                      {formatRelativeTime(currentViewedStory.createdAt, nowMs)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {currentViewedStory.mediaType === 'video' && (
+                    <button
+                      type="button"
+                      onClick={() => setViewerMuted((m) => !m)}
+                      aria-label={viewerMuted ? 'Unmute story' : 'Mute story'}
+                      className="min-h-[40px] min-w-[40px] rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      {viewerMuted ? (
+                        <VolumeX className="w-4 h-4" />
+                      ) : (
+                        <Volume2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setViewerPaused((p) => !p)}
+                    aria-label={viewerPaused ? 'Resume story' : 'Pause story'}
+                    className="min-h-[40px] min-w-[40px] rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                  >
+                    {viewerPaused ? (
+                      <Play className="w-4 h-4" />
+                    ) : (
+                      <Pause className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  {currentViewedStory.authorId === myId && (
+                    confirmDeleteStoryId === currentViewedStory.id ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteViewedStory(currentViewedStory.id)}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 text-[11px] font-bold text-white cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteStoryId(currentViewedStory.id)}
+                        aria-label="Delete story"
+                        className="min-h-[40px] min-w-[40px] rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewerAuthorId(null);
+                      setViewersListOpen(false);
+                      setConfirmDeleteStoryId(null);
+                    }}
+                    aria-label="Close story viewer"
+                    className="min-h-[40px] min-w-[40px] rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Center Story Media + Tap-to-skip Zones */}
+            <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+              {currentViewedStory.mediaType === 'video' ? (
+                <video
+                  key={currentViewedStory.id}
+                  ref={storyVideoRef}
+                  src={getOptimizedMediaUrl(currentViewedStory.mediaUrl, 'video')}
+                  autoPlay
+                  playsInline
+                  muted={viewerMuted}
+                  onEnded={advanceViewerNext}
+                  className="max-h-full max-w-full w-full h-full object-contain"
+                />
+              ) : (
+                <img
+                  key={currentViewedStory.id}
+                  src={getOptimizedMediaUrl(currentViewedStory.mediaUrl, 'image')}
+                  alt={currentViewedStory.caption || currentViewerGroup.displayName}
+                  referrerPolicy="no-referrer"
+                  className="max-h-full max-w-full w-full h-full object-contain"
+                />
+              )}
+
+              {/* Tap Left / Right invisible skip areas */}
+              <button
+                type="button"
+                aria-label="Previous story"
+                onClick={advanceViewerPrev}
+                className="absolute inset-y-0 left-0 w-[30%] z-10 cursor-pointer"
+              />
+              <button
+                type="button"
+                aria-label="Next story"
+                onClick={advanceViewerNext}
+                className="absolute inset-y-0 right-0 w-[70%] z-10 cursor-pointer"
+              />
+
+              {/* Visual desktop prev/next arrows */}
+              <button
+                type="button"
+                aria-label="Previous story"
+                onClick={advanceViewerPrev}
+                className="hidden sm:flex absolute left-4 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 items-center justify-center cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next story"
+                onClick={advanceViewerNext}
+                className="hidden sm:flex absolute right-4 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 items-center justify-center cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+
+              {currentViewedStory.caption && (
+                <div className="pointer-events-none absolute bottom-4 inset-x-4 z-20 text-center">
+                  <span className="inline-block max-w-md rounded-xl bg-black/65 backdrop-blur-xs px-3.5 py-2 text-xs sm:text-sm text-white">
+                    {currentViewedStory.caption}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom View Count & Reply Bar */}
+            <div className="shrink-0 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black/85 via-black/55 to-transparent z-20 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentViewedStory.authorId === myId) {
+                    setViewersListOpen((v) => !v);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-2 text-xs font-mono-num text-white shrink-0 ${
+                  currentViewedStory.authorId === myId ? 'cursor-pointer hover:bg-white/25' : 'cursor-default'
+                }`}
+              >
+                <Eye className="w-4 h-4" />
+                <span>
+                  {Number(currentViewedStory.viewCount ?? currentViewedStory.viewedByIds?.length) || 0}
+                </span>
+              </button>
+
+              {currentViewedStory.authorId !== myId && (
+                <form
+                  onSubmit={(e) => void handleSendStoryReply(e)}
+                  className="flex-1 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={viewerReplyText}
+                    onFocus={() => setViewerPaused(true)}
+                    onBlur={() => setViewerPaused(false)}
+                    onChange={(e) => setViewerReplyText(e.target.value)}
+                    placeholder={`Reply to ${currentViewerGroup.displayName}...`}
+                    className="flex-1 min-h-[40px] rounded-full border border-white/30 bg-white/10 px-3.5 text-xs text-white placeholder:text-white/65 focus:outline-none focus:border-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={viewerReplySending || !viewerReplyText.trim()}
+                    aria-label="Send story reply"
+                    className="min-h-[40px] min-w-[40px] rounded-full bg-[#0F4C5C] text-white flex items-center justify-center cursor-pointer disabled:opacity-50"
+                  >
+                    {viewerReplySending ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* Story Viewers Sheet (Own Story) */}
+            {viewersListOpen && currentViewedStory.authorId === myId && (
+              <div
+                onClick={() => setViewersListOpen(false)}
+                className="absolute inset-0 z-30 bg-black/60 flex items-end justify-center"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-md max-h-[55dvh] rounded-t-3xl bg-white text-[#111b21] flex flex-col overflow-hidden"
+                >
+                  <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
+                    <span className="text-sm font-bold">
+                      Viewed by {(currentViewedStory.viewedByIds || []).length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setViewersListOpen(false)}
+                      className="w-8 h-8 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto divide-y divide-[#F1F5F9]">
+                    {(currentViewedStory.viewedByIds || []).length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#667781]">
+                        No views yet. Contacts who open your 24-hour story will appear here.
+                      </div>
+                    ) : (
+                      (currentViewedStory.viewedByIds || []).map((vid) => {
+                        const meta = resolveAuthorMeta(vid, 'Contact');
+                        return (
+                          <div
+                            key={`viewer-${vid}`}
+                            className="px-4 py-2.5 flex items-center gap-2.5"
+                          >
+                            <CustomerAvatar
+                              photoDataUrl={meta.avatar}
+                              name={meta.name}
+                              size={36}
+                            />
+                            <span className="text-xs font-bold text-[#111b21] truncate">
+                              {meta.name}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
+
+      {/* B. Add 24h Story Modal */}
+      {canPortal &&
+        storyComposerOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add 24-hour story"
+            onClick={() => {
+              if (!storyBusyStage) {
+                resetStoryComposer();
+                setStoryComposerOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
+            >
+              <div className="px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[#111b21]">
+                    Add 24-Hour Story
+                  </h3>
+                  <p className="text-[11px] text-[#667781]">
+                    Auto-expires after 24 hours · Visible to matched contacts
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(storyBusyStage)}
+                  onClick={() => {
+                    resetStoryComposer();
+                    setStoryComposerOpen(false);
+                  }}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3 overflow-y-auto">
+                {storyDraftPreviewUrl && (
+                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 max-h-[320px] flex items-center justify-center">
+                    {storyDraftType === 'video' ? (
+                      <video
+                        src={storyDraftPreviewUrl}
+                        controls
+                        playsInline
+                        className="max-h-[320px] w-full object-contain"
+                      />
+                    ) : (
+                      <img
+                        src={storyDraftPreviewUrl}
+                        alt="Story preview"
+                        className="max-h-[320px] w-full object-contain"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  value={storyCaption}
+                  onChange={(e) => setStoryCaption(e.target.value)}
+                  maxLength={300}
+                  placeholder="Add a caption (optional)..."
+                  className="w-full min-h-[42px] rounded-xl border border-[#D1D5DB] px-3.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                />
+
+                {storyBusyStage && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-[#0F4C5C] font-semibold">
+                      <span>{storyBusyStage}</span>
+                      <span className="font-mono-num">{storyBusyPct}%</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#E5E7EB] overflow-hidden">
+                      <div
+                        className="h-full bg-[#0F4C5C] transition-all"
+                        style={{ width: `${storyBusyPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {storyError && (
+                  <p className="text-xs text-rose-600 font-medium">{storyError}</p>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={Boolean(storyBusyStage)}
+                    onClick={() => storyFileInputRef.current?.click()}
+                    className="min-h-[44px] rounded-xl border border-[#D1D5DB] px-3.5 text-xs font-bold text-[#111b21] hover:bg-[#F8FAFC] cursor-pointer disabled:opacity-50"
+                  >
+                    Change Media
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!storyDraftFile || Boolean(storyBusyStage)}
+                    onClick={() => void handlePublishStory()}
+                    className="flex-1 min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold hover:bg-[#0c3e4b] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {storyBusyStage ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Publishing...</span>
+                      </>
+                    ) : (
+                      <span>Share Story</span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* C. Create Post / Vertical Reel Modal */}
+      {canPortal &&
+        postComposerOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create feed post"
+            onClick={() => {
+              if (!postBusyStage) {
+                resetPostComposer();
+                setPostComposerOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl overflow-hidden flex flex-col max-h-[90dvh]"
+            >
+              <input
+                ref={postPhotoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handlePickPostPhoto(e)}
+              />
+              <input
+                ref={postReelInputRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={(e) => void handlePickPostReel(e)}
+              />
+
+              <div className="px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[#111b21]">
+                    Create Post
+                  </h3>
+                  <p className="text-[11px] text-[#667781]">
+                    Photos auto-compress (~80–100KB) · Reels compress before upload
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(postBusyStage)}
+                  onClick={() => {
+                    resetPostComposer();
+                    setPostComposerOpen(false);
+                  }}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3 overflow-y-auto">
+                {/* Mode selector */}
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F3F4F6]">
+                  {(
+                    [
+                      { id: 'text', label: 'Text' },
+                      { id: 'photo', label: 'Photo (~90KB)' },
+                      { id: 'reel', label: 'Reels Video' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={Boolean(postBusyStage)}
+                      onClick={() => {
+                        setPostDraftKind(m.id);
+                        if (m.id === 'text') {
+                          if (postDraftPreviewUrl) URL.revokeObjectURL(postDraftPreviewUrl);
+                          setPostDraftPreviewUrl('');
+                          setPostDraftFile(null);
+                          setPostMediaStats(null);
+                        }
+                      }}
+                      className={`py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        postDraftKind === m.id
+                          ? 'bg-white text-[#0F4C5C] shadow-2xs'
+                          : 'text-[#54656f]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <textarea
+                  rows={3}
+                  value={postDraftText}
+                  onChange={(e) => setPostDraftText(e.target.value)}
+                  maxLength={3000}
+                  placeholder={
+                    postDraftKind === 'reel'
+                      ? 'Describe your Reel...'
+                      : `What's on your mind, ${(loggedInCustomer.name || 'Friend').split(' ')[0]}?`
+                  }
+                  className="w-full rounded-2xl border border-[#D1D5DB] p-3 text-sm text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none resize-none"
+                />
+
+                {postDraftKind !== 'text' && (
+                  <div className="space-y-2">
+                    {postDraftPreviewUrl ? (
+                      <div className="relative rounded-2xl overflow-hidden bg-slate-950 max-h-[300px] flex items-center justify-center">
+                        {postDraftKind === 'reel' ? (
+                          <video
+                            src={postDraftPreviewUrl}
+                            controls
+                            playsInline
+                            className="max-h-[300px] w-full object-contain"
+                          />
+                        ) : (
+                          <img
+                            src={postDraftPreviewUrl}
+                            alt="Post preview"
+                            className="max-h-[300px] w-full object-contain"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Boolean(postBusyStage)}
+                        onClick={() =>
+                          postDraftKind === 'reel'
+                            ? postReelInputRef.current?.click()
+                            : postPhotoInputRef.current?.click()
+                        }
+                        className="w-full rounded-2xl border-2 border-dashed border-[#CBD5E1] hover:border-[#0F4C5C] bg-[#F8FAFC] p-6 text-center space-y-1.5 cursor-pointer"
+                      >
+                        {postDraftKind === 'reel' ? (
+                          <Clapperboard className="w-7 h-7 text-rose-600 mx-auto" />
+                        ) : (
+                          <ImageIcon className="w-7 h-7 text-emerald-600 mx-auto" />
+                        )}
+                        <div className="text-xs font-bold text-[#111b21]">
+                          {postDraftKind === 'reel'
+                            ? 'Select vertical Reels video (up to 60s)'
+                            : 'Select a photo from your device'}
+                        </div>
+                        <div className="text-[11px] text-[#667781]">
+                          {postDraftKind === 'reel'
+                            ? 'Automatically compressed before uploading'
+                            : 'Automatically compressed to ~80–100KB'}
+                        </div>
+                      </button>
+                    )}
+
+                    {postMediaStats && (
+                      <div className="flex items-center justify-between text-[11px] text-[#0F4C5C] font-medium px-1">
+                        <span>
+                          Ready:{' '}
+                          {postMediaStats.originalBytes > postMediaStats.compressedBytes
+                            ? `${formatBytesShort(postMediaStats.originalBytes)} → ${formatBytesShort(postMediaStats.compressedBytes)}`
+                            : formatBytesShort(postMediaStats.compressedBytes)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={Boolean(postBusyStage)}
+                          onClick={() =>
+                            postDraftKind === 'reel'
+                              ? postReelInputRef.current?.click()
+                              : postPhotoInputRef.current?.click()
+                          }
+                          className="font-bold underline cursor-pointer"
+                        >
+                          Replace
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {postBusyStage && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-[#0F4C5C] font-semibold">
+                      <span>{postBusyStage}</span>
+                      <span className="font-mono-num">{postBusyPct}%</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#E5E7EB] overflow-hidden">
+                      <div
+                        className="h-full bg-[#0F4C5C] transition-all"
+                        style={{ width: `${postBusyPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {postError && (
+                  <p className="text-xs text-rose-600 font-medium">{postError}</p>
+                )}
+
+                <button
+                  type="button"
+                  disabled={Boolean(postBusyStage)}
+                  onClick={() => void handlePublishPost()}
+                  className="w-full min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold hover:bg-[#0c3e4b] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {postBusyStage ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Please wait...</span>
+                    </>
+                  ) : (
+                    <span>
+                      {postDraftKind === 'reel' ? 'Publish Reel' : 'Post to Feed'}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* D. Post Comments Modal */}
+      {canPortal &&
+        commentsPost &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Post comments"
+            onClick={() => setCommentsPost(null)}
+            className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md h-[78dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[#111b21]">Comments</h3>
+                  <p className="text-[11px] text-[#667781] font-mono-num">
+                    {commentsList.length}{' '}
+                    {commentsList.length === 1 ? 'comment' : 'comments'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCommentsPost(null)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3">
+                {commentsLoading ? (
+                  <div className="py-10 text-center text-xs text-[#667781] flex flex-col items-center gap-2">
+                    <Loader2 className="w-5 h-5 animate-spin text-[#0F4C5C]" />
+                    <span>Loading comments...</span>
+                  </div>
+                ) : commentsList.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#667781]">
+                    No comments yet. Be the first to reply!
+                  </div>
+                ) : (
+                  commentsList.map((cmt) => {
+                    const meta = resolveAuthorMeta(
+                      cmt.authorId,
+                      cmt.authorName,
+                      cmt.authorAvatar
+                    );
+                    return (
+                      <div key={`cmt-${cmt.id}`} className="flex items-start gap-2.5">
+                        <CustomerAvatar
+                          photoDataUrl={meta.avatar}
+                          name={meta.name}
+                          size={32}
+                        />
+                        <div className="flex-1 min-w-0 rounded-2xl bg-[#F3F4F6] px-3 py-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#111b21] truncate">
+                              {meta.name}
+                            </span>
+                            <span className="text-[10px] text-[#667781] shrink-0">
+                              {formatRelativeTime(cmt.createdAt, nowMs)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#111b21] mt-0.5 whitespace-pre-wrap break-words">
+                            {cmt.text}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <form
+                onSubmit={(e) => void handleSendComment(e)}
+                className="shrink-0 p-3 border-t border-[#E5E7EB] bg-white flex items-center gap-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+              >
+                <CustomerAvatar
+                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                  name={loggedInCustomer.name}
+                  size={32}
+                />
+                <input
+                  type="text"
+                  value={commentInput}
+                  onChange={(e) => setCommentInput(e.target.value)}
+                  maxLength={1000}
+                  placeholder="Write a comment..."
+                  className="flex-1 min-h-[40px] rounded-full border border-[#D1D5DB] bg-[#F8FAFC] px-3.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={commentSending || !commentInput.trim()}
+                  aria-label="Send comment"
+                  className="min-h-[40px] min-w-[40px] rounded-full bg-[#0F4C5C] text-white flex items-center justify-center cursor-pointer disabled:opacity-50"
+                >
+                  {commentSending ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                </button>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* E. Share Post / Reel Modal */}
+      {canPortal &&
+        sharePost &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Share post"
+            onClick={() => setSharePost(null)}
+            className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[78dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#111b21]">
+                  Share {sharePost.kind === 'reel' ? 'Reel' : 'Post'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSharePost(null)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-3 border-b border-[#F1F5F9]">
+                <button
+                  type="button"
+                  onClick={() => void handleExternalShare(sharePost)}
+                  className="w-full min-h-[44px] rounded-xl bg-[#F0FDFA] border border-[#CCFBF1] px-4 text-xs font-bold text-[#0F4C5C] flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Share via Device Apps or Copy Link</span>
+                </button>
+              </div>
+
+              <div className="px-4 pt-3 pb-1 text-[11px] font-bold text-[#667781]">
+                Send to a GG MESSAGE Contact
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
+                {matchedContactsList.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#667781]">
+                    No synced contacts yet. Sync your phone contacts to share in chat.
+                  </div>
+                ) : (
+                  matchedContactsList.map((peer) => (
+                    <button
+                      key={`share-peer-${peer.id}`}
+                      type="button"
+                      disabled={sharingToPeerId !== null}
+                      onClick={() => void handleSharePostToPeer(peer)}
+                      className="w-full px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-[#F8FAFC] text-left cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <CustomerAvatar
+                          photoDataUrl={peer.profilePhotoDataUrl}
+                          name={peer.savedContactName || peer.name}
+                          size={38}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#111b21] truncate">
+                            {peer.savedContactName || peer.name}
+                          </div>
+                        </div>
+                      </div>
+                      {sharingToPeerId === peer.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C] shrink-0" />
+                      ) : (
+                        <Send className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};

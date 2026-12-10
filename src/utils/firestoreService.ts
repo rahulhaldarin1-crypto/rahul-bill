@@ -46,6 +46,11 @@ import {
   GgChatThread,
   GgConnectionRecord,
   GgConnectionStatus,
+  GgFeedComment,
+  GgFeedPost,
+  GgFeedPostKind,
+  GgStory,
+  GgStoryMediaType,
   HighlightRequest,
   HighlightRequestStatus,
   Invoice,
@@ -192,6 +197,9 @@ const GG_CHAT_MESSAGES_SUBCOL = 'messages';
 const GG_CALLS_COL = 'gg_calls';
 const GG_CALL_CALLER_CANDIDATES_SUBCOL = 'callerCandidates';
 const GG_CALL_CALLEE_CANDIDATES_SUBCOL = 'calleeCandidates';
+const GG_STORIES_COL = 'gg_stories';
+const GG_FEED_POSTS_COL = 'gg_feed_posts';
+const GG_FEED_COMMENTS_SUBCOL = 'comments';
 const SENT_MAIL_BOX_DOC = 'sent_mail_box';
 const SENT_MAIL_LOCAL_KEY = 'gg_admin_sent_mail_box_v1';
 
@@ -10927,4 +10935,465 @@ export const firestoreService = {
       unsubCallee();
     };
   },
+
+  async createGgStory(payload: {
+    author: { id: string; name: string; profilePhotoDataUrl?: string };
+    mediaType: GgStoryMediaType;
+    mediaUrl: string;
+    cloudinaryPublicId?: string;
+    caption?: string;
+    durationSec?: number;
+  }): Promise<GgStory> {
+    const cleanAuthorId = sanitizeGgDocIdSegment(payload.author.id);
+    const cleanMediaUrl = String(payload.mediaUrl || '').trim();
+    if (!cleanAuthorId) {
+      throw new Error('Please sign in to post a story.');
+    }
+    if (!cleanMediaUrl.startsWith('https://')) {
+      throw new Error('Story media must be uploaded securely first.');
+    }
+
+    const nowMs = Date.now();
+    const createdAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+    const story: GgStory = stripUndefinedDeep({
+      id: `sty-${crypto.randomUUID()}`,
+      authorId: cleanAuthorId,
+      authorName: String(payload.author.name || '').trim().slice(0, 160) || 'Customer',
+      authorAvatar: safeHttpsAvatarUrl(payload.author.profilePhotoDataUrl),
+      mediaType: payload.mediaType,
+      mediaUrl: cleanMediaUrl.slice(0, 1000),
+      cloudinaryPublicId: payload.cloudinaryPublicId
+        ? String(payload.cloudinaryPublicId).trim().slice(0, 300)
+        : undefined,
+      caption: payload.caption
+        ? String(payload.caption).trim().slice(0, 500)
+        : undefined,
+      durationSec:
+        typeof payload.durationSec === 'number' && Number.isFinite(payload.durationSec)
+          ? Math.max(0, Math.min(60, Math.round(payload.durationSec * 10) / 10))
+          : undefined,
+      viewedByIds: [],
+      viewCount: 0,
+      createdAt,
+      expiresAt,
+    });
+
+    try {
+      await setDoc(doc(db, GG_STORIES_COL, story.id), story);
+      return story;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${GG_STORIES_COL}/${story.id}`);
+    }
+  },
+
+  subscribeGgStories(
+    allowedAuthorIds: string[],
+    onStories: (stories: GgStory[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanIds = Array.from(
+      new Set(
+        allowedAuthorIds
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 300);
+
+    if (cleanIds.length === 0) {
+      onStories([]);
+      return () => undefined;
+    }
+
+    const allowedSet = new Set(cleanIds);
+    const chunks: string[][] = [];
+    for (let i = 0; i < cleanIds.length; i += 30) {
+      chunks.push(cleanIds.slice(i, i + 30));
+    }
+
+    const chunkBuckets = new Map<number, GgStory[]>();
+    const emitMerged = () => {
+      const nowIso = new Date().toISOString();
+      const byId = new Map<string, GgStory>();
+      for (const bucket of chunkBuckets.values()) {
+        for (const s of bucket) {
+          if (
+            s?.id &&
+            s.authorId &&
+            allowedSet.has(s.authorId) &&
+            String(s.expiresAt || '') > nowIso
+          ) {
+            byId.set(s.id, s);
+          }
+        }
+      }
+      const list = Array.from(byId.values()).sort((a, b) =>
+        String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      );
+      onStories(list);
+    };
+
+    const unsubs = chunks.map((chunk, idx) =>
+      onSnapshot(
+        query(
+          collection(db, GG_STORIES_COL),
+          where('authorId', 'in', chunk),
+          limit(45)
+        ),
+        (snap) => {
+          chunkBuckets.set(
+            idx,
+            snap.docs.map((d) => d.data() as GgStory)
+          );
+          emitMerged();
+        },
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            chunkBuckets.set(idx, []);
+            emitMerged();
+            return;
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, GG_STORIES_COL);
+          } catch (wrapped) {
+            onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
+      )
+    );
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  },
+
+  async markGgStoryViewed(storyId: string, viewerId: string): Promise<void> {
+    const cleanStoryId = String(storyId || '').trim();
+    const cleanViewerId = String(viewerId || '').trim();
+    if (!cleanStoryId || !cleanViewerId) return;
+    try {
+      const ref = doc(db, GG_STORIES_COL, cleanStoryId);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const story = snap.data() as GgStory;
+      if (story.authorId === cleanViewerId) return;
+      const existing = Array.isArray(story.viewedByIds) ? story.viewedByIds : [];
+      if (existing.includes(cleanViewerId)) return;
+      const nextViewed = Array.from(new Set([...existing, cleanViewerId])).slice(0, 500);
+      await updateDoc(ref, {
+        viewedByIds: nextViewed,
+        viewCount: nextViewed.length,
+      });
+    } catch {
+      // Non-blocking story view count tracking
+    }
+  },
+
+  async deleteGgStory(storyId: string, requesterId: string): Promise<void> {
+    const cleanId = String(storyId || '').trim();
+    const cleanReq = String(requesterId || '').trim();
+    if (!cleanId || !cleanReq) return;
+    try {
+      const ref = doc(db, GG_STORIES_COL, cleanId);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const story = snap.data() as GgStory;
+      if (story.authorId !== cleanReq) {
+        throw new Error('You can only delete your own story.');
+      }
+      await deleteDoc(ref);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('only delete')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.DELETE, `${GG_STORIES_COL}/${cleanId}`);
+    }
+  },
+
+  async createGgFeedPost(payload: {
+    author: { id: string; name: string; profilePhotoDataUrl?: string };
+    kind: GgFeedPostKind;
+    text?: string;
+    mediaUrl?: string;
+    mediaType?: 'image' | 'video';
+    cloudinaryPublicId?: string;
+    mediaWidth?: number;
+    mediaHeight?: number;
+    mediaBytes?: number;
+    mediaDurationSec?: number;
+  }): Promise<GgFeedPost> {
+    const cleanAuthorId = sanitizeGgDocIdSegment(payload.author.id);
+    if (!cleanAuthorId) {
+      throw new Error('Please sign in to publish a post.');
+    }
+    const cleanText = String(payload.text || '').trim().slice(0, 3000);
+    const cleanMediaUrl = payload.mediaUrl ? String(payload.mediaUrl).trim() : '';
+
+    if (payload.kind === 'text' && !cleanText) {
+      throw new Error("Write something before posting to your Feed.");
+    }
+    if ((payload.kind === 'photo' || payload.kind === 'reel') && !cleanMediaUrl.startsWith('https://')) {
+      throw new Error('Uploaded media URL is required for Photo or Reels posts.');
+    }
+
+    const now = new Date().toISOString();
+    const post: GgFeedPost = stripUndefinedDeep({
+      id: `fdp-${crypto.randomUUID()}`,
+      authorId: cleanAuthorId,
+      authorName: String(payload.author.name || '').trim().slice(0, 160) || 'Customer',
+      authorAvatar: safeHttpsAvatarUrl(payload.author.profilePhotoDataUrl),
+      kind: payload.kind,
+      text: cleanText,
+      mediaUrl: cleanMediaUrl ? cleanMediaUrl.slice(0, 1000) : undefined,
+      mediaType: payload.mediaType,
+      cloudinaryPublicId: payload.cloudinaryPublicId
+        ? String(payload.cloudinaryPublicId).trim().slice(0, 300)
+        : undefined,
+      mediaWidth:
+        typeof payload.mediaWidth === 'number' && Number.isFinite(payload.mediaWidth)
+          ? Math.max(0, Math.round(payload.mediaWidth))
+          : undefined,
+      mediaHeight:
+        typeof payload.mediaHeight === 'number' && Number.isFinite(payload.mediaHeight)
+          ? Math.max(0, Math.round(payload.mediaHeight))
+          : undefined,
+      mediaBytes:
+        typeof payload.mediaBytes === 'number' && Number.isFinite(payload.mediaBytes)
+          ? Math.max(0, Math.round(payload.mediaBytes))
+          : undefined,
+      mediaDurationSec:
+        typeof payload.mediaDurationSec === 'number' && Number.isFinite(payload.mediaDurationSec)
+          ? Math.max(0, Math.round(payload.mediaDurationSec * 10) / 10)
+          : undefined,
+      likedByIds: [],
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      await setDoc(doc(db, GG_FEED_POSTS_COL, post.id), post);
+      return post;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${GG_FEED_POSTS_COL}/${post.id}`);
+    }
+  },
+
+  subscribeGgFeedPosts(
+    allowedAuthorIds: string[],
+    onPosts: (posts: GgFeedPost[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanIds = Array.from(
+      new Set(
+        allowedAuthorIds
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 300);
+
+    if (cleanIds.length === 0) {
+      onPosts([]);
+      return () => undefined;
+    }
+
+    const allowedSet = new Set(cleanIds);
+    const chunks: string[][] = [];
+    for (let i = 0; i < cleanIds.length; i += 30) {
+      chunks.push(cleanIds.slice(i, i + 30));
+    }
+
+    const chunkBuckets = new Map<number, GgFeedPost[]>();
+    const emitMerged = () => {
+      const byId = new Map<string, GgFeedPost>();
+      for (const bucket of chunkBuckets.values()) {
+        for (const p of bucket) {
+          if (p?.id && p.authorId && allowedSet.has(p.authorId)) {
+            byId.set(p.id, p);
+          }
+        }
+      }
+      onPosts(sortDescByCreated(Array.from(byId.values())));
+    };
+
+    const unsubs = chunks.map((chunk, idx) =>
+      onSnapshot(
+        query(
+          collection(db, GG_FEED_POSTS_COL),
+          where('authorId', 'in', chunk),
+          limit(45)
+        ),
+        (snap) => {
+          chunkBuckets.set(
+            idx,
+            snap.docs.map((d) => d.data() as GgFeedPost)
+          );
+          emitMerged();
+        },
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            chunkBuckets.set(idx, []);
+            emitMerged();
+            return;
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, GG_FEED_POSTS_COL);
+          } catch (wrapped) {
+            onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
+      )
+    );
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  },
+
+  async toggleGgFeedPostLike(postId: string, userId: string): Promise<void> {
+    const cleanPostId = String(postId || '').trim();
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanPostId || !cleanUserId) return;
+    const ref = doc(db, GG_FEED_POSTS_COL, cleanPostId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const post = snap.data() as GgFeedPost;
+      const existing = Array.isArray(post.likedByIds) ? post.likedByIds : [];
+      const alreadyLiked = existing.includes(cleanUserId);
+      const nextLiked = alreadyLiked
+        ? existing.filter((id) => id !== cleanUserId)
+        : Array.from(new Set([...existing, cleanUserId])).slice(0, 500);
+      await updateDoc(ref, {
+        likedByIds: nextLiked,
+        likesCount: nextLiked.length,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${GG_FEED_POSTS_COL}/${cleanPostId}`);
+    }
+  },
+
+  async incrementGgFeedPostShare(postId: string): Promise<void> {
+    const cleanPostId = String(postId || '').trim();
+    if (!cleanPostId) return;
+    try {
+      await updateDoc(doc(db, GG_FEED_POSTS_COL, cleanPostId), {
+        sharesCount: increment(1),
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Non-blocking share counter update
+    }
+  },
+
+  async deleteGgFeedPost(postId: string, requesterId: string): Promise<void> {
+    const cleanPostId = String(postId || '').trim();
+    const cleanReq = String(requesterId || '').trim();
+    if (!cleanPostId || !cleanReq) return;
+    const ref = doc(db, GG_FEED_POSTS_COL, cleanPostId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const post = snap.data() as GgFeedPost;
+      if (post.authorId !== cleanReq) {
+        throw new Error('You can only delete your own posts.');
+      }
+      await deleteDoc(ref);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('only delete')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.DELETE, `${GG_FEED_POSTS_COL}/${cleanPostId}`);
+    }
+  },
+
+  subscribeGgFeedComments(
+    postId: string,
+    onComments: (comments: GgFeedComment[]) => void,
+    onError: (err: Error) => void
+  ): () => void {
+    const cleanPostId = String(postId || '').trim();
+    if (!cleanPostId) {
+      onComments([]);
+      return () => undefined;
+    }
+    return onSnapshot(
+      query(
+        collection(db, GG_FEED_POSTS_COL, cleanPostId, GG_FEED_COMMENTS_SUBCOL),
+        orderBy('createdAt', 'asc'),
+        limit(80)
+      ),
+      (snap) => {
+        onComments(snap.docs.map((d) => d.data() as GgFeedComment));
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onComments([]);
+          return;
+        }
+        try {
+          handleFirestoreError(
+            err,
+            OperationType.LIST,
+            `${GG_FEED_POSTS_COL}/${cleanPostId}/${GG_FEED_COMMENTS_SUBCOL}`
+          );
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
+  async addGgFeedComment(
+    postId: string,
+    author: { id: string; name: string; profilePhotoDataUrl?: string },
+    text: string
+  ): Promise<GgFeedComment> {
+    const cleanPostId = String(postId || '').trim();
+    const cleanAuthorId = sanitizeGgDocIdSegment(author.id);
+    const cleanText = String(text || '').trim().slice(0, 1000);
+    if (!cleanPostId || !cleanAuthorId || !cleanText) {
+      throw new Error('Comment text cannot be empty.');
+    }
+
+    const now = new Date().toISOString();
+    const comment: GgFeedComment = stripUndefinedDeep({
+      id: `cmt-${crypto.randomUUID()}`,
+      postId: cleanPostId,
+      authorId: cleanAuthorId,
+      authorName: String(author.name || '').trim().slice(0, 160) || 'Customer',
+      authorAvatar: safeHttpsAvatarUrl(author.profilePhotoDataUrl),
+      text: cleanText,
+      createdAt: now,
+    });
+
+    try {
+      const batch = writeBatch(db);
+      const postRef = doc(db, GG_FEED_POSTS_COL, cleanPostId);
+      const commentRef = doc(
+        db,
+        GG_FEED_POSTS_COL,
+        cleanPostId,
+        GG_FEED_COMMENTS_SUBCOL,
+        comment.id
+      );
+      batch.set(commentRef, comment);
+      batch.update(postRef, {
+        commentsCount: increment(1),
+        updatedAt: now,
+      });
+      await batch.commit();
+      return comment;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `${GG_FEED_POSTS_COL}/${cleanPostId}/${GG_FEED_COMMENTS_SUBCOL}/${comment.id}`
+      );
+    }
+  },
 };
+

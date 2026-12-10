@@ -13,7 +13,6 @@ import {
   Contact,
   Copy,
   Download,
-  ExternalLink,
   Flag,
   Image as ImageIcon,
   Laptop,
@@ -27,6 +26,7 @@ import {
   MicOff,
   Minimize2,
   MoreVertical,
+  Newspaper,
   Palette,
   Pause,
   Phone,
@@ -43,8 +43,6 @@ import {
   Settings,
   Share2,
   ShieldCheck,
-  ShoppingBag,
-  Sparkles,
   Star,
   SwitchCamera,
   Trash2,
@@ -71,13 +69,14 @@ import {
   GgChatMessage,
   GgChatThread,
   GgConnectionRecord,
+  GgFeedPost,
+  GgStory,
   MediaResourceType,
   Product,
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
 import {
   deriveDefaultGgHandle,
-  formatCurrency,
   formatDateDDMMYYYY,
   formatGgHandle,
   resizeImageFileToDataUrl,
@@ -135,8 +134,8 @@ import {
   subscribeNativeAudioRouteState,
   subscribeProximitySensorState,
 } from '../utils/nativeAndroidBridge';
-import { isProductBoostActive } from '../utils/smartDiscovery';
 import { CustomerAvatar, ProfilePhotoLightbox } from './CustomerAvatar';
+import { GgFeedSection } from './GgFeedSection';
 import { GgPhoneAuthFlow } from './GgPhoneAuthFlow';
 import {
   GgAppThemePreset,
@@ -169,7 +168,7 @@ const RTC_ICE_CONFIG: RTCConfiguration = {
   iceCandidatePoolSize: 4,
 };
 
-type GgBottomTab = 'chats' | 'calls' | 'updates' | 'tools';
+type GgBottomTab = 'chats' | 'calls' | 'feed' | 'tools';
 type GgInboxSubView = 'main' | 'new-chat' | 'settings' | 'profile';
 
 type GgMsgSubLayer =
@@ -626,9 +625,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     Record<string, CustomerChatPeer>
   >({});
 
-  // Boosted Updates Feed
-  const [remoteBoostedProducts, setRemoteBoostedProducts] = useState<Product[]>([]);
-  const [boostedLoading, setBoostedLoading] = useState(false);
+  // Social Feed & 24h Stories (contact-scoped)
+  const [feedStories, setFeedStories] = useState<GgStory[]>([]);
+  const [feedPosts, setFeedPosts] = useState<GgFeedPost[]>([]);
+  const [feedOverlayOpen, setFeedOverlayOpen] = useState(false);
+  const [feedOverlaysCloseSignal, setFeedOverlaysCloseSignal] = useState(0);
+  const [lastFeedSeenAt, setLastFeedSeenAt] = useState<string>('');
+  void allProducts;
+  void onOpenStoreProduct;
 
   // Active Chat Header Menu & Action Modals
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
@@ -1140,28 +1144,30 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [chatToast]);
 
-  // Load boosted products for Updates tab (works on both storefront & message.glamourgalleria.top)
-  const loadBoostedUpdates = useCallback(async () => {
-    setBoostedLoading(true);
+  // Persist & clear unread Feed badge when user views the Feed tab
+  useEffect(() => {
+    if (!myId || typeof window === 'undefined') {
+      setLastFeedSeenAt('');
+      return;
+    }
     try {
-      const list = await api.fetchBoostedProducts();
-      setRemoteBoostedProducts(list);
+      const saved = window.localStorage.getItem(`gg_feed_last_seen_${myId}`) || '';
+      setLastFeedSeenAt(saved);
     } catch {
-      // Keep storefront allProducts fallback if direct query fails
-    } finally {
-      setBoostedLoading(false);
+      setLastFeedSeenAt('');
     }
-  }, []);
+  }, [myId]);
 
   useEffect(() => {
-    void loadBoostedUpdates();
-  }, [loadBoostedUpdates]);
-
-  useEffect(() => {
-    if (bottomTab === 'updates') {
-      void loadBoostedUpdates();
+    if (!myId || bottomTab !== 'feed') return;
+    const nowIso = new Date().toISOString();
+    setLastFeedSeenAt(nowIso);
+    try {
+      window.localStorage.setItem(`gg_feed_last_seen_${myId}`, nowIso);
+    } catch {
+      // ignore storage quota errors
     }
-  }, [bottomTab, loadBoostedUpdates]);
+  }, [myId, bottomTab, feedPosts.length, feedStories.length]);
 
   // Keep presence relative labels ("Active now" vs "Last seen ...") accurate over time
   useEffect(() => {
@@ -3655,34 +3661,111 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setFeaturePanelKey(section);
   };
 
-  const boostedUpdatesFeed = useMemo<Product[]>(() => {
-    const merged = new Map<string, Product>();
-    for (const p of remoteBoostedProducts) {
-      if (isProductBoostActive(p)) merged.set(p.id, p);
-    }
-    for (const p of allProducts) {
-      if (isProductBoostActive(p) && p.sellerApprovalStatus !== 'rejected') {
-        merged.set(p.id, p);
+  // Allowed authors for Stories & Feed (strictly logged-in user + matched/connected contacts only — never public strangers)
+  const { allowedFeedAuthorIds, feedPeersById, feedMatchedPeersList } = useMemo(() => {
+    const map = new Map<string, CustomerChatPeer>();
+    const addPeer = (p: CustomerChatPeer) => {
+      if (!p?.id || p.id === myId) return;
+      const live = directoryById.get(p.id);
+      const prev = map.get(p.id);
+      map.set(p.id, {
+        ...(prev || {}),
+        ...p,
+        ...(live || {}),
+        savedContactName:
+          prev?.savedContactName || p.savedContactName || live?.savedContactName,
+      });
+    };
+    for (const peer of realtimeDirectoryPeers) addPeer(peer);
+    for (const peer of directoryPeers) addPeer(peer);
+    for (const peer of syncedContacts) addPeer(peer);
+    for (const c of connections) {
+      if (c.status === 'accepted') {
+        const pid = c.requesterId === myId ? c.receiverId : c.requesterId;
+        const pname = c.requesterId === myId ? c.receiverName : c.requesterName;
+        const pavatar = c.requesterId === myId ? c.receiverAvatar : c.requesterAvatar;
+        if (pid && pid !== myId) {
+          addPeer({ id: pid, name: pname, profilePhotoDataUrl: pavatar });
+        }
       }
     }
-    const list = Array.from(merged.values()).sort((a, b) => {
-      const pctDiff = (Number(b.boostPercentage) || 0) - (Number(a.boostPercentage) || 0);
-      if (pctDiff !== 0) return pctDiff;
-      const lvlDiff = (Number(b.boostLevel) || 0) - (Number(a.boostLevel) || 0);
-      if (lvlDiff !== 0) return lvlDiff;
-      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
-    });
-    const q = searchText.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        String(p.category || '').toLowerCase().includes(q) ||
-        String(p.subCategory || '').toLowerCase().includes(q) ||
-        String(p.sellerName || '').toLowerCase().includes(q) ||
-        String(p.productNumber || '').toLowerCase().includes(q)
+    for (const th of threads) {
+      const pid = th.participantAId === myId ? th.participantBId : th.participantAId;
+      const pname = th.participantAId === myId ? th.participantBName : th.participantAName;
+      const pavatar = th.participantAId === myId ? th.participantBAvatar : th.participantAAvatar;
+      if (pid && pid !== myId) {
+        addPeer({ id: pid, name: pname, profilePhotoDataUrl: pavatar });
+      }
+    }
+    const ids = myId ? [myId, ...Array.from(map.keys())] : [];
+    const peersList = Array.from(map.values()).sort((a, b) =>
+      (a.savedContactName || a.name).localeCompare(b.savedContactName || b.name)
     );
-  }, [remoteBoostedProducts, allProducts, searchText]);
+    return {
+      allowedFeedAuthorIds: ids,
+      feedPeersById: map,
+      feedMatchedPeersList: peersList,
+    };
+  }, [
+    myId,
+    realtimeDirectoryPeers,
+    directoryPeers,
+    syncedContacts,
+    connections,
+    threads,
+    directoryById,
+  ]);
+
+  const allowedFeedAuthorIdsKey = allowedFeedAuthorIds.join('|');
+
+  useEffect(() => {
+    if (!myId || allowedFeedAuthorIds.length === 0) {
+      setFeedStories([]);
+      setFeedPosts([]);
+      return undefined;
+    }
+    const idsSnapshot = [...allowedFeedAuthorIds];
+    const unsubStories = api.subscribeGgStories(
+      idsSnapshot,
+      (list) => setFeedStories(list),
+      () => undefined
+    );
+    const unsubPosts = api.subscribeGgFeedPosts(
+      idsSnapshot,
+      (list) => setFeedPosts(list),
+      () => undefined
+    );
+    return () => {
+      unsubStories();
+      unsubPosts();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myId, allowedFeedAuthorIdsKey]);
+
+  const feedUnreadBadge = useMemo(() => {
+    if (!myId || bottomTab === 'feed') return 0;
+    const nowIso = new Date().toISOString();
+    let unseen = 0;
+    for (const st of feedStories) {
+      if (
+        st.authorId !== myId &&
+        String(st.expiresAt || '') > nowIso &&
+        !(st.viewedByIds || []).includes(myId) &&
+        (!lastFeedSeenAt || String(st.createdAt || '') > lastFeedSeenAt)
+      ) {
+        unseen += 1;
+      }
+    }
+    for (const post of feedPosts) {
+      if (
+        post.authorId !== myId &&
+        (!lastFeedSeenAt || String(post.createdAt || '') > lastFeedSeenAt)
+      ) {
+        unseen += 1;
+      }
+    }
+    return unseen;
+  }, [myId, bottomTab, feedStories, feedPosts, lastFeedSeenAt]);
 
   const filteredThreads = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -3959,6 +4042,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     showContactFallback ||
     phoneAuthOpen ||
     batterySetupModalOpen ||
+    feedOverlayOpen ||
     (!activePeer && Boolean(cameraDraftMedia));
 
   const hasChatModalOpen =
@@ -3982,6 +4066,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setShowContactFallback(false);
     setPhoneAuthOpen(false);
     setBatterySetupModalOpen(false);
+    setFeedOverlaysCloseSignal((n) => n + 1);
     setCameraDraftMedia(null);
   }, []);
 
@@ -5529,7 +5614,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 />
               </header>
 
-              {/* Search Bar (Chats / Calls / Updates) */}
+              {/* Search Bar (Chats / Calls / Feed) */}
               {bottomTab !== 'tools' && (
                 <div className="shrink-0 px-3.5 py-2.5 bg-white/90 border-b border-[#F1F5F9]">
                   <div className="relative">
@@ -5541,8 +5626,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       placeholder={
                         bottomTab === 'calls'
                           ? 'Search calls or contact name...'
-                          : bottomTab === 'updates'
-                            ? 'Search boosted products...'
+                          : bottomTab === 'feed'
+                            ? 'Search posts, reels, or contacts...'
                             : 'Search chats, contacts, or exact phone (+91/10-digit)...'
                       }
                       className="w-full rounded-full border border-[#E5E7EB] bg-[#F3F4F6] pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
@@ -5926,165 +6011,26 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   </div>
                 )}
 
-                {bottomTab === 'updates' && (
-                  <div className="p-3.5 space-y-3 pb-20">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h2 className="text-sm font-bold text-[#111b21] flex items-center gap-1.5">
-                          <Sparkles className="w-4 h-4 text-[#0F4C5C]" />
-                          <span>Store Updates</span>
-                        </h2>
-                        <p className="text-[11px] text-[#667781]">
-                          Active boosted products from Glamour Galleria
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void loadBoostedUpdates()}
-                        disabled={boostedLoading}
-                        aria-label="Refresh boosted updates"
-                        className="w-9 h-9 rounded-full border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] flex items-center justify-center text-[#0F4C5C] cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`w-4 h-4 ${boostedLoading ? 'animate-spin' : ''}`}
-                        />
-                      </button>
-                    </div>
-
-                    {boostedLoading && boostedUpdatesFeed.length === 0 ? (
-                      <div className="p-8 text-center text-xs text-[#667781] flex flex-col items-center gap-2">
-                        <Loader2 className="w-5 h-5 animate-spin text-[#0F4C5C]" />
-                        <span>Loading boosted store updates...</span>
-                      </div>
-                    ) : boostedUpdatesFeed.length === 0 ? (
-                      <div className="rounded-2xl border border-[#E5E7EB] bg-white p-7 text-center space-y-2.5">
-                        <ShoppingBag className="w-9 h-9 text-[#94A3B8] mx-auto" />
-                        <div className="text-sm font-bold text-[#111b21]">
-                          No boosted product updates right now
-                        </div>
-                        <p className="text-xs text-[#667781]">
-                          Visit the Glamour Galleria store to explore all latest arrivals and offers.
-                        </p>
-                        {standaloneMode ? (
-                          <a
-                            href={storefrontUrl}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>Open Glamour Galleria</span>
-                          </a>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={onBackToShop}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white cursor-pointer"
-                          >
-                            <ShoppingBag className="w-3.5 h-3.5" />
-                            <span>Browse Store</span>
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="flex flex-col gap-3">
-                        {boostedUpdatesFeed.map((prod) => {
-                          const thumb =
-                            (Array.isArray(prod.imageDataUrls) &&
-                              prod.imageDataUrls[0]) ||
-                            prod.imageDataUrl ||
-                            '';
-                          const boostPct = Math.round(
-                            Number(prod.boostPercentage) || 0
-                          );
-                          const hasDiscount =
-                            Number(prod.originalPrice) >
-                            Number(prod.sellingPrice);
-                          return (
-                            <article
-                              key={`boosted-upd-${prod.id}`}
-                              className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs flex flex-col"
-                            >
-                              {thumb && (
-                                <div className="relative h-44 bg-[#F8FAFC] overflow-hidden">
-                                  <img
-                                    src={getOptimizedMediaUrl(thumb, 'image')}
-                                    alt={prod.name}
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover"
-                                  />
-                                  <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-lg bg-[#0F4C5C] px-2.5 py-1 text-[10px] font-bold text-white shadow-sm">
-                                    <Sparkles className="w-3 h-3" />
-                                    <span>
-                                      {boostPct > 0
-                                        ? `+${boostPct}% Boosted`
-                                        : 'Boosted Update'}
-                                    </span>
-                                  </span>
-                                </div>
-                              )}
-                              <div className="p-3.5 space-y-2">
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <div className="text-[11px] font-semibold text-[#0F4C5C] truncate">
-                                      {[prod.category, prod.subCategory, prod.sellerName]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                    </div>
-                                    <h3 className="text-sm font-bold text-[#111b21] line-clamp-2 mt-0.5">
-                                      {prod.name}
-                                    </h3>
-                                  </div>
-                                  {!thumb && (
-                                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F0FDFA] border border-[#CCFBF1] px-2 py-0.5 text-[10px] font-bold text-[#0F4C5C] shrink-0">
-                                      {boostPct > 0 ? `+${boostPct}%` : 'Boosted'}
-                                    </span>
-                                  )}
-                                </div>
-
-                                {prod.description && (
-                                  <p className="text-xs text-[#54656f] line-clamp-2">
-                                    {prod.description}
-                                  </p>
-                                )}
-
-                                <div className="pt-1 flex items-center justify-between gap-2">
-                                  <div className="flex items-baseline gap-2">
-                                    <span className="text-base font-bold font-mono-num text-[#111b21]">
-                                      {formatCurrency(Number(prod.sellingPrice) || 0)}
-                                    </span>
-                                    {hasDiscount && (
-                                      <span className="text-xs font-mono-num text-[#94A3B8] line-through">
-                                        {formatCurrency(Number(prod.originalPrice) || 0)}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (onOpenStoreProduct) {
-                                        onOpenStoreProduct(prod);
-                                        return;
-                                      }
-                                      const base = storefrontUrl.replace(/\/+$/, '');
-                                      window.location.assign(
-                                        `${base}/?product=${encodeURIComponent(
-                                          prod.productNumber || prod.id
-                                        )}`
-                                      );
-                                    }}
-                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer shrink-0"
-                                  >
-                                    <ShoppingBag className="w-3.5 h-3.5" />
-                                    <span>View / Order</span>
-                                  </button>
-                                </div>
-                              </div>
-                            </article>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                {bottomTab === 'feed' && (
+                  <GgFeedSection
+                    loggedInCustomer={loggedInCustomer}
+                    stories={feedStories}
+                    posts={feedPosts}
+                    peersById={feedPeersById}
+                    matchedContactsList={feedMatchedPeersList}
+                    searchText={searchText}
+                    closeOverlaysSignal={feedOverlaysCloseSignal}
+                    onOverlayOpenChange={setFeedOverlayOpen}
+                    onOpenContactsDirectory={() => setInboxSubView('new-chat')}
+                    onOpenPeerChat={(peer) => void handleOpenDirectChat(peer)}
+                    onOpenMediaLightbox={(media) =>
+                      setLightboxMedia({
+                        url: media.url,
+                        type: media.type,
+                      })
+                    }
+                    onToast={(msg) => setChatToast(msg)}
+                  />
                 )}
 
                 {bottomTab === 'tools' && (
@@ -6230,7 +6176,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 </button>
               )}
 
-              {/* Screen 1 Bottom Navigation Bar: Chats, Calls, Updates, Tools */}
+              {/* Screen 1 Bottom Navigation Bar: Chats, Calls, Feed, Tools */}
               <nav
                 aria-label="GG MESSAGE sections"
                 className="shrink-0 grid grid-cols-4 h-16 border-t border-[#E5E7EB] bg-white"
@@ -6245,10 +6191,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     },
                     { id: 'calls', label: 'Calls', icon: Phone, badge: 0 },
                     {
-                      id: 'updates',
-                      label: 'Updates',
-                      icon: Sparkles,
-                      badge: boostedUpdatesFeed.length,
+                      id: 'feed',
+                      label: 'Feed',
+                      icon: Newspaper,
+                      badge: feedUnreadBadge,
                     },
                     { id: 'tools', label: 'Tools', icon: Wrench, badge: 0 },
                   ] as const
