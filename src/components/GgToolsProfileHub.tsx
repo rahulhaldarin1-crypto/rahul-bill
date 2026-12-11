@@ -122,6 +122,8 @@ interface GgToolsProfileHubProps {
   connections?: GgConnectionRecord[];
   acceptedFriendPeers?: CustomerChatPeer[];
   suggestedContacts?: CustomerChatPeer[];
+  demoPendingFriendIds?: Set<string>;
+  onCancelDemoFriendRequest?: (peer: CustomerChatPeer) => void;
   busyPeerId?: string | null;
   blockedIds?: Set<string>;
   onClientUpdated?: (updated: Client) => void;
@@ -204,6 +206,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   connections = [],
   acceptedFriendPeers = [],
   suggestedContacts = [],
+  demoPendingFriendIds,
+  onCancelDemoFriendRequest,
   busyPeerId = null,
   blockedIds,
   onClientUpdated,
@@ -1551,19 +1555,30 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       </button>
 
                       <div className="p-2 mt-auto">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => onSendFriendRequest?.(peer)}
-                          className="w-full min-h-[32px] rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] text-[#C23262] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <UserPlus className="w-3 h-3" />
-                          )}
-                          <span>Add Friend</span>
-                        </button>
+                        {demoPendingFriendIds?.has(peer.id) ? (
+                          <button
+                            type="button"
+                            onClick={() => onCancelDemoFriendRequest?.(peer)}
+                            className="w-full min-h-[32px] rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] text-[#9F2952] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <Clock className="w-3 h-3" />
+                            <span>Requested</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onSendFriendRequest?.(peer)}
+                            className="w-full min-h-[32px] rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] text-[#C23262] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <UserPlus className="w-3 h-3" />
+                            )}
+                            <span>Add Friend</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

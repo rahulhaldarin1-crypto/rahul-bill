@@ -46,6 +46,8 @@ import {
   GgChatThread,
   GgConnectionRecord,
   GgConnectionStatus,
+  GgDemoGender,
+  GgDemoModeConfig,
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
@@ -174,9 +176,20 @@ import {
   postToGoogleSheetsWebhook,
 } from './sheetsSync';
 import { extractCoreSubscriberDigits } from './ggPresence';
+import {
+  getDemoFeedPostsPage,
+  getDemoFriendsPreviewForProfile,
+  getDemoProfileById,
+  getDemoProfilesPage,
+  getDemoStoriesSlice,
+  isDemoEntityId,
+} from './ggDemoPool';
 
 const SETTINGS_COL = 'settings';
 const SETTINGS_DOC = 'business';
+const GG_DEMO_CONFIG_DOC = 'gg_demo_config';
+const GG_DEMO_CONFIG_CACHE_KEY = 'gg_demo_config_cache_v1';
+const GG_DEMO_CONFIG_TTL_MS = 60_000;
 const PAYMENT_SETTINGS_COL = 'payment_settings';
 const PAYMENT_SETTINGS_DOC = 'admin';
 const CLIENTS_COL = 'clients';
@@ -209,6 +222,51 @@ const GG_FEED_COMMENTS_SUBCOL = 'comments';
 const GG_NOTIFICATIONS_COL = 'gg_notifications';
 const SENT_MAIL_BOX_DOC = 'sent_mail_box';
 const SENT_MAIL_LOCAL_KEY = 'gg_admin_sent_mail_box_v1';
+
+let demoConfigMemoryCache: { config: GgDemoModeConfig; cachedAt: number } | null = null;
+
+function readCachedDemoModeConfig(): { config: GgDemoModeConfig; fresh: boolean } | null {
+  const now = Date.now();
+  if (demoConfigMemoryCache) {
+    return {
+      config: demoConfigMemoryCache.config,
+      fresh: now - demoConfigMemoryCache.cachedAt < GG_DEMO_CONFIG_TTL_MS,
+    };
+  }
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(GG_DEMO_CONFIG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { config?: GgDemoModeConfig; cachedAt?: number };
+    if (
+      parsed &&
+      parsed.config &&
+      typeof parsed.config.demoEnabled === 'boolean' &&
+      typeof parsed.cachedAt === 'number'
+    ) {
+      demoConfigMemoryCache = { config: parsed.config, cachedAt: parsed.cachedAt };
+      return {
+        config: parsed.config,
+        fresh: now - parsed.cachedAt < GG_DEMO_CONFIG_TTL_MS,
+      };
+    }
+  } catch {
+    // Ignore storage parse failures
+  }
+  return null;
+}
+
+function writeCachedDemoModeConfig(config: GgDemoModeConfig): void {
+  const payload = { config, cachedAt: Date.now() };
+  demoConfigMemoryCache = payload;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(GG_DEMO_CONFIG_CACHE_KEY, JSON.stringify(payload));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function sanitizeGgDocIdSegment(raw: string): string {
   return String(raw || '')
@@ -10002,6 +10060,10 @@ export const firestoreService = {
   ): () => void {
     const cleanId = String(peerId || '').trim();
     if (!cleanId) return () => undefined;
+    if (isDemoEntityId(cleanId)) {
+      onUpdate(getDemoProfileById(cleanId));
+      return () => undefined;
+    }
     return onSnapshot(
       doc(db, CLIENTS_COL, cleanId),
       (snap) => {
@@ -10027,9 +10089,20 @@ export const firestoreService = {
     ).slice(0, 60);
     if (cleanIds.length === 0) return [];
     const results: CustomerChatPeer[] = [];
+    const realIds: string[] = [];
+    for (const id of cleanIds) {
+      if (isDemoEntityId(id)) {
+        const demoPeer = getDemoProfileById(id);
+        if (demoPeer) results.push(demoPeer);
+      } else {
+        realIds.push(id);
+      }
+    }
+    if (realIds.length === 0) return results;
+
     const chunks: string[][] = [];
-    for (let i = 0; i < cleanIds.length; i += 30) {
-      chunks.push(cleanIds.slice(i, i + 30));
+    for (let i = 0; i < realIds.length; i += 30) {
+      chunks.push(realIds.slice(i, i + 30));
     }
     try {
       await Promise.all(
@@ -10049,7 +10122,7 @@ export const firestoreService = {
         })
       );
       const foundIds = new Set(results.map((r) => r.id));
-      const missingIds = cleanIds.filter((id) => !foundIds.has(id)).slice(0, 15);
+      const missingIds = realIds.filter((id) => !foundIds.has(id)).slice(0, 15);
       if (missingIds.length > 0) {
         await Promise.all(
           missingIds.map(async (mid) => {
@@ -10074,6 +10147,9 @@ export const firestoreService = {
   async fetchAcceptedFriendsForPeer(targetUserId: string): Promise<CustomerChatPeer[]> {
     const cleanTarget = String(targetUserId || '').trim();
     if (!cleanTarget) return [];
+    if (isDemoEntityId(cleanTarget)) {
+      return getDemoFriendsPreviewForProfile(cleanTarget, 6);
+    }
     try {
       const snap = await getDocs(
         query(
@@ -12159,6 +12235,163 @@ export const firestoreService = {
     } catch {
       // Non-blocking
     }
+  },
+
+  getCachedDemoModeConfig(): GgDemoModeConfig {
+    const cached = readCachedDemoModeConfig();
+    return cached?.config ?? { demoEnabled: true };
+  },
+
+  async fetchDemoModeConfig(forceFresh = false): Promise<GgDemoModeConfig> {
+    const cached = !forceFresh ? readCachedDemoModeConfig() : null;
+    if (cached && cached.fresh) {
+      return cached.config;
+    }
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COL, GG_DEMO_CONFIG_DOC));
+      const raw = snap.exists() ? (snap.data() as Partial<GgDemoModeConfig>) : null;
+      const resolved: GgDemoModeConfig = {
+        demoEnabled: typeof raw?.demoEnabled === 'boolean' ? raw.demoEnabled : true,
+        updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
+        updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+      };
+      writeCachedDemoModeConfig(resolved);
+      return resolved;
+    } catch {
+      return cached?.config ?? { demoEnabled: true };
+    }
+  },
+
+  subscribeDemoModeConfig(
+    onConfig: (config: GgDemoModeConfig) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    const cached = readCachedDemoModeConfig();
+    if (cached) {
+      onConfig(cached.config);
+    }
+    return onSnapshot(
+      doc(db, SETTINGS_COL, GG_DEMO_CONFIG_DOC),
+      (snap) => {
+        const raw = snap.exists() ? (snap.data() as Partial<GgDemoModeConfig>) : null;
+        const resolved: GgDemoModeConfig = {
+          demoEnabled: typeof raw?.demoEnabled === 'boolean' ? raw.demoEnabled : true,
+          updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
+          updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+        };
+        writeCachedDemoModeConfig(resolved);
+        onConfig(resolved);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          onConfig(cached?.config ?? { demoEnabled: true });
+          return;
+        }
+        if (onError) {
+          onError(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+    );
+  },
+
+  async updateDemoModeEnabled(
+    demoEnabled: boolean,
+    updatedBy?: string
+  ): Promise<GgDemoModeConfig> {
+    const updatedAt = new Date().toISOString();
+    const cleanActor = updatedBy ? String(updatedBy).trim().slice(0, 120) : undefined;
+    const payload = stripUndefinedDeep({
+      businessName: DEFAULT_SETTINGS.businessName || 'Glamour Galleria',
+      currencySymbol: DEFAULT_SETTINGS.currencySymbol || '₹',
+      currencyCode: DEFAULT_SETTINGS.currencyCode || 'INR',
+      invoicePrefix: DEFAULT_SETTINGS.invoicePrefix || 'GG',
+      demoEnabled: Boolean(demoEnabled),
+      updatedAt,
+      updatedBy: cleanActor,
+    });
+    try {
+      await setDoc(doc(db, SETTINGS_COL, GG_DEMO_CONFIG_DOC), payload, {
+        merge: true,
+      });
+      const resolved: GgDemoModeConfig = {
+        demoEnabled: Boolean(demoEnabled),
+        updatedAt,
+        updatedBy: cleanActor,
+      };
+      writeCachedDemoModeConfig(resolved);
+      return resolved;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${SETTINGS_COL}/${GG_DEMO_CONFIG_DOC}`
+      );
+    }
+  },
+
+  fetchDemoProfilesPage(params: {
+    offset?: number;
+    limit?: number;
+    gender?: GgDemoGender | 'all';
+    excludeIds?: Set<string>;
+    demoEnabled: boolean;
+  }): {
+    items: CustomerChatPeer[];
+    nextOffset: number | null;
+    hasMore: boolean;
+  } {
+    if (!params.demoEnabled) {
+      return { items: [], nextOffset: null, hasMore: false };
+    }
+    return getDemoProfilesPage({
+      offset: params.offset,
+      limit: Math.min(30, Math.max(1, Math.floor(params.limit ?? 12))),
+      gender: params.gender,
+      excludeIds: params.excludeIds,
+    });
+  },
+
+  fetchDemoFeedPostsPage(params: {
+    cursorIndex?: number;
+    limit?: number;
+    excludeIds?: Set<string>;
+    demoEnabled: boolean;
+  }): {
+    posts: GgFeedPost[];
+    authors: CustomerChatPeer[];
+    nextCursor: number | null;
+    hasMore: boolean;
+  } {
+    if (!params.demoEnabled) {
+      return { posts: [], authors: [], nextCursor: null, hasMore: false };
+    }
+    return getDemoFeedPostsPage({
+      cursorIndex: params.cursorIndex,
+      limit: Math.min(20, Math.max(1, Math.floor(params.limit ?? 10))),
+      excludeIds: params.excludeIds,
+    });
+  },
+
+  fetchDemoStoriesSlice(params: {
+    limit?: number;
+    offset?: number;
+    excludeIds?: Set<string>;
+    demoEnabled: boolean;
+  }): GgStory[] {
+    if (!params.demoEnabled) return [];
+    return getDemoStoriesSlice({
+      limit: Math.min(18, Math.max(1, Math.floor(params.limit ?? 12))),
+      offset: params.offset,
+      excludeIds: params.excludeIds,
+    });
+  },
+
+  fetchDemoProfileById(
+    profileId: string,
+    demoEnabled: boolean
+  ): CustomerChatPeer | null {
+    if (!demoEnabled || !isDemoEntityId(profileId)) return null;
+    return getDemoProfileById(profileId);
   },
 };
 

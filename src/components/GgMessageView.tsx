@@ -104,6 +104,7 @@ import {
   isPeerCurrentlyOnline,
   normalizeContactDigitsKey,
 } from '../utils/ggPresence';
+import { isDemoEntityId } from '../utils/ggDemoPool';
 import {
   closeGgIncomingCallNotification,
   closeGgIncomingMessageNotification,
@@ -670,6 +671,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [feedOverlaysCloseSignal, setFeedOverlaysCloseSignal] = useState(0);
   const [profileAddStoryNonce, setProfileAddStoryNonce] = useState(0);
   const [lastFeedSeenAt, setLastFeedSeenAt] = useState<string>('');
+  const [demoModeEnabled, setDemoModeEnabled] = useState<boolean>(
+    () => api.getCachedDemoModeConfig().demoEnabled
+  );
+  const [demoStories, setDemoStories] = useState<GgStory[]>([]);
+  const [demoFeedPosts, setDemoFeedPosts] = useState<GgFeedPost[]>([]);
+  const [demoFeedAuthors, setDemoFeedAuthors] = useState<
+    Record<string, CustomerChatPeer>
+  >({});
+  const [demoFeedCursor, setDemoFeedCursor] = useState(0);
+  const [hasMoreDemoFeed, setHasMoreDemoFeed] = useState(false);
+  const [loadingMoreDemoFeed, setLoadingMoreDemoFeed] = useState(false);
+  const [demoSuggestedPeers, setDemoSuggestedPeers] = useState<
+    CustomerChatPeer[]
+  >([]);
+  const [demoPendingFriendIds, setDemoPendingFriendIds] = useState<Set<string>>(
+    () => new Set()
+  );
   void allProducts;
   void onOpenStoreProduct;
 
@@ -2883,6 +2901,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setCallError(`Calls are blocked between you and ${targetPeer.name}.`);
       return;
     }
+    if (targetPeer.isDemo || isDemoEntityId(targetPeer.id)) {
+      setChatToast(
+        `${mode === 'video' ? 'Video' : 'Voice'} calls are available once ${targetPeer.name} accepts your friend request.`
+      );
+      return;
+    }
 
     isCallStartingOrAcceptingRef.current = true;
     const generation = activeCallGenerationRef.current + 1;
@@ -3312,6 +3336,25 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setChatError('Unblock this user first to send a friend request.');
       return;
     }
+    if (peer.isDemo || isDemoEntityId(peer.id)) {
+      setDemoPendingFriendIds((prev) => {
+        const next = new Set(prev);
+        next.add(peer.id);
+        try {
+          if (typeof window !== 'undefined' && myId) {
+            window.localStorage.setItem(
+              `gg_demo_sent_reqs_${myId}`,
+              JSON.stringify(Array.from(next))
+            );
+          }
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+      setChatToast(`Friend request sent to ${peer.savedContactName || peer.name}.`);
+      return;
+    }
     setChatError('');
     setConnectionBusyPeerId(peer.id);
     try {
@@ -3356,6 +3399,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setConnectionBusyPeerId(null);
     }
   };
+
+  const handleCancelDemoFriendRequest = useCallback(
+    (peer: CustomerChatPeer) => {
+      if (!peer?.id) return;
+      setDemoPendingFriendIds((prev) => {
+        const next = new Set(prev);
+        next.delete(peer.id);
+        try {
+          if (typeof window !== 'undefined' && myId) {
+            window.localStorage.setItem(
+              `gg_demo_sent_reqs_${myId}`,
+              JSON.stringify(Array.from(next))
+            );
+          }
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+      setChatToast('Friend request cancelled.');
+    },
+    [myId]
+  );
 
   const handleRespondConnection = async (
     conn: GgConnectionRecord,
@@ -3409,6 +3475,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const handleOpenDirectChat = useCallback(
     async (peer: CustomerChatPeer) => {
       if (!loggedInCustomer || peer.id === loggedInCustomer.id) return;
+      if (peer.isDemo || isDemoEntityId(peer.id)) {
+        setChatToast(
+          `Chat will be available once ${peer.name} accepts your friend request.`
+        );
+        return;
+      }
       void unlockGgAudio();
       playGgMessageTapSound();
       setChatError('');
@@ -4470,6 +4542,188 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [myId, allowedFeedAuthorIdsKey]);
+
+  useEffect(() => {
+    if (!myId) {
+      setDemoPendingFriendIds(new Set());
+      return;
+    }
+    try {
+      const raw =
+        typeof window !== 'undefined'
+          ? window.localStorage.getItem(`gg_demo_sent_reqs_${myId}`)
+          : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setDemoPendingFriendIds(
+            new Set(parsed.filter((item): item is string => typeof item === 'string'))
+          );
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setDemoPendingFriendIds(new Set());
+  }, [myId]);
+
+  useEffect(() => {
+    if (!myId) return undefined;
+    const unsub = api.subscribeDemoModeConfig(
+      (cfg) => setDemoModeEnabled(cfg.demoEnabled),
+      () => undefined
+    );
+    return unsub;
+  }, [myId]);
+
+  useEffect(() => {
+    if (!myId || !demoModeEnabled) {
+      setDemoStories([]);
+      setDemoFeedPosts([]);
+      setDemoFeedAuthors({});
+      setDemoFeedCursor(0);
+      setHasMoreDemoFeed(false);
+      setLoadingMoreDemoFeed(false);
+      setDemoSuggestedPeers([]);
+      setInspectedPeer((prev) =>
+        prev && (prev.isDemo || isDemoEntityId(prev.id)) ? null : prev
+      );
+      return;
+    }
+
+    const storiesSlice = api.fetchDemoStoriesSlice({
+      limit: 12,
+      excludeIds: twoWayBlockedIdSet,
+      demoEnabled: true,
+    });
+    const firstPostsPage = api.fetchDemoFeedPostsPage({
+      cursorIndex: 0,
+      limit: 10,
+      excludeIds: twoWayBlockedIdSet,
+      demoEnabled: true,
+    });
+    const suggestedPage = api.fetchDemoProfilesPage({
+      offset: 0,
+      limit: 24,
+      excludeIds: twoWayBlockedIdSet,
+      demoEnabled: true,
+    });
+
+    const authorMap: Record<string, CustomerChatPeer> = {};
+    for (const author of firstPostsPage.authors) {
+      authorMap[author.id] = author;
+    }
+    for (const peer of suggestedPage.items) {
+      if (!authorMap[peer.id]) {
+        authorMap[peer.id] = peer;
+      }
+    }
+
+    setDemoStories(storiesSlice);
+    setDemoFeedPosts(firstPostsPage.posts);
+    setDemoFeedAuthors(authorMap);
+    setDemoFeedCursor(firstPostsPage.nextCursor ?? 0);
+    setHasMoreDemoFeed(firstPostsPage.hasMore);
+    setDemoSuggestedPeers(suggestedPage.items);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myId, demoModeEnabled]);
+
+  const handleLoadMoreDemoFeed = useCallback(() => {
+    if (!demoModeEnabled || !hasMoreDemoFeed || loadingMoreDemoFeed) return;
+    setLoadingMoreDemoFeed(true);
+    try {
+      const nextPage = api.fetchDemoFeedPostsPage({
+        cursorIndex: demoFeedCursor,
+        limit: 10,
+        excludeIds: twoWayBlockedIdSet,
+        demoEnabled: demoModeEnabled,
+      });
+      setDemoFeedPosts((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const added = nextPage.posts.filter((p) => !seen.has(p.id));
+        return [...prev, ...added];
+      });
+      setDemoFeedAuthors((prev) => {
+        const merged = { ...prev };
+        for (const author of nextPage.authors) {
+          if (!merged[author.id]) {
+            merged[author.id] = author;
+          }
+        }
+        return merged;
+      });
+      setDemoFeedCursor(nextPage.nextCursor ?? demoFeedCursor);
+      setHasMoreDemoFeed(nextPage.hasMore);
+    } finally {
+      setLoadingMoreDemoFeed(false);
+    }
+  }, [demoModeEnabled, hasMoreDemoFeed, loadingMoreDemoFeed, demoFeedCursor, twoWayBlockedIdSet]);
+
+  const mergedFeedStories = useMemo(() => {
+    if (!demoModeEnabled || demoStories.length === 0) return feedStories;
+    const filteredDemo = demoStories.filter(
+      (s) => !twoWayBlockedIdSet.has(s.authorId)
+    );
+    return [...feedStories, ...filteredDemo];
+  }, [demoModeEnabled, feedStories, demoStories, twoWayBlockedIdSet]);
+
+  const mergedFeedPosts = useMemo(() => {
+    if (!demoModeEnabled || demoFeedPosts.length === 0) return feedPosts;
+    const filteredDemo = demoFeedPosts.filter(
+      (p) => !twoWayBlockedIdSet.has(p.authorId)
+    );
+    return [...feedPosts, ...filteredDemo].sort(
+      (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
+    );
+  }, [demoModeEnabled, feedPosts, demoFeedPosts, twoWayBlockedIdSet]);
+
+  const mergedFeedPeersById = useMemo(() => {
+    if (!demoModeEnabled) return feedPeersById;
+    const map = new Map<string, CustomerChatPeer>(feedPeersById);
+    for (const peer of Object.values(demoFeedAuthors)) {
+      if (!peer?.id || twoWayBlockedIdSet.has(peer.id) || map.has(peer.id)) {
+        continue;
+      }
+      map.set(peer.id, sanitizePeerForInspect(peer));
+    }
+    for (const peer of demoSuggestedPeers) {
+      if (!peer?.id || twoWayBlockedIdSet.has(peer.id) || map.has(peer.id)) {
+        continue;
+      }
+      map.set(peer.id, sanitizePeerForInspect(peer));
+    }
+    return map;
+  }, [
+    demoModeEnabled,
+    feedPeersById,
+    demoFeedAuthors,
+    demoSuggestedPeers,
+    twoWayBlockedIdSet,
+    sanitizePeerForInspect,
+  ]);
+
+  const mergedSuggestedForProfile = useMemo(() => {
+    if (!demoModeEnabled || demoSuggestedPeers.length === 0) {
+      return feedMatchedPeersList;
+    }
+    const existingIds = new Set(feedMatchedPeersList.map((p) => p.id));
+    const extras = demoSuggestedPeers
+      .filter(
+        (p) =>
+          p?.id &&
+          !existingIds.has(p.id) &&
+          !twoWayBlockedIdSet.has(p.id)
+      )
+      .map((p) => sanitizePeerForInspect(p));
+    return [...feedMatchedPeersList, ...extras];
+  }, [
+    demoModeEnabled,
+    feedMatchedPeersList,
+    demoSuggestedPeers,
+    twoWayBlockedIdSet,
+    sanitizePeerForInspect,
+  ]);
 
   const feedUnreadBadge = useMemo(() => {
     if (!myId || bottomTab === 'feed') return 0;
@@ -6936,10 +7190,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 {bottomTab === 'feed' && (
                   <GgFeedSection
                     loggedInCustomer={loggedInCustomer}
-                    stories={feedStories}
-                    posts={feedPosts}
-                    peersById={feedPeersById}
+                    stories={mergedFeedStories}
+                    posts={mergedFeedPosts}
+                    peersById={mergedFeedPeersById}
                     matchedContactsList={feedMatchedPeersList}
+                    suggestedPeers={demoModeEnabled ? demoSuggestedPeers : []}
+                    demoPendingFriendIds={demoPendingFriendIds}
+                    onCancelDemoFriendRequest={handleCancelDemoFriendRequest}
+                    hasMorePosts={demoModeEnabled && hasMoreDemoFeed}
+                    loadingMorePosts={loadingMoreDemoFeed}
+                    onLoadMorePosts={handleLoadMoreDemoFeed}
                     connections={connections}
                     notifications={ggNotifications}
                     blockedIds={twoWayBlockedIdSet}
@@ -6990,12 +7250,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     <GgToolsProfileHub
                       key={`tools-hub-${loggedInCustomer.id}`}
                       customer={loggedInCustomer}
-                      posts={feedPosts}
+                      posts={mergedFeedPosts}
                       friendsCount={connectedPeers.length}
-                      peersById={feedPeersById}
+                      peersById={mergedFeedPeersById}
                       connections={connections}
                       acceptedFriendPeers={connectedPeers.map(sanitizePeerForInspect)}
-                      suggestedContacts={feedMatchedPeersList}
+                      suggestedContacts={mergedSuggestedForProfile}
+                      demoPendingFriendIds={demoPendingFriendIds}
+                      onCancelDemoFriendRequest={handleCancelDemoFriendRequest}
                       busyPeerId={connectionBusyPeerId}
                       blockedIds={twoWayBlockedIdSet}
                       onClientUpdated={onClientUpdated}
@@ -9875,7 +10137,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 );
                 const peerPosts = isBlockedAny
                   ? []
-                  : feedPosts.filter((p) => {
+                  : mergedFeedPosts.filter((p) => {
                       if (p.authorId !== peer.id) return false;
                       const priv = p.privacy || 'contacts';
                       if (priv === 'only_me') return false;
@@ -9961,15 +10223,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           <div className="pt-11 flex items-center gap-1.5 flex-wrap justify-end">
                             {!isBlockedAny &&
                               (!conn ? (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleSendFriendRequest(peer)}
-                                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
-                                >
-                                  <UserPlus className="w-3.5 h-3.5" />
-                                  <span>Add Friend</span>
-                                </button>
+                                (peer.isDemo || isDemoEntityId(peer.id)) &&
+                                demoPendingFriendIds.has(peer.id) ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleCancelDemoFriendRequest(peer)
+                                    }
+                                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#475569] cursor-pointer"
+                                  >
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>Cancel Request</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleSendFriendRequest(peer)}
+                                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
+                                  >
+                                    <UserPlus className="w-3.5 h-3.5" />
+                                    <span>Add Friend</span>
+                                  </button>
+                                )
                               ) : conn.status === 'pending' &&
                                 conn.requesterId === myId ? (
                                 <button

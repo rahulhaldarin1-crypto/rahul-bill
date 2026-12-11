@@ -38,6 +38,11 @@ import { ADMIN_CREST_PATH, BrandLogo } from './BrandLogo';
 interface DashboardViewProps {
   workspace: WorkspaceData;
   onNavigate: (route: AppRoute) => void;
+  demoEnabled?: boolean;
+  demoUpdating?: boolean;
+  demoError?: string | null;
+  isViewOnlyAdmin?: boolean;
+  onToggleDemoMode?: (nextEnabled: boolean) => Promise<void> | void;
 }
 
 interface MenuCard {
@@ -54,6 +59,11 @@ interface MenuCard {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   workspace,
   onNavigate,
+  demoEnabled = true,
+  demoUpdating = false,
+  demoError = null,
+  isViewOnlyAdmin = false,
+  onToggleDemoMode,
 }) => {
   const {
     settings,
@@ -514,6 +524,80 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 : activeBoostedCount > 0
                   ? ` (${activeBoostedCount})`
                   : ''}
+            </span>
+          </button>
+        </div>
+      </section>
+
+      {/* GG MESSAGE Feed Demo Mode (ON / OFF) Toggle Card */}
+      <section className="rounded-2xl border border-[#E9D5FF] bg-gradient-to-r from-[#FFF7FB] via-white to-[#F7F2FF] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#DB2777] to-[#7E22CE] flex items-center justify-center text-white shrink-0 shadow-sm">
+            <Users className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm sm:text-base font-bold text-[#1F122B]">
+                GG MESSAGE Feed · Demo Mode
+              </h2>
+              <span
+                className={`rounded-md px-2 py-0.5 text-[11px] font-bold leading-none ${
+                  demoEnabled
+                    ? 'bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0]'
+                    : 'bg-[#FFF1F2] text-[#BE123C] border border-[#FECDD3]'
+                }`}
+              >
+                {demoEnabled ? 'ON' : 'OFF'}
+              </span>
+            </div>
+            <p className="text-xs text-[#6B5B7B] mt-1 leading-relaxed">
+              Controls the 3,000 curated demo profiles (1,000 Male · 2,000 Female), Feed posts, Stories &amp; friend suggestions without affecting real user accounts.
+            </p>
+            {demoError && (
+              <p className="text-xs font-semibold text-[#BE123C] mt-1.5">
+                {demoError}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+          <span className="text-xs font-mono-num font-semibold text-[#5B4B6B]">
+            3,000 Profiles
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={demoEnabled}
+            aria-label="Toggle GG MESSAGE Demo Mode"
+            disabled={demoUpdating || isViewOnlyAdmin || !onToggleDemoMode}
+            onClick={() => {
+              if (!onToggleDemoMode) return;
+              void onToggleDemoMode(!demoEnabled);
+            }}
+            className={`relative inline-flex items-center gap-2.5 rounded-xl px-4 py-2.5 text-xs font-bold transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+              demoEnabled
+                ? 'bg-[#15803D] text-white hover:bg-[#166534] shadow-sm'
+                : 'bg-[#1F122B] text-white hover:bg-[#3B264E] shadow-sm'
+            }`}
+          >
+            <span
+              className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
+                demoEnabled ? 'bg-white/30' : 'bg-white/20'
+              }`}
+            >
+              <span
+                className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                  demoEnabled ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </span>
+            <span>
+              {demoUpdating
+                ? 'Saving...'
+                : demoEnabled
+                  ? 'Demo ON'
+                  : 'Demo OFF'}
             </span>
           </button>
         </div>

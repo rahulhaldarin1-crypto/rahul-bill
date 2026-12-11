@@ -17,7 +17,8 @@ service cloud.firestore {
         && data.invoicePrefix is string && data.invoicePrefix.size() <= 20
         && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 120))
         && (!('paymentQrDataUrl' in data) || (data.paymentQrDataUrl is string && data.paymentQrDataUrl.size() <= 350000))
-        && (!('lastAdminOtpVerifiedAt' in data) || (data.lastAdminOtpVerifiedAt is string && data.lastAdminOtpVerifiedAt.size() <= 60));
+        && (!('lastAdminOtpVerifiedAt' in data) || (data.lastAdminOtpVerifiedAt is string && data.lastAdminOtpVerifiedAt.size() <= 60))
+        && (!('demoEnabled' in data) || data.demoEnabled is bool);
     }
 
     function isValidPaymentSettings(data) {
@@ -53,7 +54,9 @@ service cloud.firestore {
         && (!('hometown' in data) || (data.hometown is string && data.hometown.size() <= 120))
         && (!('kycVerified' in data) || data.kycVerified is bool)
         && (!('kycEmail' in data) || (data.kycEmail is string && data.kycEmail.size() <= 160))
-        && (!('kycVerifiedAt' in data) || (data.kycVerifiedAt is string && data.kycVerifiedAt.size() <= 60));
+        && (!('kycVerifiedAt' in data) || (data.kycVerifiedAt is string && data.kycVerifiedAt.size() <= 60))
+        && (!('isDemo' in data) || data.isDemo is bool)
+        && (!('demoGender' in data) || data.demoGender in ['male', 'female']);
     }
 
     function isValidProduct(data) {
@@ -622,11 +625,13 @@ service cloud.firestore {
 
     function isValidGgStory(data) {
       return data.keys().hasAll(['id', 'authorId', 'authorName', 'mediaType', 'mediaUrl', 'createdAt', 'expiresAt'])
-        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'mediaType', 'mediaUrl', 'cloudinaryPublicId', 'caption', 'durationSec', 'audioUrl', 'audioPublicId', 'audioTitle', 'audioStartSec', 'audioEndSec', 'audioDurationSec', 'viewedByIds', 'viewCount', 'createdAt', 'expiresAt'])
+        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'isDemo', 'demoGender', 'mediaType', 'mediaUrl', 'cloudinaryPublicId', 'caption', 'durationSec', 'audioUrl', 'audioPublicId', 'audioTitle', 'audioStartSec', 'audioEndSec', 'audioDurationSec', 'viewedByIds', 'viewCount', 'createdAt', 'expiresAt'])
         && isValidId(data.id)
         && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
         && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 1000))
+        && (!('isDemo' in data) || data.isDemo is bool)
+        && (!('demoGender' in data) || data.demoGender in ['male', 'female'])
         && data.mediaType in ['image', 'video']
         && data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 1000 && data.mediaUrl.matches('^https://.*')
         && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 300))
@@ -666,11 +671,13 @@ service cloud.firestore {
 
     function isValidGgFeedPost(data) {
       return data.keys().hasAll(['id', 'authorId', 'authorName', 'kind', 'text', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'kind', 'text', 'privacy', 'mediaUrl', 'mediaType', 'cloudinaryPublicId', 'mediaWidth', 'mediaHeight', 'mediaBytes', 'mediaDurationSec', 'likedByIds', 'reactionsByUser', 'likesCount', 'commentsCount', 'sharesCount', 'editedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'isDemo', 'demoGender', 'kind', 'text', 'privacy', 'mediaUrl', 'mediaType', 'cloudinaryPublicId', 'mediaWidth', 'mediaHeight', 'mediaBytes', 'mediaDurationSec', 'likedByIds', 'reactionsByUser', 'likesCount', 'commentsCount', 'sharesCount', 'editedAt', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
         && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 1000))
+        && (!('isDemo' in data) || data.isDemo is bool)
+        && (!('demoGender' in data) || data.demoGender in ['male', 'female'])
         && data.kind in ['text', 'photo', 'reel']
         && data.text is string && data.text.size() <= 3000
         && (data.kind != 'text' || data.text.size() >= 1)

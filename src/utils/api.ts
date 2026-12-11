@@ -25,6 +25,7 @@ import {
   GgChatMessageType,
   GgChatThread,
   GgConnectionRecord,
+  GgDemoGender,
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
@@ -1526,6 +1527,57 @@ export const api = {
 
   markAllGgNotificationsRead(recipientId: string) {
     return firestoreService.markAllGgNotificationsRead(recipientId);
+  },
+
+  getCachedDemoModeConfig() {
+    return firestoreService.getCachedDemoModeConfig();
+  },
+
+  fetchDemoModeConfig(forceFresh = false) {
+    return firestoreService.fetchDemoModeConfig(forceFresh);
+  },
+
+  subscribeDemoModeConfig(
+    onConfig: (config: { demoEnabled: boolean; updatedAt?: string; updatedBy?: string }) => void,
+    onError?: (err: Error) => void
+  ) {
+    return firestoreService.subscribeDemoModeConfig(onConfig, onError);
+  },
+
+  updateDemoModeEnabled(demoEnabled: boolean, updatedBy?: string) {
+    return firestoreService.updateDemoModeEnabled(demoEnabled, updatedBy);
+  },
+
+  fetchDemoProfilesPage(params: {
+    offset?: number;
+    limit?: number;
+    gender?: GgDemoGender | 'all';
+    excludeIds?: Set<string>;
+    demoEnabled: boolean;
+  }) {
+    return firestoreService.fetchDemoProfilesPage(params);
+  },
+
+  fetchDemoFeedPostsPage(params: {
+    cursorIndex?: number;
+    limit?: number;
+    excludeIds?: Set<string>;
+    demoEnabled: boolean;
+  }) {
+    return firestoreService.fetchDemoFeedPostsPage(params);
+  },
+
+  fetchDemoStoriesSlice(params: {
+    limit?: number;
+    offset?: number;
+    excludeIds?: Set<string>;
+    demoEnabled: boolean;
+  }) {
+    return firestoreService.fetchDemoStoriesSlice(params);
+  },
+
+  fetchDemoProfileById(profileId: string, demoEnabled: boolean) {
+    return firestoreService.fetchDemoProfileById(profileId, demoEnabled);
   },
 };
 

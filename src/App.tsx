@@ -294,6 +294,11 @@ export default function App() {
   } | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [demoEnabled, setDemoEnabled] = useState<boolean>(() =>
+    api.getCachedDemoModeConfig().demoEnabled
+  );
+  const [demoUpdating, setDemoUpdating] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
   const [exitPromptToast, setExitPromptToast] = useState<string | null>(null);
   const [apkUpdateInfo, setApkUpdateInfo] = useState<NativeApkUpdateInfo | null>(null);
   const [showEntrySplash, setShowEntrySplash] = useState<boolean>(() => {
@@ -758,6 +763,18 @@ export default function App() {
       }
 
       setLoading(true);
+      const unsubDemoConfig = api.subscribeDemoModeConfig(
+        (cfg) => {
+          if (!active) return;
+          setDemoEnabled(cfg.demoEnabled);
+          setDemoError(null);
+        },
+        () => {
+          if (active) {
+            setDemoError('Could not sync Demo Mode status.');
+          }
+        }
+      );
       api
         .fetchWorkspace()
         .then((data) => {
@@ -793,6 +810,11 @@ export default function App() {
         .finally(() => {
           if (active) setLoading(false);
         });
+      return () => {
+        active = false;
+        unsubDemoConfig();
+        if (unsubscribe) unsubscribe();
+      };
     } else if (standaloneMessageMode) {
       // Standalone GG MESSAGE host (message.glamourgalleria.top): load lightweight branding without blocking on storefront catalog
       setLoading(false);
@@ -1706,6 +1728,31 @@ export default function App() {
     showToast('Request deleted.');
   };
 
+  const handleToggleDemoMode = async (nextEnabled: boolean) => {
+    assertAdminPermission('manageStoreControls', { label: 'GG MESSAGE Demo Mode' });
+    setDemoError(null);
+    setDemoUpdating(true);
+    try {
+      const updated = await api.updateDemoModeEnabled(
+        nextEnabled,
+        auth.currentUser?.email || 'Admin'
+      );
+      setDemoEnabled(updated.demoEnabled);
+      showToast(
+        updated.demoEnabled
+          ? 'GG MESSAGE Demo Mode turned ON (3,000 profiles active in Feed).'
+          : 'GG MESSAGE Demo Mode turned OFF (demo profiles hidden).'
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to update Demo Mode.';
+      setDemoError(msg);
+      showToast(msg);
+    } finally {
+      setDemoUpdating(false);
+    }
+  };
+
   const handleUpdateSellerStatus = async (
     applicationId: string,
     status: SellerAccountStatus,
@@ -2193,6 +2240,11 @@ export default function App() {
           <DashboardView
             workspace={workspace}
             onNavigate={(nextRoute) => navigateTo(nextRoute)}
+            demoEnabled={demoEnabled}
+            demoUpdating={demoUpdating}
+            demoError={demoError}
+            isViewOnlyAdmin={isViewOnlyAdmin}
+            onToggleDemoMode={handleToggleDemoMode}
           />
         )}
 

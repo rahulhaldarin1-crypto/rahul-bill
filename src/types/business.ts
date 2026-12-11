@@ -321,6 +321,13 @@ export interface CustomerEngagementProfile {
 
 export type GgProfileRoleType = 'student' | 'working';
 export type GgProfileInfoVisibility = 'everyone' | 'friends' | 'only_me';
+export type GgDemoGender = 'male' | 'female';
+
+export interface GgDemoModeConfig {
+  demoEnabled: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
 
 export interface Client {
   id: string;
@@ -334,6 +341,8 @@ export interface Client {
   authUid?: string;
   deviceId?: string;
   isGuest?: boolean;
+  isDemo?: boolean;
+  demoGender?: GgDemoGender;
   profileCompleted?: boolean;
   mobile: string;
   whatsapp: string;
@@ -989,6 +998,8 @@ export interface CustomerChatPeer {
   email?: string;
   savedContactName?: string;
   isSavedContact?: boolean;
+  isDemo?: boolean;
+  demoGender?: GgDemoGender;
   isOnline?: boolean;
   lastSeen?: string;
   normalizedPhone?: string;
@@ -1118,6 +1129,8 @@ export interface GgStory {
   authorId: string;
   authorName: string;
   authorAvatar?: string;
+  isDemo?: boolean;
+  demoGender?: GgDemoGender;
   mediaType: GgStoryMediaType;
   mediaUrl: string;
   cloudinaryPublicId?: string;
@@ -1144,6 +1157,8 @@ export interface GgFeedPost {
   authorId: string;
   authorName: string;
   authorAvatar?: string;
+  isDemo?: boolean;
+  demoGender?: GgDemoGender;
   kind: GgFeedPostKind;
   text: string;
   privacy?: GgFeedPostPrivacy;

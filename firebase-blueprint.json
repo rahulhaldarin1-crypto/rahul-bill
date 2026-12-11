@@ -98,6 +98,8 @@
         "kycVerified": { "type": "boolean" },
         "kycEmail": { "type": "string", "maxLength": 160 },
         "kycVerifiedAt": { "type": "string", "maxLength": 60 },
+        "isDemo": { "type": "boolean" },
+        "demoGender": { "type": "string", "enum": ["male", "female"] },
         "createdAt": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
@@ -578,6 +580,8 @@
         "authorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "isDemo": { "type": "boolean" },
+        "demoGender": { "type": "string", "enum": ["male", "female"] },
         "mediaType": { "type": "string", "enum": ["image", "video"] },
         "mediaUrl": { "type": "string", "pattern": "^https://.*", "maxLength": 1000 },
         "cloudinaryPublicId": { "type": "string", "maxLength": 300 },
@@ -605,6 +609,8 @@
         "authorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "isDemo": { "type": "boolean" },
+        "demoGender": { "type": "string", "enum": ["male", "female"] },
         "kind": { "type": "string", "enum": ["text", "photo", "reel"] },
         "text": { "type": "string", "maxLength": 3000 },
         "privacy": { "type": "string", "enum": ["friends", "contacts", "only_me"] },
@@ -663,12 +669,31 @@
         "createdAt": { "type": "string", "maxLength": 60 }
       },
       "required": ["id", "recipientId", "actorId", "actorName", "type", "read", "createdAt"]
+    },
+    "GgDemoModeConfig": {
+      "title": "GgDemoModeConfig",
+      "description": "Single lightweight Firestore toggle document controlling GG MESSAGE Feed demo pool visibility.",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string", "maxLength": 120 },
+        "currencySymbol": { "type": "string", "maxLength": 10 },
+        "currencyCode": { "type": "string", "maxLength": 10 },
+        "invoicePrefix": { "type": "string", "maxLength": 20 },
+        "demoEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["businessName", "currencySymbol", "currencyCode", "invoicePrefix", "demoEnabled"]
     }
   },
   "firestore": {
     "/settings/business": {
       "schema": { "$ref": "#/entities/BusinessSettings" },
       "description": "Primary business settings document."
+    },
+    "/settings/gg_demo_config": {
+      "schema": { "$ref": "#/entities/GgDemoModeConfig" },
+      "description": "Admin-controlled Demo Mode (ON/OFF) switch for GG MESSAGE Feed."
     },
     "/payment_settings/{settingId}": {
       "schema": { "$ref": "#/entities/PaymentSettings" },
