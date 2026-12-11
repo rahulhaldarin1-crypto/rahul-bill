@@ -181,12 +181,14 @@ export const api = {
       pinCode?: string;
       bio?: string;
       age?: number | '';
+      birthday?: string;
       country?: string;
       district?: string;
       roleType?: GgProfileRoleType | '';
       schoolName?: string;
       workTitle?: string;
       infoVisibility?: GgProfileInfoVisibility;
+      profileLocked?: boolean;
       workplace?: string;
       education?: string;
       hometown?: string;

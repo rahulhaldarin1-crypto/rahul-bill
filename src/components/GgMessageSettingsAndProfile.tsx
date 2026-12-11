@@ -1024,13 +1024,13 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-white overflow-hidden">
       {/* Settings Header */}
-      <header className="shrink-0 h-14 px-2 sm:px-4 border-b border-[#E5E7EB] bg-white flex items-center justify-between gap-2">
+      <header className="shrink-0 h-14 px-2 sm:px-4 border-b border-[#F5DCE6] bg-[#FFF8FB] flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to GG MESSAGE inbox"
-            className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#111b21] cursor-pointer shrink-0"
+            className="w-11 h-11 rounded-full hover:bg-[#FCE7EF] flex items-center justify-center text-[#111b21] cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
@@ -1046,21 +1046,21 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
             });
           }}
           aria-label="Search settings"
-          className="w-11 h-11 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer shrink-0"
+          className="w-11 h-11 rounded-full hover:bg-[#FCE7EF] flex items-center justify-center text-[#54656f] cursor-pointer shrink-0"
         >
           {searchOpen ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
         </button>
       </header>
 
       {searchOpen && (
-        <div className="shrink-0 px-4 py-2.5 border-b border-[#F1F5F9] bg-[#F8FAFC]">
+        <div className="shrink-0 px-4 py-2.5 border-b border-[#F5DCE6] bg-[#FFF4F8]">
           <input
             type="search"
             autoFocus
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
             placeholder="Search settings..."
-            className="w-full rounded-full border border-[#D1D5DB] bg-white px-4 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
+            className="w-full rounded-full border border-[#F5DCE6] bg-white px-4 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#EC5A87] focus:outline-none"
           />
         </div>
       )}
@@ -1068,7 +1068,7 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
       {/* Scrollable Body */}
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
         {/* Top User Profile Card (Avatar opens lightbox; name card opens Customer Profile) */}
-        <div className="px-4 py-3.5 border-b border-[#E5E7EB] bg-white flex items-center justify-between gap-3">
+        <div className="px-4 py-3.5 border-b border-[#F5DCE6] bg-white flex items-center justify-between gap-3">
           <div className="flex items-center gap-3.5 min-w-0 flex-1">
             <CustomerAvatar
               photoDataUrl={customer.profilePhotoDataUrl}
@@ -1087,14 +1087,14 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
               className="min-w-0 flex-1 text-left group cursor-pointer"
             >
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-base font-bold text-[#111b21] truncate group-hover:text-[#0F4C5C] transition-colors">
+                <span className="text-base font-bold text-[#111b21] truncate group-hover:text-[#E14D7C] transition-colors">
                   {customer.name}
                 </span>
                 {customer.kycVerified && customer.kycEmail && (
                   <GgVerifiedBlueTick size={15} />
                 )}
               </div>
-              <div className="text-xs font-semibold text-[#0F4C5C] truncate mt-0.5">
+              <div className="text-xs font-semibold text-[#E14D7C] truncate mt-0.5">
                 {handle} · <span className="font-mono-num">ID: {customer.id}</span>
               </div>
               <div className="text-xs text-[#667781] truncate mt-0.5">
@@ -1112,7 +1112,7 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
               onClick={onOpenQrCard}
               aria-label="Short link QR (MY CODE)"
               title="Short link QR (MY CODE)"
-              className="w-11 h-11 rounded-full hover:bg-[#F0FDFA] flex items-center justify-center text-[#0F4C5C] cursor-pointer"
+              className="w-11 h-11 rounded-full hover:bg-[#FCE7EF] flex items-center justify-center text-[#E14D7C] cursor-pointer"
             >
               <QrCode className="w-5 h-5" />
             </button>
@@ -1121,7 +1121,7 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
               onClick={onOpenQrScanner}
               aria-label="Scan QR Code"
               title="Scan QR Code"
-              className="w-11 h-11 rounded-full hover:bg-[#F0FDFA] flex items-center justify-center text-[#0F4C5C] cursor-pointer"
+              className="w-11 h-11 rounded-full hover:bg-[#FCE7EF] flex items-center justify-center text-[#E14D7C] cursor-pointer"
             >
               <ScanLine className="w-5 h-5" />
             </button>
@@ -1137,7 +1137,7 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
         />
 
         {/* Structured Settings List */}
-        <div className="divide-y divide-[#F1F5F9]">
+        <div className="divide-y divide-[#FCE7EF]">
           {visibleRows.map((row) => {
             const Icon = row.icon;
             return (
@@ -1149,9 +1149,9 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
                   playGgMessageTapSound();
                   onSelectSection(row.id);
                 }}
-                className="w-full min-h-[60px] px-4 py-3 flex items-center gap-4 text-left hover:bg-[#F8FAFC] active:bg-[#F1F5F9] transition-colors cursor-pointer"
+                className="w-full min-h-[60px] px-4 py-3 flex items-center gap-4 text-left hover:bg-[#FFF8FB] active:bg-[#FCE7EF]/60 transition-colors cursor-pointer"
               >
-                <div className="w-10 h-10 rounded-full bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-full bg-[#FCE7EF] text-[#E14D7C] flex items-center justify-center shrink-0">
                   <Icon className="w-5 h-5" />
                 </div>
                 <div className="min-w-0 flex-1">
@@ -1291,14 +1291,14 @@ export const GgEmailKycCard: React.FC<{
   const isVerified = Boolean(customer.kycVerified && customer.kycEmail);
 
   return (
-    <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5 space-y-3">
+    <section className="rounded-2xl border border-[#F5DCE6] bg-white p-4 sm:p-5 space-y-3 shadow-xs">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <div
             className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
               isVerified
-                ? 'bg-[#ECFDF5] text-[#047857]'
-                : 'bg-[#F0FDFA] text-[#0F4C5C]'
+                ? 'bg-[#EFF6FF] text-[#1877F2]'
+                : 'bg-[#FCE7EF] text-[#E14D7C]'
             }`}
           >
             <ShieldCheck className="w-5 h-5" />
@@ -1377,12 +1377,12 @@ export const GgEmailKycCard: React.FC<{
                     }
                   }}
                   placeholder="yourname@gmail.com"
-                  className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                  className="flex-1 min-w-0 rounded-xl border border-[#F5DCE6] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={sendingOtp || verifyingOtp || (Boolean(otpSession) && cooldownSec > 0)}
-                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60 shrink-0"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#EC5A87] px-4 py-2 text-xs font-bold text-white hover:bg-[#d84875] cursor-pointer disabled:opacity-60 shrink-0"
                 >
                   {sendingOtp ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1448,6 +1448,20 @@ export const GgEmailKycCard: React.FC<{
 
 /* ---------------- REUSABLE PROFILE EDITOR CARD + FORM (Profile Screen & Tools Tab) ---------------- */
 
+function computeAgeFromBirthday(raw?: string): number | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  const d = new Date(clean);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) {
+    age -= 1;
+  }
+  return age > 0 && age <= 130 ? age : null;
+}
+
 interface GgProfileEditorFormProps {
   customer: Client;
   onClientUpdated?: (updated: Client) => void;
@@ -1477,6 +1491,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
   const [stateDraft, setStateDraft] = useState(customer.state || '');
   const [pinDraft, setPinDraft] = useState(customer.pinCode || '');
   const [bioDraft, setBioDraft] = useState(customer.bio || '');
+  const [birthdayDraft, setBirthdayDraft] = useState(customer.birthday || '');
   const [ageDraft, setAgeDraft] = useState(
     typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
   );
@@ -1522,6 +1537,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
     setStateDraft(customer.state || '');
     setPinDraft(customer.pinCode || '');
     setBioDraft(customer.bio || '');
+    setBirthdayDraft(customer.birthday || '');
     setAgeDraft(
       typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
     );
@@ -1543,6 +1559,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
     customer.state,
     customer.pinCode,
     customer.bio,
+    customer.birthday,
     customer.age,
     customer.country,
     customer.district,
@@ -1622,6 +1639,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
     setSavingProfile(true);
     try {
       const formattedHandle = formatGgHandle(handleDraft, nameDraft, customer.id);
+      const computedAge = parsedAge ?? computeAgeFromBirthday(birthdayDraft);
       const updated = await api.updateCustomerDisplayProfile(customer.id, {
         name: nameDraft,
         ggHandle: formattedHandle,
@@ -1631,7 +1649,8 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
         state: stateDraft,
         pinCode: pinDraft,
         bio: bioDraft,
-        age: parsedAge,
+        birthday: birthdayDraft.trim(),
+        age: computedAge,
         country: countryDraft,
         district: districtDraft,
         roleType: roleTypeDraft,
@@ -1810,7 +1829,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
       {/* Editable Customer Details */}
       <form
         onSubmit={(e) => void handleSaveProfile(e)}
-        className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5 space-y-3.5"
+        className="rounded-2xl border border-[#F5DCE6] bg-white p-4 sm:p-5 space-y-3.5"
       >
         <div>
           <h4 className="text-sm font-bold text-[#111b21]">Profile Details</h4>
@@ -1941,6 +1960,22 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
 
           <div>
             <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Birthday (Optional)
+            </label>
+            <input
+              type="date"
+              value={birthdayDraft}
+              onChange={(e) => {
+                setBirthdayDraft(e.target.value);
+                const derived = computeAgeFromBirthday(e.target.value);
+                if (derived) setAgeDraft(String(derived));
+              }}
+              className="w-full rounded-xl border border-[#F5DCE6] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
               Age (Optional)
             </label>
             <input
@@ -1949,8 +1984,8 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
               max={130}
               value={ageDraft}
               onChange={(e) => setAgeDraft(e.target.value)}
-              placeholder="e.g. 24"
-              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+              placeholder="e.g. 19"
+              className="w-full rounded-xl border border-[#F5DCE6] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
             />
           </div>
 
@@ -2015,8 +2050,8 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
                   onClick={() => setRoleTypeDraft(opt.id)}
                   className={`min-h-[40px] rounded-xl border px-2.5 py-2 text-xs font-bold cursor-pointer ${
                     roleTypeDraft === opt.id
-                      ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
-                      : 'border-[#E5E7EB] bg-white text-[#54656f]'
+                      ? 'border-[#EC5A87] bg-[#FCE7EF] text-[#E14D7C]'
+                      : 'border-[#F5DCE6] bg-white text-[#54656f]'
                   }`}
                 >
                   {opt.label}
@@ -2035,7 +2070,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
                 value={schoolNameDraft}
                 onChange={(e) => setSchoolNameDraft(e.target.value)}
                 placeholder="Enter school, college, or university"
-                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                className="w-full rounded-xl border border-[#F5DCE6] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
               />
             </div>
           )}
@@ -2050,7 +2085,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
                 value={workTitleDraft}
                 onChange={(e) => setWorkTitleDraft(e.target.value)}
                 placeholder="e.g. Designer at Studio"
-                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                className="w-full rounded-xl border border-[#F5DCE6] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
               />
             </div>
           )}
@@ -2060,7 +2095,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
           <button
             type="submit"
             disabled={savingProfile}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#0F4C5C] px-5 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#EC5A87] px-5 py-2 text-xs font-bold text-white hover:bg-[#d84875] cursor-pointer disabled:opacity-60"
           >
             <Check className="w-4 h-4" />
             <span>{savingProfile ? 'Saving...' : 'Save Profile Changes'}</span>

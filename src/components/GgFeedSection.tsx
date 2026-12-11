@@ -11,11 +11,14 @@ import {
   Eye,
   Globe,
   Heart,
+  Home,
   Image as ImageIcon,
   Loader2,
   Lock,
+  Menu,
   MessageCircle,
   MessageSquare,
+  MoreHorizontal,
   Music,
   Newspaper,
   Pause,
@@ -26,6 +29,7 @@ import {
   Reply,
   RotateCcw,
   Scissors,
+  Search,
   Send,
   Share2,
   Smile,
@@ -84,7 +88,7 @@ const FEED_REACTION_CHOICES: Array<{
   label: string;
   colorClass: string;
 }> = [
-  { id: 'like', emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  { id: 'like', emoji: '👍', label: 'Like', colorClass: 'text-[#E14D7C]' },
   { id: 'love', emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
   { id: 'haha', emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
   { id: 'wow', emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
@@ -95,7 +99,7 @@ const FEED_REACTION_BY_ID: Record<
   GgReactionType,
   { emoji: string; label: string; colorClass: string }
 > = {
-  like: { emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  like: { emoji: '👍', label: 'Like', colorClass: 'text-[#E14D7C]' },
   love: { emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
   haha: { emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
   wow: { emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
@@ -134,6 +138,12 @@ interface GgFeedSectionProps {
   exactPhoneSearchStatus: 'idle' | 'searching' | 'found' | 'not_found';
   exactPhoneMatchPeer: CustomerChatPeer | null;
   searchText: string;
+  onSearchTextChange?: (value: string) => void;
+  totalChatUnreadCount?: number;
+  onSwitchToChats?: () => void;
+  onOpenGroups?: () => void;
+  onOpenOverflowMenu?: () => void;
+  addStoryTriggerNonce?: number;
   activeSubTab?: GgFeedSubTab;
   onSubTabChange?: (tab: GgFeedSubTab) => void;
   focusPostAction?: {
@@ -329,6 +339,12 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   exactPhoneSearchStatus,
   exactPhoneMatchPeer,
   searchText,
+  onSearchTextChange,
+  totalChatUnreadCount = 0,
+  onSwitchToChats,
+  onOpenGroups,
+  onOpenOverflowMenu,
+  addStoryTriggerNonce,
   activeSubTab,
   onSubTabChange,
   focusPostAction,
@@ -357,6 +373,10 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     [onSubTabChange]
   );
   const [feedFilter, setFeedFilter] = useState<'all' | 'reels' | 'photos'>('all');
+  const [feedSearchOpen, setFeedSearchOpen] = useState(false);
+  const [quickAddMenuOpen, setQuickAddMenuOpen] = useState(false);
+  const [dismissedPostIds, setDismissedPostIds] = useState<Set<string>>(() => new Set());
+  const [postMenuId, setPostMenuId] = useState<string | null>(null);
   const [reelsMuted, setReelsMuted] = useState(true);
   const [confirmRemoveConnId, setConfirmRemoveConnId] = useState<string | null>(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
@@ -475,6 +495,14 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     onOverlayOpenChange(hasAnyOverlayOpen);
   }, [hasAnyOverlayOpen, onOverlayOpenChange]);
 
+  useEffect(() => {
+    if (!addStoryTriggerNonce) return;
+    setFeedSubTab('feed');
+    window.setTimeout(() => {
+      storyFileInputRef.current?.click();
+    }, 60);
+  }, [addStoryTriggerNonce, setFeedSubTab]);
+
   // Close all Feed overlays when Android/browser back closes inbox modals
   useEffect(() => {
     if (closeOverlaysSignal === 0) return;
@@ -493,6 +521,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     setSharePost(null);
     setEditingPost(null);
     setLikesModalPost(null);
+    setPostMenuId(null);
+    setQuickAddMenuOpen(false);
   }, [closeOverlaysSignal]);
 
   // Stop composer audio preview whenever the Story Composer closes
@@ -842,10 +872,11 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     [blockedIds, myId, effectiveFriendIdSet]
   );
 
-  // Filtered Feed Posts (search + privacy + blocked + All/Reels/Photos)
+  // Filtered Feed Posts (search + privacy + blocked + dismissed + All/Reels/Photos)
   const filteredPosts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return posts.filter((post) => {
+      if (dismissedPostIds.has(post.id)) return false;
       if (!canViewPost(post)) return false;
       if (feedFilter === 'reels' && post.kind !== 'reel') return false;
       if (feedFilter === 'photos' && post.kind !== 'photo') return false;
@@ -856,7 +887,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         post.text.toLowerCase().includes(q)
       );
     });
-  }, [posts, feedFilter, searchText, resolveAuthorMeta, canViewPost]);
+  }, [posts, feedFilter, searchText, resolveAuthorMeta, canViewPost, dismissedPostIds]);
 
   // Video / Reels Posts for dedicated Top Bar "Videos" tab
   const filteredVideoPosts = useMemo(() => {
@@ -1839,7 +1870,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           type="button"
           disabled={isBusy}
           onClick={() => onSendFriendRequest(peer)}
-          className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F4C5C] text-white font-bold hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer shrink-0 ${
+          className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#EC5A87] text-white font-bold hover:bg-[#D94674] disabled:opacity-50 cursor-pointer shrink-0 ${
             compact ? 'px-2.5 text-[11px]' : 'px-3.5 text-xs'
           }`}
         >
@@ -1856,7 +1887,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     if (conn.status === 'pending' && conn.requesterId === myId) {
       return (
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="inline-flex items-center gap-1 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] font-semibold text-[#475569]">
+          <span className="inline-flex items-center gap-1 rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] px-2.5 py-1.5 text-[11px] font-semibold text-[#9F2952]">
             <Clock className="w-3 h-3" />
             <span>Requested</span>
           </span>
@@ -1881,7 +1912,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             type="button"
             disabled={isBusy}
             onClick={() => onRespondFriendRequest(conn, 'accepted', peer)}
-            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 text-[11px] font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#EC5A87] px-3 text-[11px] font-bold text-white hover:bg-[#D94674] disabled:opacity-50 cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
             <span>Accept</span>
@@ -1979,13 +2010,41 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       )
     ).slice(0, 3);
 
+    const reactorIdsOrdered = Array.from(
+      new Set([
+        ...Object.keys(post.reactionsByUser || {}),
+        ...(post.likedByIds || []),
+      ])
+    ).filter((id) => !blockedIds?.has(id));
+    const firstKnownReactorId =
+      reactorIdsOrdered.find((id) => id !== myId && peersById.has(id)) ||
+      reactorIdsOrdered[0];
+    const firstReactorName = firstKnownReactorId
+      ? firstKnownReactorId === myId
+        ? 'You'
+        : peersById.get(firstKnownReactorId)?.savedContactName ||
+          peersById.get(firstKnownReactorId)?.name ||
+          hydratedReactorPeers[firstKnownReactorId]?.name ||
+          ''
+      : '';
+    const likeSummaryLabel =
+      reactionCount <= 0
+        ? ''
+        : firstReactorName
+          ? reactionCount === 1
+            ? `Liked by ${firstReactorName}`
+            : `Liked by ${firstReactorName} and ${reactionCount - 1} ${
+                reactionCount - 1 === 1 ? 'other' : 'others'
+              }`
+          : `${reactionCount} ${reactionCount === 1 ? 'like' : 'likes'}`;
+
     return (
       <article
         key={`${keyPrefix}-post-${post.id}`}
-        className="rounded-2xl border border-[#E5E7EB] bg-white overflow-visible shadow-2xs"
+        className="rounded-2xl border border-[#F5DCE6] bg-white overflow-visible shadow-2xs"
       >
         {/* Author Header */}
-        <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
+        <div className="px-3.5 pt-3.5 pb-2 flex items-start justify-between gap-2">
           <button
             type="button"
             onClick={() => {
@@ -2000,11 +2059,11 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             <CustomerAvatar
               photoDataUrl={authorMeta.avatar}
               name={authorMeta.name}
-              size={40}
+              size={42}
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1 min-w-0">
-                <span className="text-sm font-bold text-[#111b21] truncate">
+                <span className="text-[14px] font-bold text-[#111b21] truncate">
                   {authorMeta.name}
                 </span>
                 {authorMeta.kycVerified && <GgVerifiedBlueTick size={14} />}
@@ -2012,23 +2071,17 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               <div className="flex items-center gap-1.5 text-[11px] text-[#667781] flex-wrap">
                 <span>{formatRelativeTime(post.createdAt, nowMs)}</span>
                 <span aria-hidden="true">·</span>
-                <span>
-                  {post.kind === 'reel'
-                    ? 'Reel Video'
-                    : post.kind === 'photo'
-                      ? 'Photo'
-                      : 'Post'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-0.5 text-[#0F4C5C] font-semibold">
+                <span
+                  title={FEED_PRIVACY_LABELS[postPrivacy]}
+                  className="inline-flex items-center gap-0.5 text-[#667781]"
+                >
                   {postPrivacy === 'only_me' ? (
-                    <Lock className="w-2.5 h-2.5" />
+                    <Lock className="w-3 h-3" />
                   ) : postPrivacy === 'friends' ? (
-                    <Users className="w-2.5 h-2.5" />
+                    <Users className="w-3 h-3" />
                   ) : (
-                    <Globe className="w-2.5 h-2.5" />
+                    <Globe className="w-3 h-3" />
                   )}
-                  <span>{FEED_PRIVACY_LABELS[postPrivacy]}</span>
                 </span>
                 {post.editedAt && (
                   <span className="text-[10px] text-[#94A3B8]">· Edited</span>
@@ -2037,59 +2090,129 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             </div>
           </button>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {!isOwn && rawPeerObj && (
-              <button
-                type="button"
-                onClick={() => onOpenPeerChat(rawPeerObj)}
-                aria-label={`Message ${authorMeta.name}`}
-                className="min-h-[36px] rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-[#F0FDFA] px-2.5 text-[11px] font-semibold text-[#0F4C5C] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>Chat</span>
-              </button>
+          <div className="relative flex items-center gap-0.5 shrink-0">
+            {isOwn && confirmDeletePostId === post.id ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={deletingPostId === post.id}
+                  onClick={() => void handleDeletePost(post.id)}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {deletingPostId === post.id ? 'Deleting...' : 'Delete'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeletePostId(null)}
+                  className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] text-[11px] font-semibold text-[#54656f] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPostMenuId((prev) => (prev === post.id ? null : post.id))
+                  }
+                  aria-label="Post options"
+                  className="min-h-[36px] min-w-[36px] rounded-full hover:bg-[#FFF0F5] text-[#54656f] flex items-center justify-center cursor-pointer"
+                >
+                  <MoreHorizontal className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isOwn) {
+                      setConfirmDeletePostId(post.id);
+                    } else {
+                      setDismissedPostIds((prev) => {
+                        const next = new Set(prev);
+                        next.add(post.id);
+                        return next;
+                      });
+                    }
+                  }}
+                  aria-label={isOwn ? 'Delete post' : 'Hide post'}
+                  className="min-h-[36px] min-w-[36px] rounded-full hover:bg-[#FFF0F5] text-[#54656f] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </>
             )}
-            {isOwn && (
-              <div className="flex items-center gap-0.5">
-                {confirmDeletePostId === post.id ? (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={deletingPostId === post.id}
-                      onClick={() => void handleDeletePost(post.id)}
-                      className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      {deletingPostId === post.id ? 'Deleting...' : 'Delete'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeletePostId(null)}
-                      className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] text-[11px] font-semibold text-[#54656f] cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
+
+            {postMenuId === post.id && (
+              <div className="absolute right-0 top-10 z-30 w-44 rounded-xl border border-[#F4D0DC] bg-white shadow-lg py-1 text-left">
+                {isOwn ? (
                   <>
                     <button
                       type="button"
                       onClick={() => {
+                        setPostMenuId(null);
                         setEditingPost(post);
                         setEditPostText(post.text || '');
                         setEditPostPrivacy(post.privacy || 'contacts');
                       }}
-                      aria-label="Edit post"
-                      className="min-h-[38px] min-w-[38px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                      className="w-full px-3 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
                     >
-                      <Pencil className="w-4 h-4" />
+                      <Pencil className="w-3.5 h-3.5 text-[#E14D7C]" />
+                      <span>Edit post</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setConfirmDeletePostId(post.id)}
-                      aria-label="Delete post"
-                      className="min-h-[38px] min-w-[38px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                      onClick={() => {
+                        setPostMenuId(null);
+                        setConfirmDeletePostId(post.id);
+                      }}
+                      className="w-full px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete post</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {rawPeerObj && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPostMenuId(null);
+                          onOpenPeerChat(rawPeerObj);
+                        }}
+                        className="w-full px-3 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 text-[#E14D7C]" />
+                        <span>Message {authorMeta.name}</span>
+                      </button>
+                    )}
+                    {publicInspectPeer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPostMenuId(null);
+                          onInspectPeerProfile(publicInspectPeer);
+                        }}
+                        className="w-full px-3 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#E14D7C]" />
+                        <span>View profile</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPostMenuId(null);
+                        setDismissedPostIds((prev) => {
+                          const next = new Set(prev);
+                          next.add(post.id);
+                          return next;
+                        });
+                      }}
+                      className="w-full px-3 py-2 text-xs font-semibold text-[#54656f] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Hide post</span>
                     </button>
                   </>
                 )}
@@ -2116,7 +2239,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 caption: post.text || authorMeta.name,
               })
             }
-            className="block w-full bg-[#F8FAFC] cursor-pointer"
+            className="block w-full bg-[#FFF7FA] cursor-pointer"
           >
             <img
               src={getOptimizedMediaUrl(post.mediaUrl, 'image')}
@@ -2140,24 +2263,22 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
         {/* Clickable Counts Summary */}
         {(reactionCount > 0 || commentsCount > 0 || sharesCount > 0) && (
-          <div className="px-3.5 py-2 flex items-center justify-between text-[11px] font-mono-num text-[#667781] border-t border-[#F1F5F9]">
+          <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-[12px] text-[#54656f] border-t border-[#FAF0F4]">
             {reactionCount > 0 ? (
               <button
                 type="button"
                 onClick={() => setLikesModalPost(post)}
-                className="inline-flex items-center gap-1 hover:underline text-[#111b21] font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 hover:underline text-[#111b21] font-medium cursor-pointer min-w-0 truncate"
               >
-                <span>
-                  {uniqueReactionEmojis.length > 0 ? uniqueReactionEmojis.join('') : '👍'}
+                <span className="shrink-0">
+                  {uniqueReactionEmojis.length > 0 ? uniqueReactionEmojis.join('') : '👍❤️'}
                 </span>
-                <span>
-                  {reactionCount} {reactionCount === 1 ? 'like' : 'likes'}
-                </span>
+                <span className="truncate">{likeSummaryLabel}</span>
               </button>
             ) : (
               <span />
             )}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono-num">
               {commentsCount > 0 && (
                 <button
                   type="button"
@@ -2180,16 +2301,16 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         )}
 
         {/* Reaction / Comment / Share Action Row */}
-        <div className="relative grid grid-cols-3 border-t border-[#F1F5F9] px-1.5 py-1">
+        <div className="relative grid grid-cols-3 border-t border-[#F7E4EC] px-1.5 py-1">
           {reactionTrayPostId === post.id && (
-            <div className="absolute -top-11 left-2 z-20 rounded-full border border-[#E5E7EB] bg-white px-2 py-1 shadow-lg flex items-center gap-1">
+            <div className="absolute -top-11 left-2 z-20 rounded-full border border-[#F4D0DC] bg-white px-2 py-1 shadow-lg flex items-center gap-1">
               {FEED_REACTION_CHOICES.map((r) => (
                 <button
                   key={r.id}
                   type="button"
                   onClick={() => void handleSelectReaction(post, r.id)}
                   title={r.label}
-                  className="w-8 h-8 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-base transition-transform hover:scale-125 cursor-pointer"
+                  className="w-8 h-8 rounded-full hover:bg-[#FFF0F5] flex items-center justify-center text-base transition-transform hover:scale-125 cursor-pointer"
                 >
                   {r.emoji}
                 </button>
@@ -2204,7 +2325,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 void handleSelectReaction(post, likedByMe ? null : 'like')
               }
               disabled={Boolean(likingPostIds[post.id])}
-              className={`flex-1 min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`flex-1 min-h-[42px] rounded-xl hover:bg-[#FFF5F8] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                 activeReactionMeta ? activeReactionMeta.colorClass : 'text-[#54656f]'
               }`}
             >
@@ -2223,7 +2344,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   prev === post.id ? null : post.id
                 )
               }
-              className="w-7 h-9 rounded-lg hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+              className="w-7 h-9 rounded-lg hover:bg-[#FFF0F5] text-[#667781] flex items-center justify-center cursor-pointer"
             >
               <Smile className="w-3.5 h-3.5" />
             </button>
@@ -2232,7 +2353,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           <button
             type="button"
             onClick={() => setCommentsPost(post)}
-            className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
+            className="min-h-[42px] rounded-xl hover:bg-[#FFF5F8] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
           >
             <MessageCircle className="w-4 h-4" />
             <span>Comment</span>
@@ -2241,7 +2362,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           <button
             type="button"
             onClick={() => setSharePost(post)}
-            className="min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
+            className="min-h-[42px] rounded-xl hover:bg-[#FFF5F8] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#54656f] transition-colors cursor-pointer"
           >
             <Share2 className="w-4 h-4" />
             <span>Share</span>
@@ -2264,53 +2385,195 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         onChange={handlePickStoryFile}
       />
 
-      {/* TOP BAR ABOVE FEED: Feed | Friends | Videos | Notifications */}
-      <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-xs border-b border-[#E5E7EB] px-2.5 sm:px-3.5 py-2">
+      {/* PHONE 2 STICKY TOP HEADER: GG MESSAGE (#1877F2) + (+), Search, Chat/Messenger + 6-item Navigation Bar */}
+      <div className="sticky top-0 z-20 bg-gradient-to-b from-white via-white to-[#FFF7FA] border-b border-[#F4D8E3]">
+        {/* Row 1: Brand + Quick Actions */}
+        <div className="relative px-3.5 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
+          <div className="text-[20px] sm:text-[22px] font-extrabold tracking-tight text-[#1877F2]">
+            GG MESSAGE
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setQuickAddMenuOpen((v) => !v)}
+              aria-label="Create post or story"
+              className="w-9 h-9 rounded-full border border-[#F3D2DF] bg-[#FFF8FA] hover:bg-[#FFEBF2] text-[#111b21] flex items-center justify-center cursor-pointer"
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFeedSearchOpen((v) => !v)}
+              aria-label="Search Feed"
+              className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                feedSearchOpen || searchText.trim()
+                  ? 'bg-[#FFE5EF] text-[#E14D7C]'
+                  : 'hover:bg-[#FFF0F5] text-[#111b21]'
+              }`}
+            >
+              <Search className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSwitchToChats?.()}
+              aria-label="Open Chats"
+              className="relative w-9 h-9 rounded-full hover:bg-[#FFF0F5] text-[#111b21] flex items-center justify-center cursor-pointer"
+            >
+              <MessageCircle className="w-5 h-5" />
+              {totalChatUnreadCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E14D7C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center border-2 border-white">
+                  {totalChatUnreadCount > 9 ? '9+' : totalChatUnreadCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {quickAddMenuOpen && (
+            <div className="absolute right-3 top-12 z-30 w-44 rounded-2xl border border-[#F4D0DC] bg-white shadow-xl py-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickAddMenuOpen(false);
+                  openPostComposerWithMode('text', false);
+                }}
+                className="w-full px-3.5 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
+              >
+                <Newspaper className="w-4 h-4 text-[#EC5A87]" />
+                <span>Create Post</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickAddMenuOpen(false);
+                  openPostComposerWithMode('photo', true);
+                }}
+                className="w-full px-3.5 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
+              >
+                <ImageIcon className="w-4 h-4 text-emerald-600" />
+                <span>Share Photo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickAddMenuOpen(false);
+                  openPostComposerWithMode('reel', true);
+                }}
+                className="w-full px-3.5 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
+              >
+                <Clapperboard className="w-4 h-4 text-[#E14D7C]" />
+                <span>Post Reel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickAddMenuOpen(false);
+                  storyFileInputRef.current?.click();
+                }}
+                className="w-full px-3.5 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-[#EC5A87]" />
+                <span>Create Story</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Optional Expandable Search Input */}
+        {(feedSearchOpen || searchText.trim().length > 0) && (
+          <div className="px-3.5 pb-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#8E6474] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => onSearchTextChange?.(e.target.value)}
+                placeholder="Search posts, friends, or exact mobile number..."
+                className="w-full pl-9 pr-9 py-2 rounded-full border border-[#F2D5E0] bg-[#FFF5F8] text-xs sm:text-sm text-[#111b21] focus:outline-none focus:ring-2 focus:ring-[#EC5A87]/35"
+              />
+              {searchText && (
+                <button
+                  type="button"
+                  onClick={() => onSearchTextChange?.('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-[#FCE3EC] text-[#667781] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Row 2: 6-Item Top Navigation Bar (Feed | Video/Reels | Friends | Groups | Notifications | Menu) */}
         <div
           role="tablist"
           aria-label="Feed navigation"
-          className="grid grid-cols-4 gap-1 rounded-2xl bg-[#F3F4F6] p-1"
+          className="grid grid-cols-6 px-1"
         >
           {(
             [
-              { id: 'feed', label: 'Feed', icon: Newspaper, badge: 0 },
+              { id: 'feed', label: 'Feed', icon: Home, badge: 0 },
+              { id: 'videos', label: 'Video/Reels', icon: Clapperboard, badge: 0 },
               {
                 id: 'friends',
                 label: 'Friends',
                 icon: Users,
                 badge: incomingRequestCount,
               },
-              { id: 'videos', label: 'Videos', icon: Clapperboard, badge: 0 },
+              { id: 'groups', label: 'Groups', icon: Users, badge: 0 },
               {
                 id: 'notifications',
-                label: 'Alerts',
+                label: 'Notifications',
                 icon: Bell,
                 badge: unreadNotificationsCount,
               },
+              { id: 'menu', label: 'Menu', icon: Menu, badge: 0 },
             ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = feedSubTab === tab.id;
+          ).map((item) => {
+            const Icon = item.icon;
+            const active =
+              item.id !== 'groups' &&
+              item.id !== 'menu' &&
+              item.id === feedSubTab;
             return (
               <button
-                key={`feed-top-${tab.id}`}
+                key={`feed-nav-${item.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setFeedSubTab(tab.id)}
-                className={`relative min-h-[40px] rounded-xl px-1.5 flex items-center justify-center gap-1.5 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                onClick={() => {
+                  if (item.id === 'groups') {
+                    onOpenGroups?.();
+                  } else if (item.id === 'menu') {
+                    onOpenOverflowMenu?.();
+                  } else {
+                    setFeedSubTab(item.id);
+                  }
+                }}
+                className={`relative min-h-[48px] px-0.5 py-1.5 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer border-b-2 ${
                   active
-                    ? 'bg-white text-[#0F4C5C] shadow-2xs'
-                    : 'text-[#54656f] hover:text-[#111b21]'
+                    ? 'border-[#EC5A87] text-[#E14D7C]'
+                    : 'border-transparent text-[#334155] hover:text-[#111b21]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{tab.label}</span>
-                {tab.badge > 0 && (
-                  <span className="min-w-[17px] h-[17px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
-                    {tab.badge > 99 ? '99+' : tab.badge}
-                  </span>
-                )}
+                <div className="relative flex items-center justify-center">
+                  <Icon
+                    className={`w-[18px] h-[18px] ${
+                      active ? 'text-[#EC5A87]' : 'text-[#1E293B]'
+                    }`}
+                  />
+                  {item.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#E14D7C] text-white text-[9px] font-mono-num font-bold flex items-center justify-center">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[9.5px] font-semibold leading-tight truncate max-w-full">
+                  {item.label}
+                </span>
               </button>
             );
           })}
@@ -2318,34 +2581,58 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       </div>
 
       {/* BODY BY ACTIVE TOP TAB */}
-      <div className="p-3 sm:p-4 space-y-3.5">
+      <div className="p-2.5 sm:p-3.5 space-y-3 bg-gradient-to-b from-[#FFF7FA] via-[#FFF4F8] to-[#FFEFF5]">
         {feedSubTab === 'feed' && (
           <>
-            {/* 1. Top Horizontal Stories Row (24-Hour Stories) */}
+            {/* 1. Facebook-Style "What's on your mind?" Composer Row */}
+            <section
+              aria-label="Create post"
+              className="rounded-2xl border border-[#F5DCE6] bg-white px-3 py-2.5 shadow-2xs"
+            >
+              <div className="flex items-center gap-2.5">
+                <CustomerAvatar
+                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
+                  name={loggedInCustomer.name}
+                  size={38}
+                />
+                <button
+                  type="button"
+                  onClick={() => openPostComposerWithMode('text', false)}
+                  className="flex-1 min-h-[40px] rounded-full border border-[#F1DAE3] bg-[#FAF7F9] hover:bg-[#FFF0F5] px-4 text-left text-xs sm:text-sm text-[#4B5563] transition-colors cursor-pointer truncate"
+                >
+                  What&apos;s on your mind?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPostComposerWithMode('photo', true)}
+                  aria-label="Share photo"
+                  className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-[#FFF0F5] text-[#111b21] flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <ImageIcon className="w-5 h-5" />
+                </button>
+              </div>
+            </section>
+
+            {/* 2. Top Horizontal Stories Row (24-Hour Stories) */}
             <section
               aria-label="24-Hour Stories"
-              className="rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-2xs"
+              className="rounded-2xl border border-[#F5DCE6] bg-white p-3 shadow-2xs"
             >
-              <div className="flex items-center justify-between gap-2 mb-2.5 px-0.5">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-bold text-[#111b21]">Stories</h2>
-                  <span className="text-[11px] text-[#667781]">
-                    24h · Contacts only
-                  </span>
-                </div>
-                <span className="text-[11px] font-mono-num text-[#667781]">
+              <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
+                <h2 className="text-sm font-bold text-[#111b21]">Stories</h2>
+                <span className="text-[11px] font-mono-num text-[#8E6474]">
                   {activeStories.length} active
                 </span>
               </div>
 
               <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 snap-x">
-                {/* + Add Story Card */}
+                {/* Create story Card */}
                 <button
                   type="button"
                   onClick={() => storyFileInputRef.current?.click()}
-                  className="snap-start shrink-0 w-[100px] h-[160px] rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] overflow-hidden flex flex-col hover:border-[#0F4C5C]/50 active:scale-[0.98] transition-all cursor-pointer"
+                  className="snap-start shrink-0 w-[98px] h-[162px] rounded-2xl border border-[#F4D0DC] bg-[#FFF8FA] overflow-hidden flex flex-col hover:border-[#EC5A87] active:scale-[0.98] transition-all cursor-pointer"
                 >
-                  <div className="relative flex-1 w-full bg-[#E2E8F0] overflow-hidden">
+                  <div className="relative flex-1 w-full bg-[#FCE9F0] overflow-hidden">
                     {loggedInCustomer.profilePhotoDataUrl ? (
                       <img
                         src={getOptimizedMediaUrl(
@@ -2357,17 +2644,17 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0F4C5C] to-[#1E293B] text-white text-xl font-bold">
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#EC5A87] to-[#D94674] text-white text-xl font-bold">
                         {(loggedInCustomer.name || 'G').slice(0, 1).toUpperCase()}
                       </div>
                     )}
                   </div>
                   <div className="relative bg-white pt-4 pb-2 px-1.5 text-center">
-                    <span className="absolute -top-4 left-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[#0F4C5C] text-white border-2 border-white flex items-center justify-center shadow-xs">
+                    <span className="absolute -top-3.5 left-1/2 -translate-x-1/2 w-7 h-7 rounded-full bg-[#EC5A87] text-white border-2 border-white flex items-center justify-center shadow-xs">
                       <Plus className="w-4 h-4" />
                     </span>
                     <span className="block text-[11px] font-bold text-[#111b21] truncate">
-                      Add Story
+                      Create story
                     </span>
                   </div>
                 </button>
@@ -2382,7 +2669,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                       setViewerProgressPct(0);
                       setViewerPaused(false);
                     }}
-                    className="snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 border-2 border-[#0F4C5C] shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left"
+                    className="snap-start relative shrink-0 w-[98px] h-[162px] rounded-2xl overflow-hidden bg-slate-900 border-2 border-[#EC5A87] shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left"
                   >
                     {myStoryGroup.stories[0].mediaType === 'video' ? (
                       <video
@@ -2406,12 +2693,12 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                         className="w-full h-full object-cover"
                       />
                     )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
-                    <div className="absolute top-2 left-2 rounded-full ring-2 ring-[#0F4C5C]">
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-black/20" />
+                    <div className="absolute top-2.5 left-1/2 -translate-x-1/2 rounded-full ring-2 ring-[#EC5A87] p-0.5 bg-white/15">
                       <CustomerAvatar
                         photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
                         name={loggedInCustomer.name}
-                        size={28}
+                        size={36}
                       />
                     </div>
                     {myStoryGroup.stories.length > 1 && (
@@ -2419,7 +2706,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                         {myStoryGroup.stories.length}
                       </span>
                     )}
-                    <div className="absolute bottom-2 left-2 right-2">
+                    <div className="absolute bottom-2 left-2 right-2 text-center">
                       <div className="text-[11px] font-bold text-white truncate">
                         Your Story
                       </div>
@@ -2443,8 +2730,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                         setViewerProgressPct(0);
                         setViewerPaused(false);
                       }}
-                      className={`snap-start relative shrink-0 w-[100px] h-[160px] rounded-2xl overflow-hidden bg-slate-900 shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left border-2 ${
-                        group.hasUnseen ? 'border-[#0F4C5C]' : 'border-[#CBD5E1]'
+                      className={`snap-start relative shrink-0 w-[98px] h-[162px] rounded-2xl overflow-hidden bg-slate-900 shadow-2xs active:scale-[0.98] transition-transform cursor-pointer text-left border-2 ${
+                        group.hasUnseen ? 'border-[#EC5A87]' : 'border-[#F4D0DC]'
                       }`}
                     >
                       {cover.mediaType === 'video' ? (
@@ -2463,16 +2750,16 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                           className="w-full h-full object-cover"
                         />
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-black/20" />
                       <div
-                        className={`absolute top-2 left-2 rounded-full ring-2 ${
-                          group.hasUnseen ? 'ring-[#14B8A6]' : 'ring-white/80'
+                        className={`absolute top-2.5 left-1/2 -translate-x-1/2 rounded-full ring-2 p-0.5 ${
+                          group.hasUnseen ? 'ring-[#EC5A87]' : 'ring-white/80'
                         }`}
                       >
                         <CustomerAvatar
                           photoDataUrl={group.avatarUrl}
                           name={group.displayName}
-                          size={28}
+                          size={36}
                         />
                       </div>
                       {group.stories.length > 1 && (
@@ -2480,7 +2767,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                           {group.stories.length}
                         </span>
                       )}
-                      <div className="absolute bottom-2 left-2 right-2">
+                      <div className="absolute bottom-2 left-2 right-2 text-center">
                         <div className="text-[11px] font-bold text-white line-clamp-2 leading-tight">
                           {group.displayName}
                         </div>
@@ -2491,57 +2778,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               </div>
             </section>
 
-            {/* 2. Facebook-Style "What's on your mind?" Composer Box */}
-            <section
-              aria-label="Create post"
-              className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 shadow-2xs"
-            >
-              <div className="flex items-center gap-2.5">
-                <CustomerAvatar
-                  photoDataUrl={loggedInCustomer.profilePhotoDataUrl}
-                  name={loggedInCustomer.name}
-                  size={40}
-                />
-                <button
-                  type="button"
-                  onClick={() => openPostComposerWithMode('text', false)}
-                  className="flex-1 min-h-[44px] rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB]/80 px-4 text-left text-xs sm:text-sm text-[#667781] transition-colors cursor-pointer truncate"
-                >
-                  What&apos;s on your mind, {(loggedInCustomer.name || 'Friend').split(' ')[0]}?
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-1.5 border-t border-[#F1F5F9] pt-2.5 mt-3">
-                <button
-                  type="button"
-                  onClick={() => openPostComposerWithMode('photo', true)}
-                  className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
-                >
-                  <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Photo</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openPostComposerWithMode('reel', true)}
-                  className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
-                >
-                  <Clapperboard className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>Reels Video</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => storyFileInputRef.current?.click()}
-                  className="min-h-[40px] rounded-xl hover:bg-[#F8FAFC] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer whitespace-nowrap"
-                >
-                  <Sparkles className="w-4 h-4 text-[#0F4C5C] shrink-0" />
-                  <span>Story</span>
-                </button>
-              </div>
-            </section>
-
             {/* 3. Feed Mode Filter Strip */}
             <div className="flex items-center justify-between gap-2 px-0.5">
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#E5E7EB]">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#F5DCE6]">
                 {(
                   [
                     { id: 'all', label: 'All Feed' },
@@ -2557,7 +2796,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                       onClick={() => setFeedFilter(tab.id)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                         active
-                          ? 'bg-[#0F4C5C] text-white'
+                          ? 'bg-[#EC5A87] text-white'
                           : 'text-[#54656f] hover:text-[#111b21]'
                       }`}
                     >
@@ -2567,15 +2806,15 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 })}
               </div>
 
-              <span className="text-[11px] font-mono-num text-[#667781] shrink-0">
+              <span className="text-[11px] font-mono-num text-[#8E6474] shrink-0">
                 {filteredPosts.length} {filteredPosts.length === 1 ? 'post' : 'posts'}
               </span>
             </div>
 
             {/* 4. Posts & Vertical Reels Feed */}
             {filteredPosts.length === 0 ? (
-              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-7 text-center space-y-3">
-                <Clapperboard className="w-9 h-9 text-[#94A3B8] mx-auto" />
+              <div className="rounded-2xl border border-[#F5DCE6] bg-white p-7 text-center space-y-3">
+                <Clapperboard className="w-9 h-9 text-[#D98BA6] mx-auto" />
                 <div className="text-sm font-bold text-[#111b21]">
                   {feedFilter === 'reels'
                     ? 'No Reels from your friends or contacts yet'
@@ -2590,7 +2829,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => openPostComposerWithMode('reel', true)}
-                    className="min-h-[40px] rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] rounded-xl bg-[#EC5A87] px-4 py-2 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Clapperboard className="w-3.5 h-3.5" />
                     <span>Post a Reel</span>
@@ -2599,9 +2838,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => setFeedSubTab('friends')}
-                      className="min-h-[40px] rounded-xl border border-[#D1D5DB] bg-white px-4 py-2 text-xs font-bold text-[#111b21] inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] rounded-xl border border-[#F4D0DC] bg-[#FFF8FA] px-4 py-2 text-xs font-bold text-[#9F2952] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <UserPlus className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                      <UserPlus className="w-3.5 h-3.5 text-[#EC5A87]" />
                       <span>Find Friends</span>
                     </button>
                   )}
@@ -2619,7 +2858,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         {feedSubTab === 'friends' && (
           <div className="space-y-3.5">
             {/* Friends Header */}
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
+            <div className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
               <div>
                 <h2 className="text-sm font-bold text-[#111b21]">
                   Friends &amp; Contacts
@@ -2631,7 +2870,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               <button
                 type="button"
                 onClick={onOpenContactsDirectory}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] px-3 text-xs font-bold text-[#0F4C5C] hover:bg-[#CCFBF1] cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] px-3 text-xs font-bold text-[#C23262] hover:bg-[#FFE5EF] cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Sync / Import Contacts</span>
@@ -2641,8 +2880,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             {/* Exact Phone Match Result inside Friends */}
             {(exactPhoneSearchStatus !== 'idle' ||
               (exactPhoneMatchPeer && !blockedIds?.has(exactPhoneMatchPeer.id))) && (
-              <section className="rounded-2xl border border-[#A7F3D0] bg-white overflow-hidden shadow-2xs">
-                <div className="px-3.5 py-2 bg-[#ECFDF5] text-[11px] font-bold uppercase tracking-wider text-[#047857]">
+              <section className="rounded-2xl border border-[#F4C4D5] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2 bg-[#FFF4F8] text-[11px] font-bold uppercase tracking-wider text-[#C23262]">
                   {exactPhoneSearchStatus === 'searching'
                     ? 'Searching Exact Phone Number...'
                     : exactPhoneMatchPeer && !blockedIds?.has(exactPhoneMatchPeer.id)
@@ -2651,7 +2890,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 </div>
                 {exactPhoneSearchStatus === 'searching' ? (
                   <div className="p-3.5 flex items-center gap-2 text-xs text-[#54656f]">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C]" />
+                    <Loader2 className="w-4 h-4 animate-spin text-[#EC5A87]" />
                     <span>Checking registered accounts...</span>
                   </div>
                 ) : exactPhoneMatchPeer && !blockedIds?.has(exactPhoneMatchPeer.id) ? (
@@ -2679,7 +2918,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             <GgVerifiedBlueTick size={13} />
                           )}
                         </div>
-                        <div className="text-[11px] font-bold text-[#0F4C5C] truncate">
+                        <div className="text-[11px] font-bold text-[#E14D7C] truncate">
                           {formatGgHandle(
                             exactPhoneMatchPeer.ggHandle,
                             exactPhoneMatchPeer.name,
@@ -2699,9 +2938,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenPeerChat(exactPhoneMatchPeer)}
-                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#D1D5DB] bg-white px-3 text-xs font-bold text-[#111b21] hover:bg-[#F8FAFC] cursor-pointer"
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#F4D0DC] bg-white px-3 text-xs font-bold text-[#111b21] hover:bg-[#FFF5F8] cursor-pointer"
                       >
-                        <MessageSquare className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                        <MessageSquare className="w-3.5 h-3.5 text-[#EC5A87]" />
                         <span>Message</span>
                       </button>
                     </div>
@@ -2716,13 +2955,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
             {/* Incoming Friend Requests */}
             {incomingFriendRequests.length > 0 && (
-              <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
-                <div className="px-3.5 py-2.5 bg-[#FFF7ED] border-b border-[#FED7AA] flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#9A3412]">
+              <section className="rounded-2xl border border-[#F5DCE6] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2.5 bg-[#FFF4F8] border-b border-[#F7D7E3] flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#C23262]">
                     Friend Requests ({incomingFriendRequests.length})
                   </span>
                 </div>
-                <div className="divide-y divide-[#F1F5F9]">
+                <div className="divide-y divide-[#FAF0F4]">
                   {incomingFriendRequests.map(({ conn, peer }) => {
                     const displayName = peer.savedContactName || peer.name;
                     const isBusy = busyPeerId === peer.id;
@@ -2757,7 +2996,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             onClick={() =>
                               onRespondFriendRequest(conn, 'accepted', peer)
                             }
-                            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+                            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#EC5A87] px-3 text-xs font-bold text-white hover:bg-[#D94674] disabled:opacity-50 cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>Confirm</span>
@@ -2782,13 +3021,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
             {/* Sent Friend Requests */}
             {outgoingFriendRequests.length > 0 && (
-              <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
-                <div className="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E5E7EB]">
+              <section className="rounded-2xl border border-[#F5DCE6] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2.5 bg-[#FFF8FA] border-b border-[#F7E4EC]">
                   <span className="text-xs font-bold text-[#334155]">
                     Sent Requests ({outgoingFriendRequests.length})
                   </span>
                 </div>
-                <div className="divide-y divide-[#F1F5F9]">
+                <div className="divide-y divide-[#FAF0F4]">
                   {outgoingFriendRequests.map(({ conn, peer }) => {
                     const displayName = peer.savedContactName || peer.name;
                     return (
@@ -2819,7 +3058,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                           type="button"
                           disabled={busyPeerId === peer.id}
                           onClick={() => onCancelOrRemoveFriend(conn, displayName)}
-                          className="min-h-[38px] rounded-xl border border-[#D1D5DB] bg-white px-3 text-xs font-semibold text-[#54656f] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer shrink-0"
+                          className="min-h-[38px] rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#54656f] hover:bg-[#F3F4F6] disabled:opacity-50 cursor-pointer shrink-0"
                         >
                           Cancel Request
                         </button>
@@ -2831,9 +3070,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             )}
 
             {/* Your Friends List */}
-            <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
-              <div className="px-3.5 py-2.5 bg-[#F0FDFA] border-b border-[#CCFBF1] flex items-center justify-between">
-                <span className="text-xs font-bold text-[#0F4C5C]">
+            <section className="rounded-2xl border border-[#F5DCE6] bg-white overflow-hidden shadow-2xs">
+              <div className="px-3.5 py-2.5 bg-[#FFF4F8] border-b border-[#F7D7E3] flex items-center justify-between">
+                <span className="text-xs font-bold text-[#C23262]">
                   Your Friends ({acceptedFriendItems.length})
                 </span>
               </div>
@@ -2842,7 +3081,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   No friends added yet. Tap &ldquo;Add Friend&rdquo; on any contact below or search a phone number above.
                 </div>
               ) : (
-                <div className="divide-y divide-[#F1F5F9]">
+                <div className="divide-y divide-[#FAF0F4]">
                   {acceptedFriendItems.map(({ conn, peer }) => {
                     const displayName = peer.savedContactName || peer.name;
                     const presence = formatPeerLastSeen(peer, nowMs);
@@ -2882,7 +3121,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             type="button"
                             onClick={() => onOpenPeerChat(peer)}
                             aria-label={`Message ${displayName}`}
-                            className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                            className="w-9 h-9 rounded-full hover:bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center cursor-pointer"
                           >
                             <MessageSquare className="w-4 h-4" />
                           </button>
@@ -2890,7 +3129,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             type="button"
                             onClick={() => onStartPeerCall(peer, 'audio')}
                             aria-label={`Audio call ${displayName}`}
-                            className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                            className="w-9 h-9 rounded-full hover:bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center cursor-pointer"
                           >
                             <Phone className="w-4 h-4" />
                           </button>
@@ -2898,7 +3137,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             type="button"
                             onClick={() => onStartPeerCall(peer, 'video')}
                             aria-label={`Video call ${displayName}`}
-                            className="w-9 h-9 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                            className="w-9 h-9 rounded-full hover:bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center cursor-pointer"
                           >
                             <Video className="w-4 h-4" />
                           </button>
@@ -2934,13 +3173,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
             {/* Saved Contacts on GG MESSAGE (Not yet Friends) */}
             {discoverableContacts.length > 0 && (
-              <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs">
-                <div className="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E5E7EB]">
+              <section className="rounded-2xl border border-[#F5DCE6] bg-white overflow-hidden shadow-2xs">
+                <div className="px-3.5 py-2.5 bg-[#FFF8FA] border-b border-[#F7E4EC]">
                   <span className="text-xs font-bold text-[#334155]">
                     Contacts You Can Add ({discoverableContacts.length})
                   </span>
                 </div>
-                <div className="divide-y divide-[#F1F5F9]">
+                <div className="divide-y divide-[#FAF0F4]">
                   {discoverableContacts.map((peer) => {
                     const displayName = peer.savedContactName || peer.name;
                     return (
@@ -2975,7 +3214,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             type="button"
                             onClick={() => onOpenPeerChat(peer)}
                             aria-label={`Chat with ${displayName}`}
-                            className="min-h-[38px] w-9 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                            className="min-h-[38px] w-9 rounded-xl border border-[#F4D0DC] bg-white hover:bg-[#FFF5F8] text-[#EC5A87] flex items-center justify-center cursor-pointer"
                           >
                             <MessageSquare className="w-4 h-4" />
                           </button>
@@ -2992,7 +3231,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         {/* VIDEOS / REELS TOP TAB */}
         {feedSubTab === 'videos' && (
           <div className="space-y-3.5">
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 flex items-center justify-between gap-2 shadow-2xs">
+            <div className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 flex items-center justify-between gap-2 shadow-2xs">
               <div>
                 <h2 className="text-sm font-bold text-[#111b21]">
                   Videos &amp; Reels
@@ -3004,7 +3243,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               <button
                 type="button"
                 onClick={() => openPostComposerWithMode('reel', true)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer shrink-0"
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#EC5A87] px-3.5 text-xs font-bold text-white hover:bg-[#D94674] cursor-pointer shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 <span>Post Reel</span>
@@ -3012,8 +3251,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             </div>
 
             {filteredVideoPosts.length === 0 ? (
-              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-8 text-center space-y-3">
-                <Clapperboard className="w-10 h-10 text-[#94A3B8] mx-auto" />
+              <div className="rounded-2xl border border-[#F5DCE6] bg-white p-8 text-center space-y-3">
+                <Clapperboard className="w-10 h-10 text-[#D98BA6] mx-auto" />
                 <div className="text-sm font-bold text-[#111b21]">
                   No Reels videos yet
                 </div>
@@ -3023,7 +3262,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => openPostComposerWithMode('reel', true)}
-                  className="min-h-[42px] rounded-xl bg-[#0F4C5C] px-4 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] rounded-xl bg-[#EC5A87] px-4 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Clapperboard className="w-4 h-4" />
                   <span>Create First Reel</span>
@@ -3040,7 +3279,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         {/* NOTIFICATIONS TOP TAB */}
         {feedSubTab === 'notifications' && (
           <div className="space-y-3.5">
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 flex items-center justify-between gap-2 shadow-2xs">
+            <div className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 flex items-center justify-between gap-2 shadow-2xs">
               <div>
                 <h2 className="text-sm font-bold text-[#111b21]">
                   Notifications
@@ -3054,7 +3293,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   type="button"
                   disabled={markingAllRead}
                   onClick={() => void handleMarkAllNotificationsRead()}
-                  className="min-h-[36px] inline-flex items-center gap-1 rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] disabled:opacity-50 cursor-pointer shrink-0"
+                  className="min-h-[36px] inline-flex items-center gap-1 rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] px-3 text-[11px] font-bold text-[#C23262] hover:bg-[#FFE5EF] disabled:opacity-50 cursor-pointer shrink-0"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
                   <span>{markingAllRead ? 'Clearing...' : 'Mark all read'}</span>
@@ -3063,8 +3302,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             </div>
 
             {mergedNotifications.length === 0 ? (
-              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-8 text-center space-y-2.5">
-                <Bell className="w-9 h-9 text-[#94A3B8] mx-auto" />
+              <div className="rounded-2xl border border-[#F5DCE6] bg-white p-8 text-center space-y-2.5">
+                <Bell className="w-9 h-9 text-[#D98BA6] mx-auto" />
                 <div className="text-sm font-bold text-[#111b21]">
                   You&apos;re all caught up
                 </div>
@@ -3073,7 +3312,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="rounded-2xl border border-[#E5E7EB] bg-white divide-y divide-[#F1F5F9] overflow-hidden shadow-2xs">
+              <div className="rounded-2xl border border-[#F5DCE6] bg-white divide-y divide-[#FAF0F4] overflow-hidden shadow-2xs">
                 {mergedNotifications.map((notif) => {
                   const actorMeta = resolveAuthorMeta(
                     notif.actorId,
@@ -3100,7 +3339,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     <div
                       key={`notif-${notif.id}`}
                       className={`p-3.5 transition-colors ${
-                        notif.read ? 'bg-white' : 'bg-[#F0FDFA]/70'
+                        notif.read ? 'bg-white' : 'bg-[#FFF5F8]'
                       }`}
                     >
                       <div className="flex items-start gap-3">
@@ -3123,7 +3362,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                                     ? 'bg-sky-600'
                                     : notif.type === 'friend_accepted'
                                       ? 'bg-emerald-600'
-                                      : 'bg-[#0F4C5C]'
+                                      : 'bg-[#EC5A87]'
                               }`}
                             >
                               {notif.type === 'post_like' ? (
@@ -3162,7 +3401,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             <div className="flex items-center gap-2 mt-1 text-[10px] text-[#667781]">
                               <span>{formatRelativeTime(notif.createdAt, nowMs)}</span>
                               {!notif.read && (
-                                <span className="w-2 h-2 rounded-full bg-[#0F4C5C]" />
+                                <span className="w-2 h-2 rounded-full bg-[#EC5A87]" />
                               )}
                             </div>
                           </div>
@@ -3180,7 +3419,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                               }
                               onRespondFriendRequest(pendingConn, 'accepted', actorPeer);
                             }}
-                            className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] disabled:opacity-50 cursor-pointer"
+                            className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-[#EC5A87] px-3.5 text-xs font-bold text-white hover:bg-[#D94674] disabled:opacity-50 cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>Accept</span>

@@ -361,12 +361,14 @@ function clientToCustomerChatPeer(
       (String(data.coverPhotoDataUrl || '').trim() || undefined),
     bio: String(data.bio || '').trim() || undefined,
     age: validAge,
+    birthday: String(data.birthday || '').trim() || undefined,
     country: String(data.country || '').trim() || undefined,
     district: String(data.district || '').trim() || undefined,
     roleType,
     schoolName: String(data.schoolName || '').trim() || undefined,
     workTitle: String(data.workTitle || '').trim() || undefined,
     infoVisibility,
+    profileLocked: Boolean(data.profileLocked),
     blockedUserIds: mergedBlockedIds.length > 0 ? mergedBlockedIds : undefined,
     workplace: String(data.workplace || '').trim() || undefined,
     education: String(data.education || '').trim() || undefined,
@@ -3273,12 +3275,14 @@ export const firestoreService = {
       pinCode?: string;
       bio?: string;
       age?: number | '';
+      birthday?: string;
       country?: string;
       district?: string;
       roleType?: GgProfileRoleType | '';
       schoolName?: string;
       workTitle?: string;
       infoVisibility?: GgProfileInfoVisibility;
+      profileLocked?: boolean;
       workplace?: string;
       education?: string;
       hometown?: string;
@@ -3376,6 +3380,10 @@ export const firestoreService = {
             ? String(payload.bio).trim().slice(0, 400)
             : existing.bio || '',
         age: nextAge,
+        birthday:
+          payload.birthday !== undefined
+            ? String(payload.birthday).trim().slice(0, 40) || undefined
+            : existing.birthday,
         country:
           payload.country !== undefined
             ? String(payload.country).trim().slice(0, 80)
@@ -3388,6 +3396,10 @@ export const firestoreService = {
         schoolName: nextSchoolName,
         workTitle: nextWorkTitle,
         infoVisibility: nextInfoVisibility,
+        profileLocked:
+          payload.profileLocked !== undefined
+            ? Boolean(payload.profileLocked)
+            : existing.profileLocked,
         workplace:
           payload.workplace !== undefined
             ? String(payload.workplace).trim().slice(0, 120)
@@ -10956,11 +10968,11 @@ export const firestoreService = {
                 ? latestMsg.text || 'Sent a video'
                 : latestMsg.text || 'Message';
         } else {
-          nextPreviewText = 'No messages yet';
+          nextPreviewText = 'This message was deleted';
           nextMessageType = 'text';
         }
       } catch {
-        nextPreviewText = 'Message deleted';
+        nextPreviewText = 'This message was deleted';
         nextMessageType = 'text';
       }
 

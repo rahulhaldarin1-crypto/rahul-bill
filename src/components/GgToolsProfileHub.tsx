@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowLeft,
   Briefcase,
+  Cake,
   Camera,
   Check,
   Clapperboard,
@@ -16,13 +18,17 @@ import {
   Lock,
   MapPin,
   MessageCircle,
+  MoreHorizontal,
   MoreVertical,
   Pencil,
   Phone,
+  Plus,
   QrCode,
   Reply,
   ScanLine,
+  Search,
   Send,
+  Settings,
   Share2,
   Shield,
   Smile,
@@ -74,7 +80,7 @@ const REACTION_CHOICES: Array<{
   label: string;
   colorClass: string;
 }> = [
-  { id: 'like', emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  { id: 'like', emoji: '👍', label: 'Like', colorClass: 'text-[#E14D7C]' },
   { id: 'love', emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
   { id: 'haha', emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
   { id: 'wow', emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
@@ -85,7 +91,7 @@ const REACTION_BY_ID: Record<
   GgReactionType,
   { emoji: string; label: string; colorClass: string }
 > = {
-  like: { emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  like: { emoji: '👍', label: 'Like', colorClass: 'text-[#E14D7C]' },
   love: { emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
   haha: { emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
   wow: { emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
@@ -115,9 +121,14 @@ interface GgToolsProfileHubProps {
   peersById?: Map<string, CustomerChatPeer>;
   connections?: GgConnectionRecord[];
   acceptedFriendPeers?: CustomerChatPeer[];
+  suggestedContacts?: CustomerChatPeer[];
   busyPeerId?: string | null;
   blockedIds?: Set<string>;
   onClientUpdated?: (updated: Client) => void;
+  onBackToChats?: () => void;
+  onStartAddStory?: () => void;
+  onSendFriendRequest?: (peer: CustomerChatPeer) => void;
+  onOpenAppSettings?: () => void;
   onOpenQrCard: () => void;
   onOpenQrScanner?: () => void;
   onOpenStoreOrders?: () => void;
@@ -137,6 +148,32 @@ interface GgToolsProfileHubProps {
     caption?: string;
   }) => void;
   onToast: (message: string) => void;
+}
+
+function formatBirthdayDisplay(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const parsed = Date.parse(clean);
+  if (!Number.isFinite(parsed)) return clean;
+  return new Date(parsed).toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function computeAgeFromBirthday(raw?: string): number | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  const d = new Date(clean);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) {
+    age -= 1;
+  }
+  return age > 0 && age <= 130 ? age : null;
 }
 
 function formatRelativeTime(iso?: string): string {
@@ -166,9 +203,14 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   peersById,
   connections = [],
   acceptedFriendPeers = [],
+  suggestedContacts = [],
   busyPeerId = null,
   blockedIds,
   onClientUpdated,
+  onBackToChats,
+  onStartAddStory,
+  onSendFriendRequest,
+  onOpenAppSettings,
   onOpenQrCard,
   onOpenQrScanner,
   onOpenStoreOrders,
@@ -187,8 +229,16 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const postPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const postReelInputRef = useRef<HTMLInputElement | null>(null);
+  const friendsManagerRef = useRef<HTMLElement | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [profileSearchOpen, setProfileSearchOpen] = useState(false);
+  const [profileSearchText, setProfileSearchText] = useState('');
+  const [lockLearnMoreOpen, setLockLearnMoreOpen] = useState(false);
+  const [togglingLock, setTogglingLock] = useState(false);
+  const [dismissedSuggestionIds, setDismissedSuggestionIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const [personalInfoModalOpen, setPersonalInfoModalOpen] = useState(false);
   const [profileDetailsModalOpen, setProfileDetailsModalOpen] = useState(false);
   const [avatarLightboxOpen, setAvatarLightboxOpen] = useState(false);
@@ -212,6 +262,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const [cityDraft, setCityDraft] = useState(customer.city || '');
   const [stateDraft, setStateDraft] = useState(customer.state || '');
   const [pinDraft, setPinDraft] = useState(customer.pinCode || '');
+  const [birthdayDraft, setBirthdayDraft] = useState(customer.birthday || '');
   const [ageDraft, setAgeDraft] = useState(
     typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
   );
@@ -234,7 +285,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const [detailsCityDraft, setDetailsCityDraft] = useState(customer.city || '');
 
   // User Posts & Reels Hub state
-  const [postsTabFilter, setPostsTabFilter] = useState<'all' | 'posts' | 'reels'>(
+  const [postsTabFilter, setPostsTabFilter] = useState<'all' | 'photos' | 'reels'>(
     'all'
   );
   const [composerOpen, setComposerOpen] = useState(false);
@@ -291,6 +342,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     setCityDraft(customer.city || '');
     setStateDraft(customer.state || '');
     setPinDraft(customer.pinCode || '');
+    setBirthdayDraft(customer.birthday || '');
     setAgeDraft(
       typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
     );
@@ -455,21 +507,52 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     return raw && !isInternalCustomerAuthEmail(raw) ? raw : '';
   }, [customer.kycEmail, customer.recoveryEmail, customer.email]);
 
+  const peopleYouMayKnow = useMemo(() => {
+    const connectedOrPendingIds = new Set<string>();
+    for (const c of connections) {
+      const other = c.requesterId === myId ? c.receiverId : c.requesterId;
+      if (other && (c.status === 'accepted' || c.status === 'pending')) {
+        connectedOrPendingIds.add(other);
+      }
+    }
+    return suggestedContacts.filter(
+      (peer) =>
+        Boolean(peer.id) &&
+        peer.id !== myId &&
+        !blockedIds?.has(peer.id) &&
+        !connectedOrPendingIds.has(peer.id) &&
+        !dismissedSuggestionIds.has(peer.id)
+    );
+  }, [suggestedContacts, connections, myId, blockedIds, dismissedSuggestionIds]);
+
   const ownPosts = useMemo(() => {
-    const mine = posts.filter((p) => p.authorId === myId);
+    const q = profileSearchText.trim().toLowerCase();
+    const mine = posts.filter((p) => {
+      if (p.authorId !== myId) return false;
+      if (!q) return true;
+      return String(p.text || '').toLowerCase().includes(q);
+    });
     if (postsTabFilter === 'reels') {
       return mine.filter((p) => p.kind === 'reel' || p.mediaType === 'video');
     }
-    if (postsTabFilter === 'posts') {
-      return mine.filter((p) => p.kind !== 'reel' && p.mediaType !== 'video');
+    if (postsTabFilter === 'photos') {
+      return mine.filter((p) => p.kind === 'photo' || p.mediaType === 'image');
     }
     return mine;
-  }, [posts, myId, postsTabFilter]);
+  }, [posts, myId, postsTabFilter, profileSearchText]);
 
   const ownReelsCount = useMemo(
     () =>
       posts.filter(
         (p) => p.authorId === myId && (p.kind === 'reel' || p.mediaType === 'video')
+      ).length,
+    [posts, myId]
+  );
+
+  const ownPhotosCount = useMemo(
+    () =>
+      posts.filter(
+        (p) => p.authorId === myId && (p.kind === 'photo' || p.mediaType === 'image')
       ).length,
     [posts, myId]
   );
@@ -570,6 +653,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     }
     setSavingPersonalInfo(true);
     try {
+      const derivedAge = computeAgeFromBirthday(birthdayDraft);
       const updated = await api.updateCustomerDisplayProfile(myId, {
         name: nameDraft,
         whatsapp: whatsappDraft,
@@ -577,7 +661,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         city: cityDraft,
         state: stateDraft,
         pinCode: pinDraft,
-        age: parsedAge,
+        birthday: birthdayDraft,
+        age: parsedAge ?? derivedAge ?? '',
         country: countryDraft,
         district: districtDraft,
       });
@@ -606,11 +691,13 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     setSavingProfileDetails(true);
     try {
       const formattedHandle = formatGgHandle(handleDraft, customer.name, myId);
+      const derivedAge = computeAgeFromBirthday(birthdayDraft);
       const updated = await api.updateCustomerDisplayProfile(myId, {
         name: customer.name,
         ggHandle: formattedHandle,
         bio: bioDraft,
-        age: parsedAge,
+        birthday: birthdayDraft,
+        age: parsedAge ?? derivedAge ?? '',
         country: countryDraft,
         district: districtDraft,
         roleType: roleTypeDraft,
@@ -634,6 +721,28 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
       onToast(formatApiError(err, 'Could not save profile details.'));
     } finally {
       setSavingProfileDetails(false);
+    }
+  };
+
+  const handleToggleProfileLock = async () => {
+    if (togglingLock) return;
+    setTogglingLock(true);
+    try {
+      const nextLocked = !customer.profileLocked;
+      const updated = await api.updateCustomerDisplayProfile(myId, {
+        name: customer.name,
+        profileLocked: nextLocked,
+      });
+      onClientUpdated?.(updated);
+      onToast(
+        nextLocked
+          ? 'Profile locked. Only your friends can view full details.'
+          : 'Profile unlocked.'
+      );
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not update profile lock setting.'));
+    } finally {
+      setTogglingLock(false);
     }
   };
 
@@ -953,7 +1062,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const canPortal = typeof document !== 'undefined';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3 bg-gradient-to-b from-[#FFF7FA] via-[#FFF4F8] to-[#FFEFF5] pb-4 -mx-1 px-1">
       {/* Hidden File Pickers */}
       <input
         ref={coverInputRef}
@@ -984,10 +1093,181 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         onChange={(e) => void handlePickPostReel(e)}
       />
 
-      {/* 1. FACEBOOK-STYLE PROFILE CARD */}
-      <section className="rounded-2xl border border-[#E5E7EB] bg-white overflow-visible shadow-2xs">
+      {/* PHONE 3 STICKY TOP BAR: <- Name [BlueTick] ... Search | 3-dot Menu */}
+      <header className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 py-2 bg-white/95 backdrop-blur-xs border-b border-[#F4D8E3] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {onBackToChats && (
+            <button
+              type="button"
+              onClick={onBackToChats}
+              aria-label="Back to chats"
+              className="w-9 h-9 rounded-full hover:bg-[#FFF0F5] flex items-center justify-center text-[#111b21] cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+          )}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h1 className="text-[17px] font-bold text-[#111b21] truncate">
+              {customer.name}
+            </h1>
+            {isMyKycVerified ? (
+              <GgVerifiedBlueTick size={16} />
+            ) : (
+              <span className="rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 text-[10px] font-bold text-[#B45309] shrink-0">
+                KYC Waiting
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="relative flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setProfileSearchOpen((v) => !v)}
+            aria-label="Search profile"
+            className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
+              profileSearchOpen || profileSearchText.trim()
+                ? 'bg-[#FFE5EF] text-[#E14D7C]'
+                : 'hover:bg-[#FFF0F5] text-[#111b21]'
+            }`}
+          >
+            <Search className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-label="Profile options menu"
+            aria-expanded={menuOpen}
+            className="w-9 h-9 rounded-full hover:bg-[#FFF0F5] text-[#111b21] flex items-center justify-center cursor-pointer"
+          >
+            <MoreVertical className="w-5 h-5" />
+          </button>
+
+          {menuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-20"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div
+                role="menu"
+                className="absolute right-0 top-11 w-56 rounded-2xl border border-[#F4D0DC] bg-white shadow-xl py-1.5 z-30 text-left"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setPersonalInfoModalOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-xs font-bold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <UserCog className="w-4 h-4 text-[#EC5A87]" />
+                  <span>Personal Information</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setProfileDetailsModalOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-xs font-bold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Briefcase className="w-4 h-4 text-[#EC5A87]" />
+                  <span>Profile Details</span>
+                </button>
+                {onOpenAppSettings && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenAppSettings();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-xs font-bold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Settings className="w-4 h-4 text-[#EC5A87]" />
+                    <span>App Settings</span>
+                  </button>
+                )}
+                <div className="my-1 border-t border-[#FAF0F4]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenQrCard();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-xs font-semibold text-[#334155] hover:bg-[#FFF5F8] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4 text-[#EC5A87]" />
+                  <span>My QR Code</span>
+                </button>
+                {onOpenQrScanner && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenQrScanner();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-xs font-semibold text-[#334155] hover:bg-[#FFF5F8] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <ScanLine className="w-4 h-4 text-[#EC5A87]" />
+                    <span>Scan QR Code</span>
+                  </button>
+                )}
+                {onOpenStoreOrders && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenStoreOrders();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-xs font-semibold text-[#334155] hover:bg-[#FFF5F8] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Briefcase className="w-4 h-4 text-[#EC5A87]" />
+                    <span>Orders &amp; Bills</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </header>
+
+      {(profileSearchOpen || profileSearchText.trim().length > 0) && (
+        <div className="rounded-2xl border border-[#F5DCE6] bg-white p-2.5 shadow-2xs">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#8E6474] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={profileSearchText}
+              onChange={(e) => setProfileSearchText(e.target.value)}
+              placeholder="Filter your posts & Reels..."
+              className="w-full pl-9 pr-8 py-2 rounded-full border border-[#F2D5E0] bg-[#FFF5F8] text-xs text-[#111b21] focus:outline-none focus:ring-2 focus:ring-[#EC5A87]/35"
+            />
+            {profileSearchText && (
+              <button
+                type="button"
+                onClick={() => setProfileSearchText('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-[#FCE3EC] text-[#667781] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 1. FACEBOOK-STYLE PROFILE HERO CARD (PHONE 3) */}
+      <section className="rounded-2xl border border-[#F5DCE6] bg-white overflow-visible shadow-2xs">
         {/* Cover Photo Banner */}
-        <div className="relative h-36 sm:h-44 rounded-t-2xl overflow-hidden bg-gradient-to-br from-[#0F4C5C] via-[#155E75] to-[#0F172A]">
+        <div className="relative h-36 sm:h-44 rounded-t-2xl overflow-hidden bg-gradient-to-br from-[#FAD0DF] via-[#EFA8C4] to-[#1E3A5F]">
           {customer.coverPhotoDataUrl ? (
             <button
               type="button"
@@ -1008,127 +1288,48 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
               />
             </button>
           ) : (
-            <div className="w-full h-full flex items-center justify-center text-white/40 text-xs font-semibold tracking-wide">
-              GG MESSAGE PROFILE
+            <div className="w-full h-full flex items-center justify-center text-white/75 text-xs font-bold tracking-widest uppercase">
+              GG MESSAGE
             </div>
           )}
 
-          {/* Top-right 3-Dot Profile Menu Trigger */}
-          <div className="absolute top-2.5 right-2.5 z-20">
-            <button
-              type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
-              aria-label="Profile options menu"
-              aria-expanded={menuOpen}
-              className="min-h-[40px] min-w-[40px] rounded-full bg-black/55 hover:bg-black/75 text-white backdrop-blur-xs flex items-center justify-center cursor-pointer"
-            >
-              <MoreVertical className="w-5 h-5" />
-            </button>
-
-            {menuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-10"
-                  onClick={() => setMenuOpen(false)}
-                />
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-1.5 w-56 rounded-2xl border border-[#E5E7EB] bg-white shadow-xl py-1.5 z-20 text-left"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setPersonalInfoModalOpen(true);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-xs font-bold text-[#111b21] hover:bg-[#F8FAFC] flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <UserCog className="w-4 h-4 text-[#0F4C5C]" />
-                    <span>Personal Information</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setProfileDetailsModalOpen(true);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-xs font-bold text-[#111b21] hover:bg-[#F8FAFC] flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Briefcase className="w-4 h-4 text-[#0F4C5C]" />
-                    <span>Profile Details</span>
-                  </button>
-                  <div className="my-1 border-t border-[#F1F5F9]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenQrCard();
-                    }}
-                    className="w-full px-3.5 py-2.5 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <QrCode className="w-4 h-4 text-[#0F4C5C]" />
-                    <span>My QR Code</span>
-                  </button>
-                  {onOpenQrScanner && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onOpenQrScanner();
-                      }}
-                      className="w-full px-3.5 py-2.5 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <ScanLine className="w-4 h-4 text-[#0F4C5C]" />
-                      <span>Scan QR Code</span>
-                    </button>
-                  )}
-                  {onOpenStoreOrders && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onOpenStoreOrders();
-                      }}
-                      className="w-full px-3.5 py-2.5 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <Briefcase className="w-4 h-4 text-[#0F4C5C]" />
-                      <span>Orders &amp; Bills</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Bottom-right Cover Upload Button */}
+          {/* Bottom-right Cover Camera Circle */}
           <button
             type="button"
             disabled={coverUploading}
             onClick={() => coverInputRef.current?.click()}
-            className="absolute bottom-2.5 right-2.5 min-h-[36px] rounded-xl bg-black/55 hover:bg-black/75 text-white backdrop-blur-xs px-3 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            aria-label={customer.coverPhotoDataUrl ? 'Edit Cover' : 'Add Cover'}
+            className="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-[#111b21] border border-[#F2D5E0] shadow-md flex items-center justify-center cursor-pointer disabled:opacity-60"
           >
             {coverUploading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin text-[#EC5A87]" />
             ) : (
-              <Camera className="w-3.5 h-3.5" />
+              <Camera className="w-4 h-4" />
             )}
-            <span>{customer.coverPhotoDataUrl ? 'Edit Cover' : 'Add Cover'}</span>
           </button>
         </div>
 
-        {/* Overlapping Avatar + Profile Summary */}
+        {/* Centered Overlapping Avatar + Floating Thought Bubble */}
         <div className="px-4 pb-4">
-          <div className="flex items-end justify-between gap-3 -mt-11 mb-3 relative z-10">
-            <div className="relative inline-block rounded-full ring-4 ring-white bg-white">
+          <div className="relative flex flex-col items-center -mt-16 mb-2.5 z-10">
+            {/* Floating "What's on your mind?" Bubble */}
+            <button
+              type="button"
+              onClick={() => openComposer('text', false)}
+              className="relative mb-1.5 rounded-full bg-white/95 hover:bg-white border border-[#F4D0DC] px-3.5 py-1 text-[11px] font-medium text-[#54656f] shadow-md cursor-pointer transition-transform active:scale-95"
+            >
+              <span>What&apos;s on your mind?</span>
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-white border-r border-b border-[#F4D0DC] rotate-45"
+              />
+            </button>
+
+            <div className="relative inline-block rounded-full ring-4 ring-white bg-white shadow-md">
               <CustomerAvatar
                 photoDataUrl={customer.profilePhotoDataUrl}
                 name={customer.name}
-                size={84}
+                size={92}
                 onClick={() => setAvatarLightboxOpen(true)}
                 ariaLabel={`View ${customer.name} profile photo`}
               />
@@ -1137,7 +1338,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 disabled={avatarUploading}
                 onClick={() => avatarInputRef.current?.click()}
                 aria-label="Change profile photo"
-                className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0F4C5C] text-white border-2 border-white flex items-center justify-center shadow-sm hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-60"
+                className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-[#111b21] text-white border-2 border-white flex items-center justify-center shadow-sm hover:bg-[#334155] cursor-pointer disabled:opacity-60"
               >
                 {avatarUploading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1146,164 +1347,395 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 )}
               </button>
             </div>
-
-            <div className="flex items-center gap-1.5 pt-11">
-              <button
-                type="button"
-                onClick={() => setProfileDetailsModalOpen(true)}
-                className="min-h-[38px] rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] hover:bg-[#F1F5F9] px-3 text-xs font-bold text-[#111b21] cursor-pointer"
-              >
-                Edit Profile
-              </button>
-              <button
-                type="button"
-                onClick={() => setPersonalInfoModalOpen(true)}
-                className="min-h-[38px] rounded-xl bg-[#0F4C5C] hover:bg-[#0c3e4b] px-3 text-xs font-bold text-white cursor-pointer"
-              >
-                Personal Info
-              </button>
-            </div>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <h2 className="text-lg font-bold text-[#111b21]">{customer.name}</h2>
-              {isMyKycVerified && <GgVerifiedBlueTick size={17} />}
+          {/* Centered Name + Blue Tick + Friends/Location */}
+          <div className="text-center space-y-1 mb-3.5">
+            <div className="flex items-center justify-center gap-1.5 flex-wrap">
+              <h2 className="text-xl font-bold text-[#111b21]">{customer.name}</h2>
+              {isMyKycVerified && <GgVerifiedBlueTick size={18} />}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-              <span className="font-bold text-[#0F4C5C]">{currentHandle}</span>
-              {fullPhoneDisplay && (
-                <span className="inline-flex items-center gap-1 font-mono-num font-semibold text-[#334155]">
-                  <Phone className="w-3 h-3 text-[#0F4C5C]" />
-                  <span>{fullPhoneDisplay}</span>
-                </span>
+            <div className="flex items-center justify-center gap-2 flex-wrap text-xs text-[#54656f]">
+              <button
+                type="button"
+                onClick={() => {
+                  setFriendsSubTab('friends');
+                  friendsManagerRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="font-semibold text-[#111b21] hover:underline cursor-pointer"
+              >
+                <span className="font-mono-num">
+                  {Math.max(friendsCount, visibleFriendsList.length)}
+                </span>{' '}
+                {Math.max(friendsCount, visibleFriendsList.length) === 1
+                  ? 'friend'
+                  : 'friends'}
+              </button>
+              {(customer.city || customer.district) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#54656f]">
+                    <MapPin className="w-3 h-3 text-[#EC5A87]" />
+                    <span>{customer.city || customer.district}</span>
+                  </span>
+                </>
               )}
-              {typeof customer.age === 'number' && customer.age > 0 && (
-                <span className="rounded-md bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-semibold text-[#334155]">
-                  Age {customer.age}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px]">
+              <span className="font-bold text-[#E14D7C]">{currentHandle}</span>
+              {fullPhoneDisplay && (
+                <span className="inline-flex items-center gap-1 font-mono-num font-semibold text-[#54656f]">
+                  <Phone className="w-3 h-3 text-[#EC5A87]" />
+                  <span>{fullPhoneDisplay}</span>
                 </span>
               )}
             </div>
 
             {customer.bio && (
-              <p className="text-xs text-[#334155] leading-relaxed pt-0.5">
+              <p className="text-xs text-[#334155] leading-relaxed pt-1 max-w-md mx-auto">
                 {customer.bio}
               </p>
             )}
+          </div>
 
-            {/* Intro Metadata */}
-            {(customer.roleType === 'student' ||
-              customer.roleType === 'working' ||
-              customer.schoolName ||
-              customer.workTitle ||
-              customer.workplace ||
-              customer.education ||
-              customer.district ||
-              customer.city ||
-              customer.state ||
-              customer.country ||
-              customer.hometown) && (
-              <div className="pt-1.5 space-y-1 text-xs text-[#54656f]">
-                {(customer.roleType === 'working' || customer.workTitle || customer.workplace) && (
-                  <div className="flex items-center gap-2">
-                    <Briefcase className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                    <span>
-                      Works{' '}
-                      {customer.workTitle
-                        ? `as ${customer.workTitle}`
-                        : customer.workplace
-                          ? `at ${customer.workplace}`
-                          : ''}
-                    </span>
-                  </div>
-                )}
-                {(customer.roleType === 'student' || customer.schoolName || customer.education) && (
-                  <div className="flex items-center gap-2">
-                    <GraduationCap className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                    <span>
-                      Studies at {customer.schoolName || customer.education || 'School / College'}
-                    </span>
-                  </div>
-                )}
-                {(customer.district || customer.city || customer.state || customer.country) && (
-                  <div className="flex items-center gap-2">
-                    <MapPin className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                    <span>
-                      Lives in{' '}
-                      {[customer.district, customer.city, customer.state, customer.country]
-                        .filter(Boolean)
-                        .join(', ')}
-                    </span>
-                  </div>
-                )}
-                {customer.hometown && (
-                  <div className="flex items-center gap-2">
-                    <Home className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                    <span>From {customer.hometown}</span>
-                  </div>
-                )}
-              </div>
-            )}
+          {/* Primary Action Row: + Add to story | Edit profile | ... */}
+          <div className="flex items-center gap-2 mb-3.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (onStartAddStory) {
+                  onStartAddStory();
+                } else {
+                  openComposer('photo', false);
+                }
+              }}
+              className="flex-1 min-h-[40px] rounded-xl bg-[#EC5A87] hover:bg-[#D94674] text-white px-3 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add to story</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setProfileDetailsModalOpen(true)}
+              className="flex-1 min-h-[40px] rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] px-3 text-xs font-bold text-[#111b21] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5 text-[#111b21]" />
+              <span>Edit profile</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPersonalInfoModalOpen(true)}
+              aria-label="Personal information and profile menu"
+              className="min-h-[40px] w-10 rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] text-[#111b21] flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+          </div>
 
-            {/* Friends & Posts Count Summary Row */}
-            <div className="pt-2 flex flex-wrap items-center gap-2 border-t border-[#F1F5F9] mt-2 text-xs">
-              <button
-                type="button"
-                onClick={onOpenFriendsTab}
-                className="inline-flex items-center gap-1.5 font-bold text-[#0F4C5C] hover:underline cursor-pointer"
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span className="font-mono-num">
-                  {Math.max(friendsCount, visibleFriendsList.length)}
+          {/* Profile Lock Interactive Banner */}
+          <div className="rounded-xl border border-[#F5DCE6] bg-[#FFF8FA] p-3 mb-3.5">
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-full bg-[#111b21] text-white flex items-center justify-center shrink-0">
+                  <Shield className="w-4 h-4" />
                 </span>
-                <span>
-                  {Math.max(friendsCount, visibleFriendsList.length) === 1
-                    ? 'Friend'
-                    : 'Friends'}
-                </span>
-              </button>
-              <span aria-hidden="true" className="text-[#CBD5E1]">
-                ·
-              </span>
-              <span className="text-[#54656f]">
-                <strong className="font-mono-num text-[#111b21]">{ownPostsTotal}</strong>{' '}
-                {ownPostsTotal === 1 ? 'Post' : 'Posts'}
-              </span>
-              {ownReelsCount > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-[#CBD5E1]">
-                    ·
-                  </span>
-                  <span className="text-[#54656f]">
-                    <strong className="font-mono-num text-[#111b21]">{ownReelsCount}</strong>{' '}
-                    {ownReelsCount === 1 ? 'Reel' : 'Reels'}
-                  </span>
-                </>
-              )}
-              {onOpenPrivacySettings && (
-                <>
-                  <span aria-hidden="true" className="text-[#CBD5E1]">
-                    ·
-                  </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#111b21]">
+                    {customer.profileLocked
+                      ? 'You locked your profile'
+                      : 'Lock your profile'}
+                  </div>
                   <button
                     type="button"
-                    onClick={onOpenPrivacySettings}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F4C5C] hover:underline cursor-pointer"
+                    onClick={() => setLockLearnMoreOpen((v) => !v)}
+                    className="text-[11px] font-semibold text-[#1877F2] hover:underline cursor-pointer"
                   >
-                    <Shield className="w-3 h-3" />
-                    <span>
-                      Info:{' '}
-                      {customer.infoVisibility === 'only_me'
-                        ? 'Only Me'
-                        : customer.infoVisibility === 'friends'
-                          ? 'Friends'
-                          : 'Everyone'}
-                    </span>
+                    {lockLearnMoreOpen ? 'Hide details' : 'Learn more'}
                   </button>
-                </>
-              )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={togglingLock}
+                onClick={() => void handleToggleProfileLock()}
+                className={`min-h-[34px] rounded-xl px-3 text-[11px] font-bold cursor-pointer shrink-0 disabled:opacity-50 ${
+                  customer.profileLocked
+                    ? 'border border-[#F4C4D5] bg-white text-[#C23262] hover:bg-[#FFF0F5]'
+                    : 'bg-[#EC5A87] text-white hover:bg-[#D94674]'
+                }`}
+              >
+                {togglingLock
+                  ? 'Saving...'
+                  : customer.profileLocked
+                    ? 'Unlock'
+                    : 'Lock'}
+              </button>
             </div>
+            {lockLearnMoreOpen && (
+              <p className="mt-2 pt-2 border-t border-[#F4D8E3] text-[11px] text-[#54656f] leading-relaxed">
+                When your profile is locked, only accepted GG MESSAGE friends can view your full profile details and friend-only posts. Phone numbers always remain hidden from strangers.
+              </p>
+            )}
+          </div>
+
+          {/* People You May Know Carousel */}
+          {peopleYouMayKnow.length > 0 && (
+            <div className="mb-4">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h3 className="text-xs font-bold text-[#111b21]">
+                  People you may know
+                </h3>
+                <button
+                  type="button"
+                  onClick={onOpenFriendsTab}
+                  className="text-[11px] font-semibold text-[#1877F2] hover:underline cursor-pointer"
+                >
+                  See all
+                </button>
+              </div>
+              <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 snap-x">
+                {peopleYouMayKnow.slice(0, 12).map((peer) => {
+                  const displayName = peer.savedContactName || peer.name;
+                  const publicPeer = stripPhoneFieldsForPublic(peer);
+                  const isBusy = busyPeerId === peer.id;
+                  return (
+                    <div
+                      key={`pymk-${peer.id}`}
+                      className="snap-start shrink-0 w-[144px] rounded-2xl border border-[#F5DCE6] bg-white overflow-hidden shadow-2xs flex flex-col relative"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDismissedSuggestionIds((prev) => {
+                            const next = new Set(prev);
+                            next.add(peer.id);
+                            return next;
+                          })
+                        }
+                        aria-label={`Dismiss ${displayName}`}
+                        className="absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded-full bg-black/45 hover:bg-black/65 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onInspectPeerProfile?.(publicPeer)}
+                        className="w-full text-left cursor-pointer"
+                      >
+                        <div className="h-[104px] w-full bg-[#FCE9F0] flex items-center justify-center overflow-hidden">
+                          {peer.profilePhotoDataUrl ? (
+                            <img
+                              src={getOptimizedMediaUrl(peer.profilePhotoDataUrl, 'image')}
+                              alt={displayName}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-2xl font-bold text-[#EC5A87]">
+                              {(displayName || 'G').slice(0, 1).toUpperCase()}
+                            </span>
+                          )}
+                        </div>
+                        <div className="px-2.5 pt-2">
+                          <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                            <span className="truncate">{displayName}</span>
+                            {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
+                          </div>
+                          <div className="text-[10px] text-[#667781] truncate mt-0.5">
+                            {peer.city || 'Saved contact'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="p-2 mt-auto">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onSendFriendRequest?.(peer)}
+                          className="w-full min-h-[32px] rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] text-[#C23262] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <UserPlus className="w-3 h-3" />
+                          )}
+                          <span>Add Friend</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* All / Photos / Reels Pill Tabs (Phone 3) */}
+          <div className="flex items-center gap-2 mb-3.5">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'photos', label: `Photos${ownPhotosCount ? ` (${ownPhotosCount})` : ''}` },
+                { id: 'reels', label: `Reels${ownReelsCount ? ` (${ownReelsCount})` : ''}` },
+              ] as const
+            ).map((tab) => {
+              const active = postsTabFilter === tab.id;
+              return (
+                <button
+                  key={`hero-filter-${tab.id}`}
+                  type="button"
+                  onClick={() => setPostsTabFilter(tab.id)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#FCE7EF] text-[#C23262]'
+                      : 'bg-white border border-[#F2D5E0] text-[#54656f] hover:bg-[#FFF5F8]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Personal Details Icon Rows (Phone 3) */}
+          <div className="space-y-2 text-xs text-[#111b21] mb-4">
+            {(customer.district || customer.city || customer.state || customer.country) && (
+              <div className="flex items-center gap-2.5">
+                <MapPin className="w-4 h-4 text-[#111b21] shrink-0" />
+                <span>
+                  {[customer.district, customer.city, customer.state, customer.country]
+                    .filter(Boolean)
+                    .join(', ')}
+                </span>
+              </div>
+            )}
+            {(customer.birthday || (typeof customer.age === 'number' && customer.age > 0)) && (
+              <div className="flex items-center gap-2.5">
+                <Cake className="w-4 h-4 text-[#111b21] shrink-0" />
+                <span>
+                  {customer.birthday
+                    ? `${formatBirthdayDisplay(customer.birthday)}${
+                        typeof customer.age === 'number' && customer.age > 0
+                          ? ` (Age: ${customer.age})`
+                          : ''
+                      }`
+                    : `Age: ${customer.age}`}
+                </span>
+              </div>
+            )}
+            {(customer.roleType === 'student' || customer.schoolName || customer.education) && (
+              <div className="flex items-center gap-2.5">
+                <GraduationCap className="w-4 h-4 text-[#111b21] shrink-0" />
+                <span>
+                  Student at {customer.schoolName || customer.education || 'School / College'}
+                </span>
+              </div>
+            )}
+            {(customer.roleType === 'student' ||
+              customer.roleType === 'working' ||
+              customer.workTitle ||
+              customer.workplace) && (
+              <div className="flex items-center gap-2.5">
+                <Briefcase className="w-4 h-4 text-[#111b21] shrink-0" />
+                <span>
+                  {customer.roleType === 'student' && !customer.workTitle
+                    ? 'Occupation: Student'
+                    : `Occupation: ${customer.workTitle || customer.workplace || 'Working'}`}
+                </span>
+              </div>
+            )}
+            {customer.hometown && (
+              <div className="flex items-center gap-2.5">
+                <Home className="w-4 h-4 text-[#111b21] shrink-0" />
+                <span>From {customer.hometown}</span>
+              </div>
+            )}
+            {onOpenPrivacySettings && (
+              <button
+                type="button"
+                onClick={onOpenPrivacySettings}
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#C23262] hover:underline cursor-pointer pt-0.5"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>
+                  Info visibility:{' '}
+                  {customer.infoVisibility === 'only_me'
+                    ? 'Only Me'
+                    : customer.infoVisibility === 'friends'
+                      ? 'Friends'
+                      : 'Everyone'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* 4-Column Friends Preview Grid + "See all" (Phone 3) */}
+          <div className="pt-3 border-t border-[#FAF0F4]">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div>
+                <h3 className="text-sm font-bold text-[#111b21]">Friends</h3>
+                <p className="text-[11px] text-[#667781] font-mono-num">
+                  {Math.max(friendsCount, visibleFriendsList.length)}{' '}
+                  {Math.max(friendsCount, visibleFriendsList.length) === 1
+                    ? 'friend'
+                    : 'friends'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setFriendsSubTab('friends');
+                  friendsManagerRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="text-xs font-bold text-[#1877F2] hover:underline cursor-pointer"
+              >
+                See all
+              </button>
+            </div>
+
+            {visibleFriendsList.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-4 text-center text-[11px] text-[#667781]">
+                No friends added yet. Tap &ldquo;Add Friend&rdquo; above or sync contacts to grow your Friends grid.
+              </div>
+            ) : (
+              <div className="grid grid-cols-4 gap-2">
+                {visibleFriendsList.slice(0, 4).map(({ peer }) => {
+                  const publicPeer = stripPhoneFieldsForPublic(peer);
+                  const displayName = peer.savedContactName || peer.name;
+                  return (
+                    <button
+                      key={`grid-friend-${peer.id}`}
+                      type="button"
+                      onClick={() => onInspectPeerProfile?.(publicPeer)}
+                      className="text-left group cursor-pointer"
+                    >
+                      <div className="aspect-square rounded-xl overflow-hidden bg-[#FCE9F0] border border-[#F5DCE6] flex items-center justify-center">
+                        {peer.profilePhotoDataUrl ? (
+                          <img
+                            src={getOptimizedMediaUrl(peer.profilePhotoDataUrl, 'image')}
+                            alt={displayName}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        ) : (
+                          <span className="text-base font-bold text-[#EC5A87]">
+                            {(displayName || 'F').slice(0, 1).toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[11px] font-bold text-[#111b21] truncate">
+                        {displayName}
+                      </div>
+                      <div className="text-[9.5px] text-[#667781] truncate">
+                        {peer.city || 'Friend'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -1312,7 +1744,10 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
       <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
 
       {/* 2B. FRIENDS LIST & FRIEND REQUEST MANAGEMENT */}
-      <section className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 space-y-3 shadow-2xs">
+      <section
+        ref={friendsManagerRef}
+        className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 space-y-3 shadow-2xs"
+      >
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-[#111b21]">
@@ -1325,13 +1760,13 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           <button
             type="button"
             onClick={onOpenFriendsTab}
-            className="min-h-[34px] rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] hover:bg-[#F0FDFA] px-2.5 text-[11px] font-bold text-[#0F4C5C] cursor-pointer shrink-0"
+            className="min-h-[34px] rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] hover:bg-[#FFE5EF] px-2.5 text-[11px] font-bold text-[#C23262] cursor-pointer shrink-0"
           >
             Find Friends
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F3F4F6]">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#FCEEF3]">
           {(
             [
               {
@@ -1357,7 +1792,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
               }}
               className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer truncate ${
                 friendsSubTab === t.id
-                  ? 'bg-white text-[#0F4C5C] shadow-2xs'
+                  ? 'bg-white text-[#C23262] shadow-2xs'
                   : 'text-[#54656f] hover:text-[#111b21]'
               }`}
             >
@@ -1368,15 +1803,15 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
 
         {friendsSubTab === 'friends' && (
           visibleFriendsList.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-5 text-center space-y-1.5">
-              <Users className="w-7 h-7 text-[#94A3B8] mx-auto" />
+            <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-5 text-center space-y-1.5">
+              <Users className="w-7 h-7 text-[#D98BA6] mx-auto" />
               <div className="text-xs font-bold text-[#111b21]">No friends yet</div>
               <p className="text-[11px] text-[#667781]">
                 Send or accept Friend Requests from Feed or search to see friends here.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E5E7EB] overflow-hidden">
+            <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
               {visibleFriendsList.map(({ peer, conn }) => {
                 const publicPeer = stripPhoneFieldsForPublic(peer);
                 const busy = busyPeerId === peer.id;
@@ -1420,7 +1855,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                             <button
                               type="button"
                               onClick={() => onOpenPeerChat(peer)}
-                              className="min-h-[36px] rounded-xl bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                              className="min-h-[36px] rounded-xl bg-[#EC5A87] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer"
                             >
                               Chat
                             </button>
@@ -1431,7 +1866,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                               disabled={busy}
                               onClick={() => setConfirmUnfriendId(peer.id)}
                               aria-label={`Unfriend ${peer.name}`}
-                              className="min-h-[36px] rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] font-semibold text-[#54656f] hover:text-[#BE123C] hover:border-[#FECDD3] cursor-pointer disabled:opacity-50"
+                              className="min-h-[36px] rounded-xl border border-[#F4D0DC] bg-[#FFF8FA] px-2.5 py-1.5 text-[11px] font-semibold text-[#54656f] hover:text-[#BE123C] hover:border-[#FECDD3] cursor-pointer disabled:opacity-50"
                             >
                               <UserMinus className="w-3.5 h-3.5" />
                             </button>
@@ -1471,14 +1906,14 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
 
         {friendsSubTab === 'received' && (
           incomingFriendRequests.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-5 text-center space-y-1">
-              <UserPlus className="w-6 h-6 text-[#94A3B8] mx-auto" />
+            <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-5 text-center space-y-1">
+              <UserPlus className="w-6 h-6 text-[#D98BA6] mx-auto" />
               <div className="text-xs font-bold text-[#111b21]">
                 No pending received requests
               </div>
             </div>
           ) : (
-            <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E5E7EB] overflow-hidden">
+            <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
               {incomingFriendRequests.map((req) => {
                 const knownPeer = peersById?.get(req.requesterId);
                 const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
@@ -1521,7 +1956,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         onClick={() =>
                           onRespondFriendRequest?.(req, 'accepted', knownPeer || peer)
                         }
-                        className="min-h-[36px] rounded-xl bg-[#0F4C5C] px-3 text-[11px] font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
+                        className="min-h-[36px] rounded-xl bg-[#EC5A87] px-3 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer disabled:opacity-50"
                       >
                         Accept
                       </button>
@@ -1543,14 +1978,14 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
 
         {friendsSubTab === 'sent' && (
           sentFriendRequests.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-5 text-center space-y-1">
-              <Clock className="w-6 h-6 text-[#94A3B8] mx-auto" />
+            <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-5 text-center space-y-1">
+              <Clock className="w-6 h-6 text-[#D98BA6] mx-auto" />
               <div className="text-xs font-bold text-[#111b21]">
                 No sent requests waiting
               </div>
             </div>
           ) : (
-            <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E5E7EB] overflow-hidden">
+            <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
               {sentFriendRequests.map((req) => {
                 const knownPeer = peersById?.get(req.receiverId);
                 const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
@@ -1590,7 +2025,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={() => onCancelOrRemoveFriend?.(req, peer.name)}
-                      className="min-h-[36px] rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3 text-[11px] font-bold text-[#54656f] hover:text-[#BE123C] cursor-pointer disabled:opacity-50 shrink-0"
+                      className="min-h-[36px] rounded-xl border border-[#F4D0DC] bg-[#FFF8FA] px-3 text-[11px] font-bold text-[#54656f] hover:text-[#BE123C] cursor-pointer disabled:opacity-50 shrink-0"
                     >
                       Cancel Request
                     </button>
@@ -1602,8 +2037,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         )}
       </section>
 
-      {/* 3. YOUR POSTS & REELS HUB INSIDE TOOLS */}
-      <section className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 space-y-3 shadow-2xs">
+      {/* 3. YOUR POSTS & REELS HUB INSIDE PROFILE */}
+      <section className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 space-y-3 shadow-2xs">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-[#111b21]">
@@ -1625,17 +2060,17 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           <button
             type="button"
             onClick={() => openComposer('text', false)}
-            className="flex-1 min-h-[42px] rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB]/80 px-4 text-left text-xs text-[#667781] cursor-pointer truncate"
+            className="flex-1 min-h-[42px] rounded-full border border-[#F2D5E0] bg-[#FAF7F9] hover:bg-[#FFF0F5] px-4 text-left text-xs text-[#667781] cursor-pointer truncate"
           >
             Share a post, photo, or Reel...
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 border-t border-[#F1F5F9] pt-2">
+        <div className="grid grid-cols-2 gap-1.5 border-t border-[#FAF0F4] pt-2">
           <button
             type="button"
             onClick={() => openComposer('photo', true)}
-            className="min-h-[38px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer"
+            className="min-h-[38px] rounded-xl hover:bg-[#FFF5F8] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer"
           >
             <ImageIcon className="w-4 h-4 text-emerald-600" />
             <span>Add Photo Post</span>
@@ -1643,21 +2078,21 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           <button
             type="button"
             onClick={() => openComposer('reel', true)}
-            className="min-h-[38px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer"
+            className="min-h-[38px] rounded-xl hover:bg-[#FFF5F8] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer"
           >
-            <Clapperboard className="w-4 h-4 text-rose-600" />
+            <Clapperboard className="w-4 h-4 text-[#EC5A87]" />
             <span>Add Reel Video</span>
           </button>
         </div>
 
-        {/* All / Posts / Reels Filter */}
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6]">
+        {/* All / Photos / Reels Filter */}
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#FCEEF3]">
           {(
             [
               { id: 'all', label: `All (${ownPostsTotal})` },
               {
-                id: 'posts',
-                label: `Posts (${Math.max(0, ownPostsTotal - ownReelsCount)})`,
+                id: 'photos',
+                label: `Photos (${ownPhotosCount})`,
               },
               { id: 'reels', label: `Reels (${ownReelsCount})` },
             ] as const
@@ -1670,7 +2105,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 onClick={() => setPostsTabFilter(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
                   active
-                    ? 'bg-white text-[#0F4C5C] shadow-2xs'
+                    ? 'bg-white text-[#C23262] shadow-2xs'
                     : 'text-[#54656f] hover:text-[#111b21]'
                 }`}
               >
@@ -2128,6 +2563,17 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#374151] mb-1">
+                        Birthday (Optional)
+                      </label>
+                      <input
+                        type="date"
+                        value={birthdayDraft}
+                        onChange={(e) => setBirthdayDraft(e.target.value)}
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#374151] mb-1">
                         Age (Optional)
                       </label>
                       <input
@@ -2137,7 +2583,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         value={ageDraft}
                         onChange={(e) => setAgeDraft(e.target.value)}
                         placeholder="e.g. 24"
-                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                       />
                     </div>
                     <div>
@@ -2149,7 +2595,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         value={countryDraft}
                         onChange={(e) => setCountryDraft(e.target.value)}
                         placeholder="e.g. India"
-                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                       />
                     </div>
                     <div>
@@ -2161,7 +2607,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         value={districtDraft}
                         onChange={(e) => setDistrictDraft(e.target.value)}
                         placeholder="e.g. Kolkata"
-                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                       />
                     </div>
                   </div>
@@ -2169,7 +2615,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                   <button
                     type="submit"
                     disabled={savingPersonalInfo}
-                    className="w-full min-h-[42px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold hover:bg-[#0c3e4b] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="w-full min-h-[42px] rounded-xl bg-[#EC5A87] text-white text-xs font-bold hover:bg-[#D94674] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <Check className="w-4 h-4" />
                     <span>
@@ -2301,6 +2747,17 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#374151] mb-1">
+                      Birthday (Optional)
+                    </label>
+                    <input
+                      type="date"
+                      value={birthdayDraft}
+                      onChange={(e) => setBirthdayDraft(e.target.value)}
+                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#374151] mb-1">
                       Age (Optional)
                     </label>
                     <input
@@ -2310,7 +2767,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       value={ageDraft}
                       onChange={(e) => setAgeDraft(e.target.value)}
                       placeholder="e.g. 24"
-                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2322,7 +2779,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       value={countryDraft}
                       onChange={(e) => setCountryDraft(e.target.value)}
                       placeholder="e.g. India"
-                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2334,7 +2791,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       value={districtDraft}
                       onChange={(e) => setDistrictDraft(e.target.value)}
                       placeholder="e.g. Kolkata"
-                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -2347,7 +2804,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       value={hometownDraft}
                       onChange={(e) => setHometownDraft(e.target.value)}
                       placeholder="Where you're from"
-                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                     />
                   </div>
                   <div className="sm:col-span-2 space-y-2">
@@ -2368,7 +2825,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                           onClick={() => setRoleTypeDraft(opt.id)}
                           className={`min-h-[38px] rounded-xl border px-2 text-xs font-bold cursor-pointer ${
                             roleTypeDraft === opt.id
-                              ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                              ? 'border-[#EC5A87] bg-[#FFF4F8] text-[#C23262]'
                               : 'border-[#E5E7EB] bg-white text-[#54656f]'
                           }`}
                         >
@@ -2388,7 +2845,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         value={schoolNameDraft}
                         onChange={(e) => setSchoolNameDraft(e.target.value)}
                         placeholder="School, college, or university"
-                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                       />
                     </div>
                   )}
@@ -2403,7 +2860,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         value={workTitleDraft}
                         onChange={(e) => setWorkTitleDraft(e.target.value)}
                         placeholder="Job title or company"
-                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#EC5A87] focus:outline-none"
                       />
                     </div>
                   )}
@@ -2412,7 +2869,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 <button
                   type="submit"
                   disabled={savingProfileDetails}
-                  className="w-full min-h-[42px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold hover:bg-[#0c3e4b] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="w-full min-h-[42px] rounded-xl bg-[#EC5A87] text-white text-xs font-bold hover:bg-[#D94674] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Check className="w-4 h-4" />
                   <span>

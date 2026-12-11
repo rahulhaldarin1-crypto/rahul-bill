@@ -42,7 +42,9 @@ import {
   PhoneIncoming,
   PhoneMissed,
   PhoneOff,
+  PhoneOutgoing,
   Play,
+  Plus,
   QrCode,
   RefreshCw,
   ScanLine,
@@ -77,10 +79,8 @@ import {
   GgChatMessage,
   GgChatThread,
   GgConnectionRecord,
-  GgFeedComment,
   GgFeedPost,
   GgNotification,
-  GgReactionType,
   GgStory,
   MediaResourceType,
   Product,
@@ -349,6 +349,30 @@ function formatChatTimestamp(iso?: string): string {
     minute: '2-digit',
   });
   return `${datePart} · ${timePart}`;
+}
+
+function formatChatListTimestamp(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+  const dayDiff = Math.round((startOfToday - startOfTarget) / 86_400_000);
+  if (dayDiff === 0) {
+    return dt
+      .toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      })
+      .toLowerCase();
+  }
+  if (dayDiff === 1) return 'Yesterday';
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yy = String(dt.getFullYear()).slice(-2);
+  return `${dd}/${mm}/${yy}`;
 }
 
 function formatDurationClock(totalSec: number): string {
@@ -644,6 +668,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [blockingBusyPeerId, setBlockingBusyPeerId] = useState<string | null>(null);
   const [feedOverlayOpen, setFeedOverlayOpen] = useState(false);
   const [feedOverlaysCloseSignal, setFeedOverlaysCloseSignal] = useState(0);
+  const [profileAddStoryNonce, setProfileAddStoryNonce] = useState(0);
   const [lastFeedSeenAt, setLastFeedSeenAt] = useState<string>('');
   void allProducts;
   void onOpenStoreProduct;
@@ -1092,6 +1117,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const canViewPeerProfileInfo = useCallback(
     (peer: CustomerChatPeer | null | undefined): boolean => {
       if (!peer) return false;
+      if (peer.profileLocked && !acceptedFriendIds.has(peer.id)) return false;
       const vis = peer.infoVisibility || 'everyone';
       if (vis === 'only_me') return false;
       if (vis === 'friends') return acceptedFriendIds.has(peer.id);
@@ -5271,23 +5297,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       : userPrefs.appThemePreset === 'teal'
         ? 'bg-[#F0FDFA] border-[#CCFBF1]'
         : userPrefs.appThemePreset === 'rose'
-          ? 'bg-[#FFF1F2] border-[#FECDD3]'
+          ? 'bg-[#FFF5F8] border-[#F6D8E4]'
           : userPrefs.appThemePreset === 'lavender'
             ? 'bg-[#FAF5FF] border-[#E9D5FF]'
             : userPrefs.appThemePreset === 'custom' && userPrefs.appThemeImageUrl
-              ? 'bg-white/85 backdrop-blur-xs border-[#E5E7EB]'
-              : 'bg-white border-[#E5E7EB]';
+              ? 'bg-white/85 backdrop-blur-xs border-[#F3E4EC]'
+              : 'bg-white/95 border-[#F5E1E8]';
 
   const inboxShellSurfaceClass =
     userPrefs.appThemePreset === 'teal'
       ? 'bg-[#F0FDFA]'
       : userPrefs.appThemePreset === 'rose'
-        ? 'bg-[#FFF1F2]'
+        ? 'bg-gradient-to-b from-[#FFF5F8] via-[#FFFFFF] to-[#FFF2F6]'
         : userPrefs.appThemePreset === 'lavender'
           ? 'bg-[#FAF5FF]'
           : userPrefs.appThemePreset === 'midnight'
             ? 'bg-[#F1F5F9]'
-            : 'bg-white';
+            : 'bg-gradient-to-b from-[#FFF7FA] via-[#FFFFFF] to-[#FFF2F6]';
 
   const chatTextSizeClass =
     userPrefs.textSize === 'compact'
@@ -6422,103 +6448,92 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   : 'bg-transparent'
               }`}
             >
-              {/* Screen 1 Top Header: Logo + Title + Camera Shortcut + ⋮ Menu */}
-              <header
-                className={`relative shrink-0 h-14 px-3.5 border-b flex items-center justify-between gap-2 ${inboxHeaderThemeClass}`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <img
-                    src="/gg-message-logo.png"
-                    alt="GG MESSAGE"
-                    className="w-9 h-9 rounded-full object-cover border border-[#0F4C5C]/20 bg-white shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <h1
-                      className={`text-lg font-bold tracking-tight truncate leading-none ${
-                        userPrefs.appThemePreset === 'midnight'
-                          ? 'text-white'
-                          : 'text-[#0F4C5C]'
-                      }`}
-                    >
-                      GG MESSAGE
-                    </h1>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-0.5 shrink-0">
-                  {standaloneMode && <PWAInstallButton variant="header-chip" />}
-                  <button
-                    type="button"
-                    onClick={() => cameraQuickInputRef.current?.click()}
-                    aria-label="Camera media shortcut"
-                    title="Send photo or video"
-                    className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer ${
-                      userPrefs.appThemePreset === 'midnight'
-                        ? 'text-white hover:bg-white/15'
-                        : 'text-[#111b21] hover:bg-[#F3F4F6]'
-                    }`}
+              {/* Screen 1 Top Header (Chat / Calls): Vibrant Blue GG MESSAGE + Camera + ⋮ Menu */}
+              {(bottomTab === 'chats' || bottomTab === 'calls') && (
+                <>
+                  <header
+                    className={`relative shrink-0 h-14 px-4 border-b flex items-center justify-between gap-2 ${inboxHeaderThemeClass}`}
                   >
-                    <Camera className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOverflowMenuOpen((prev) => !prev)}
-                    aria-label="More options"
-                    aria-expanded={overflowMenuOpen}
-                    aria-haspopup="menu"
-                    title="Menu"
-                    className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer ${
-                      userPrefs.appThemePreset === 'midnight'
-                        ? 'text-white hover:bg-white/15'
-                        : 'text-[#111b21] hover:bg-[#F3F4F6]'
-                    }`}
-                  >
-                    <MoreVertical className="w-5 h-5" />
-                  </button>
-                </div>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h1
+                        className={`text-[21px] font-extrabold tracking-tight truncate leading-none ${
+                          userPrefs.appThemePreset === 'midnight'
+                            ? 'text-white'
+                            : 'text-[#1877F2]'
+                        }`}
+                      >
+                        GG MESSAGE
+                      </h1>
+                    </div>
 
-                {/* SCREEN 2: THREE-DOT OVERFLOW MENU */}
-                <GgOverflowMenu
-                  open={overflowMenuOpen}
-                  onClose={() => setOverflowMenuOpen(false)}
-                  onSelect={handleOverflowAction}
-                />
-              </header>
-
-              {/* Search Bar (Chats / Calls / Feed) */}
-              {bottomTab !== 'tools' && (
-                <div className="shrink-0 px-3.5 py-2.5 bg-white/90 border-b border-[#F1F5F9]">
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-[#667781] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={searchText}
-                      onChange={(e) => setSearchText(e.target.value)}
-                      placeholder={
-                        bottomTab === 'calls'
-                          ? 'Search calls or contact name...'
-                          : bottomTab === 'feed'
-                            ? feedSubTab === 'friends'
-                              ? 'Search friends, contacts, or exact phone (+91/10-digit)...'
-                              : feedSubTab === 'videos'
-                                ? 'Search videos and Reels...'
-                                : 'Search posts, reels, or contacts...'
-                            : 'Search chats, contacts, or exact phone (+91/10-digit)...'
-                      }
-                      className="w-full rounded-full border border-[#E5E7EB] bg-[#F3F4F6] pl-10 pr-9 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
-                    />
-                    {searchText && (
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {standaloneMode && <PWAInstallButton variant="header-chip" />}
                       <button
                         type="button"
-                        onClick={() => setSearchText('')}
-                        aria-label="Clear search"
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#667781] cursor-pointer"
+                        onClick={() => cameraQuickInputRef.current?.click()}
+                        aria-label="Camera media shortcut"
+                        title="Send photo or video"
+                        className={`w-10 h-10 rounded-full flex items-center justify-center cursor-pointer ${
+                          userPrefs.appThemePreset === 'midnight'
+                            ? 'text-white hover:bg-white/15'
+                            : 'text-[#111827] hover:bg-[#FFF0F5]'
+                        }`}
                       >
-                        <X className="w-4 h-4" />
+                        <Camera className="w-5 h-5" />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => setOverflowMenuOpen((prev) => !prev)}
+                        aria-label="More options"
+                        aria-expanded={overflowMenuOpen}
+                        aria-haspopup="menu"
+                        title="Menu"
+                        className={`w-10 h-10 rounded-full flex items-center justify-center cursor-pointer ${
+                          userPrefs.appThemePreset === 'midnight'
+                            ? 'text-white hover:bg-white/15'
+                            : 'text-[#111827] hover:bg-[#FFF0F5]'
+                        }`}
+                      >
+                        <MoreVertical className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    {/* SCREEN 2: THREE-DOT OVERFLOW MENU */}
+                    <GgOverflowMenu
+                      open={overflowMenuOpen}
+                      onClose={() => setOverflowMenuOpen(false)}
+                      onSelect={handleOverflowAction}
+                    />
+                  </header>
+
+                  {/* Search Bar (Chats / Calls) */}
+                  <div className="shrink-0 px-3.5 py-2.5 bg-white/85">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={searchText}
+                        onChange={(e) => setSearchText(e.target.value)}
+                        placeholder={
+                          bottomTab === 'calls'
+                            ? 'Search calls or contact...'
+                            : 'Search...'
+                        }
+                        className="w-full rounded-full border border-[#EFE6EB] bg-[#F5F2F4] pl-10 pr-9 py-2.5 text-[13px] text-[#111827] placeholder:text-[#64748B] focus:border-[#EC5A87] focus:bg-white focus:outline-none"
+                      />
+                      {searchText && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchText('')}
+                          aria-label="Clear search"
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+                </>
               )}
 
               {/* Scrollable Main Content */}
@@ -6557,57 +6572,59 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         </div>
                       )}
                     {/* All / Unread filter row */}
-                    <div className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setChatFilter('all')}
-                        className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                          chatFilter === 'all'
-                            ? 'bg-[#CCFBF1] text-[#0F4C5C]'
-                            : 'bg-[#F3F4F6] text-[#54656f] hover:bg-[#E5E7EB]'
-                        }`}
-                      >
-                        All ({threads.length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setChatFilter('unread')}
-                        className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                          chatFilter === 'unread'
-                            ? 'bg-[#CCFBF1] text-[#0F4C5C]'
-                            : 'bg-[#F3F4F6] text-[#54656f] hover:bg-[#E5E7EB]'
-                        }`}
-                      >
-                        Unread{totalUnreadCount > 0 ? ` (${totalUnreadCount})` : ''}
-                      </button>
-                    </div>
+                    {(totalUnreadCount > 0 || chatFilter === 'unread') && (
+                      <div className="px-4 pt-1 pb-1.5 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setChatFilter('all')}
+                          className={`px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-colors ${
+                            chatFilter === 'all'
+                              ? 'bg-[#FCE7F3] text-[#BE185D]'
+                              : 'bg-[#F5F2F4] text-[#64748B] hover:bg-[#FCE7F3]/50'
+                          }`}
+                        >
+                          All ({threads.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChatFilter('unread')}
+                          className={`px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-colors ${
+                            chatFilter === 'unread'
+                              ? 'bg-[#FCE7F3] text-[#BE185D]'
+                              : 'bg-[#F5F2F4] text-[#64748B] hover:bg-[#FCE7F3]/50'
+                          }`}
+                        >
+                          Unread ({totalUnreadCount})
+                        </button>
+                      </div>
+                    )}
 
                     {threadsLoading && filteredThreads.length === 0 && !searchText.trim() ? (
-                      <div className="p-8 text-center text-xs text-[#667781]">
+                      <div className="p-8 text-center text-xs text-[#64748B]">
                         Loading conversations...
                       </div>
                     ) : filteredThreads.length === 0 && !searchText.trim() ? (
                       <div className="p-8 text-center space-y-3">
-                        <MessageSquare className="w-10 h-10 text-[#94A3B8] mx-auto" />
-                        <div className="text-sm font-bold text-[#111b21]">
+                        <MessageSquare className="w-10 h-10 text-[#EC5A87]/60 mx-auto" />
+                        <div className="text-sm font-bold text-[#111827]">
                           {chatFilter === 'unread'
                             ? 'No unread conversations'
                             : 'No conversations yet'}
                         </div>
-                        <p className="text-xs text-[#667781] max-w-xs mx-auto">
-                          Search by phone number, Gmail, or name above, or tap New Chat to pick from your synced contacts and start chatting immediately.
+                        <p className="text-xs text-[#64748B] max-w-xs mx-auto">
+                          Search by phone number, Gmail, or name above, or tap + to pick from your synced contacts and start chatting immediately.
                         </p>
                         <button
                           type="button"
                           onClick={() => setInboxSubView('new-chat')}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-4 py-2 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#EC5A87] px-4 py-2 text-xs font-bold text-white hover:bg-[#db4876] cursor-pointer"
                         >
                           <MessageSquarePlus className="w-4 h-4" />
                           <span>Start New Chat</span>
                         </button>
                       </div>
                     ) : (
-                      <div className="divide-y divide-[#F1F5F9] pb-20">
+                      <div className="divide-y divide-[#F6EBF0] pb-24">
                         {filteredThreads.map((thread) => {
                           const peer = getPeerFromThread(
                             thread,
@@ -6626,6 +6643,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           const isSelected = activeThreadId === thread.id;
                           const unread =
                             Number(thread.unreadCountByUser?.[myId]) || 0;
+                          const rawLastText = String(thread.lastMessageText || '').trim();
+                          const isDeletedLast =
+                            rawLastText === 'Message deleted' ||
+                            rawLastText === 'This message was deleted';
+                          const isCallLast = thread.lastMessageType === 'call';
+                          const isVideoCallLast =
+                            isCallLast && /video/i.test(rawLastText);
+                          const isOutLast = thread.lastSenderId === myId;
                           return (
                             <button
                               key={thread.id}
@@ -6636,10 +6661,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 setActiveThreadId(thread.id);
                                 setActivePeerOverride(peer);
                               }}
-                              className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                              className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
                                 isSelected
-                                  ? 'bg-[#F0FDFA]'
-                                  : 'hover:bg-[#F8FAFC]'
+                                  ? 'bg-[#FFF0F5]'
+                                  : 'hover:bg-[#FFF8FA]'
                               }`}
                             >
                               <CustomerAvatar
@@ -6651,29 +6676,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-1 min-w-0">
-                                    <span className="text-sm font-bold text-[#111b21] truncate">
+                                    <span className="text-[14px] font-bold text-[#111827] truncate">
                                       {peer.savedContactName || peer.name}
                                     </span>
                                     {peer.kycVerified && (
                                       <GgVerifiedBlueTick size={13} />
                                     )}
-                                    {peerOnline && !peerTyping && (
-                                      <span className="text-[10px] font-semibold text-[#16A34A] shrink-0">
-                                        Active now
-                                      </span>
-                                    )}
                                   </div>
                                   <span
                                     className={`text-[11px] font-mono-num shrink-0 ${
                                       unread > 0
-                                        ? 'font-bold text-[#0F4C5C]'
-                                        : 'text-[#667781]'
+                                        ? 'font-bold text-[#E14D7C]'
+                                        : 'text-[#64748B]'
                                     }`}
                                   >
                                     {thread.updatedAt
-                                      ? formatDateDDMMYYYY(
-                                          new Date(thread.updatedAt)
-                                        )
+                                      ? formatChatListTimestamp(thread.updatedAt)
                                       : ''}
                                   </span>
                                 </div>
@@ -6682,13 +6700,31 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                     <span className="text-xs font-semibold text-[#16A34A] truncate">
                                       Typing...
                                     </span>
+                                  ) : isDeletedLast ? (
+                                    <span className="inline-flex items-center gap-1 text-xs italic text-[#64748B] truncate">
+                                      <Ban className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" />
+                                      <span className="truncate">This message was deleted</span>
+                                    </span>
+                                  ) : isCallLast ? (
+                                    <span className="inline-flex items-center gap-1 text-xs text-[#475569] truncate">
+                                      {isVideoCallLast ? (
+                                        <Video className="w-3.5 h-3.5 text-[#475569] shrink-0" />
+                                      ) : isOutLast ? (
+                                        <PhoneOutgoing className="w-3.5 h-3.5 text-[#475569] shrink-0" />
+                                      ) : (
+                                        <PhoneIncoming className="w-3.5 h-3.5 text-[#475569] shrink-0" />
+                                      )}
+                                      <span className="truncate">
+                                        {isVideoCallLast ? 'Video call' : 'Voice call'}
+                                      </span>
+                                    </span>
                                   ) : (
-                                    <span className="text-xs text-[#54656f] truncate">
-                                      {thread.lastMessageText || 'Say hello...'}
+                                    <span className="text-xs text-[#64748B] truncate">
+                                      {rawLastText || 'Say hello...'}
                                     </span>
                                   )}
                                   {unread > 0 && (
-                                    <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
+                                    <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#E14D7C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center shrink-0">
                                       {unread}
                                     </span>
                                   )}
@@ -6709,7 +6745,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 filteredThreads.length === 0 &&
                                 filteredUnregisteredContacts.length === 0)) && (
                               <div>
-                                <div className="px-3.5 py-2 bg-[#F0FDFA] text-[11px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+                                <div className="px-3.5 py-2 bg-[#FFF0F5] text-[11px] font-bold uppercase tracking-wider text-[#BE185D]">
                                   Matching Saved Contacts ({chatTabSearchResults.length})
                                 </div>
                                 {chatTabSearchResults.length === 0 ? (
@@ -6803,12 +6839,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   {isMissed ? (
                                     <PhoneMissed className="w-3.5 h-3.5 text-[#BE123C] shrink-0" />
                                   ) : (
-                                    <PhoneIncoming className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                    <PhoneIncoming className="w-3.5 h-3.5 text-[#E14D7C] shrink-0" />
                                   )}
                                   <span className="truncate">
                                     {isOut ? 'Outgoing' : 'Incoming'}{' '}
                                     {call.mode} ·{' '}
-                                    {formatChatTimestamp(call.createdAt)}
+                                    {formatChatListTimestamp(call.createdAt)}
                                   </span>
                                 </div>
                               </div>
@@ -6821,7 +6857,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   void startOutgoingCall('audio', peerObj)
                                 }
                                 aria-label={`Audio call ${peerObj.name}`}
-                                className="w-10 h-10 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                                className="w-10 h-10 rounded-full hover:bg-[#FFF0F5] text-[#E14D7C] flex items-center justify-center cursor-pointer"
                               >
                                 <Phone className="w-4 h-4" />
                               </button>
@@ -6831,7 +6867,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   void startOutgoingCall('video', peerObj)
                                 }
                                 aria-label={`Video call ${peerObj.name}`}
-                                className="w-10 h-10 rounded-full hover:bg-[#F0FDFA] text-[#0F4C5C] flex items-center justify-center cursor-pointer"
+                                className="w-10 h-10 rounded-full hover:bg-[#FFF0F5] text-[#E14D7C] flex items-center justify-center cursor-pointer"
                               >
                                 <Video className="w-4 h-4" />
                               </button>
@@ -6842,15 +6878,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     )}
 
                     {connectedPeers.length > 0 && (
-                      <div className="p-3.5 bg-[#F8FAFC] space-y-2">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#54656f]">
+                      <div className="p-3.5 bg-[#FFF7FA] space-y-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-[#9D174D]">
                           Quick Call Connected Contacts
                         </div>
                         <div className="space-y-1.5">
                           {connectedPeers.map((peer) => (
                             <div
                               key={`quick-call-${peer.id}`}
-                              className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 flex items-center justify-between gap-2"
+                              className="rounded-xl border border-[#F3E4EC] bg-white px-3 py-2 flex items-center justify-between gap-2"
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <CustomerAvatar
@@ -6912,6 +6948,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     exactPhoneSearchStatus={exactPhoneSearchStatus}
                     exactPhoneMatchPeer={exactPhoneMatchPeer}
                     searchText={searchText}
+                    onSearchTextChange={setSearchText}
+                    totalChatUnreadCount={totalUnreadCount}
+                    onSwitchToChats={() => setBottomTab('chats')}
+                    onOpenGroups={() => setFeaturePanelKey('communities')}
+                    onOpenOverflowMenu={() => setOverflowMenuOpen((prev) => !prev)}
+                    addStoryTriggerNonce={profileAddStoryNonce}
                     activeSubTab={feedSubTab}
                     onSubTabChange={setFeedSubTab}
                     closeOverlaysSignal={feedOverlaysCloseSignal}
@@ -6944,7 +6986,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 )}
 
                 {bottomTab === 'tools' && (
-                  <div className="p-3.5 sm:p-4 space-y-4 pb-8 max-w-2xl mx-auto">
+                  <div className="pb-10 max-w-2xl mx-auto space-y-3.5">
                     <GgToolsProfileHub
                       key={`tools-hub-${loggedInCustomer.id}`}
                       customer={loggedInCustomer}
@@ -6953,9 +6995,19 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       peersById={feedPeersById}
                       connections={connections}
                       acceptedFriendPeers={connectedPeers.map(sanitizePeerForInspect)}
+                      suggestedContacts={feedMatchedPeersList}
                       busyPeerId={connectionBusyPeerId}
                       blockedIds={twoWayBlockedIdSet}
                       onClientUpdated={onClientUpdated}
+                      onBackToChats={() => setBottomTab('chats')}
+                      onStartAddStory={() => {
+                        setBottomTab('feed');
+                        setFeedSubTab('feed');
+                        setProfileAddStoryNonce((n) => n + 1);
+                      }}
+                      onSendFriendRequest={(peer) =>
+                        void handleSendFriendRequest(peer)
+                      }
                       onOpenQrCard={() => {
                         setQrModalTab('my-code');
                         setQrModalOpen(true);
@@ -6980,6 +7032,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       }
                       onOpenPeerChat={(peer) => void handleOpenDirectChat(peer)}
                       onOpenPrivacySettings={() => setFeaturePanelKey('privacy')}
+                      onOpenAppSettings={() => setInboxSubView('settings')}
                       onOpenMediaLightbox={(media) =>
                         setLightboxMedia({
                           url: media.url,
@@ -6990,17 +7043,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     />
 
                     {/* Quick Tools Grid */}
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="px-3.5 sm:px-4 grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
                         onClick={() => setFeaturePanelKey('theme')}
-                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                        className="min-h-[68px] rounded-2xl border border-[#F3E4EC] bg-white p-3.5 text-left hover:bg-[#FFF5F8] space-y-1 cursor-pointer"
                       >
-                        <Palette className="w-5 h-5 text-[#0F4C5C]" />
-                        <div className="text-xs font-bold text-[#111b21]">
+                        <Palette className="w-5 h-5 text-[#E14D7C]" />
+                        <div className="text-xs font-bold text-[#111827]">
                           Personal Theme
                         </div>
-                        <div className="text-[11px] text-[#667781]">
+                        <div className="text-[11px] text-[#64748B]">
                           Customize background
                         </div>
                       </button>
@@ -7008,17 +7061,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <button
                         type="button"
                         onClick={handleToggleSoundsMuted}
-                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                        className="min-h-[68px] rounded-2xl border border-[#F3E4EC] bg-white p-3.5 text-left hover:bg-[#FFF5F8] space-y-1 cursor-pointer"
                       >
                         {soundsMuted ? (
                           <VolumeX className="w-5 h-5 text-[#BE123C]" />
                         ) : (
-                          <Volume2 className="w-5 h-5 text-[#0F4C5C]" />
+                          <Volume2 className="w-5 h-5 text-[#E14D7C]" />
                         )}
-                        <div className="text-xs font-bold text-[#111b21]">
+                        <div className="text-xs font-bold text-[#111827]">
                           {soundsMuted ? 'Sounds Muted' : 'Sounds On'}
                         </div>
-                        <div className="text-[11px] text-[#667781]">
+                        <div className="text-[11px] text-[#64748B]">
                           Tap to {soundsMuted ? 'unmute' : 'mute'}
                         </div>
                       </button>
@@ -7026,13 +7079,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setFeaturePanelKey('starred')}
-                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                        className="min-h-[68px] rounded-2xl border border-[#F3E4EC] bg-white p-3.5 text-left hover:bg-[#FFF5F8] space-y-1 cursor-pointer"
                       >
-                        <Star className="w-5 h-5 text-[#0F4C5C]" />
-                        <div className="text-xs font-bold text-[#111b21]">
+                        <Star className="w-5 h-5 text-[#E14D7C]" />
+                        <div className="text-xs font-bold text-[#111827]">
                           Starred ({starredMessages.length})
                         </div>
-                        <div className="text-[11px] text-[#667781]">
+                        <div className="text-[11px] text-[#64748B]">
                           Saved messages
                         </div>
                       </button>
@@ -7040,13 +7093,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setFeaturePanelKey('linked-devices')}
-                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                        className="min-h-[68px] rounded-2xl border border-[#F3E4EC] bg-white p-3.5 text-left hover:bg-[#FFF5F8] space-y-1 cursor-pointer"
                       >
-                        <Laptop className="w-5 h-5 text-[#0F4C5C]" />
-                        <div className="text-xs font-bold text-[#111b21]">
+                        <Laptop className="w-5 h-5 text-[#E14D7C]" />
+                        <div className="text-xs font-bold text-[#111827]">
                           Linked Devices
                         </div>
-                        <div className="text-[11px] text-[#667781]">
+                        <div className="text-[11px] text-[#64748B]">
                           Install app / sessions
                         </div>
                       </button>
@@ -7054,13 +7107,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setFeaturePanelKey('notifications')}
-                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                        className="min-h-[68px] rounded-2xl border border-[#F3E4EC] bg-white p-3.5 text-left hover:bg-[#FFF5F8] space-y-1 cursor-pointer"
                       >
-                        <Bell className="w-5 h-5 text-[#0F4C5C]" />
-                        <div className="text-xs font-bold text-[#111b21]">
+                        <Bell className="w-5 h-5 text-[#E14D7C]" />
+                        <div className="text-xs font-bold text-[#111827]">
                           Notifications
                         </div>
-                        <div className="text-[11px] text-[#667781]">
+                        <div className="text-[11px] text-[#64748B]">
                           Call &amp; message alerts
                         </div>
                       </button>
@@ -7068,37 +7121,39 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setInboxSubView('settings')}
-                        className="min-h-[68px] rounded-2xl border border-[#E5E7EB] bg-white p-3.5 text-left hover:bg-[#F8FAFC] space-y-1 cursor-pointer"
+                        className="min-h-[68px] rounded-2xl border border-[#F3E4EC] bg-white p-3.5 text-left hover:bg-[#FFF5F8] space-y-1 cursor-pointer"
                       >
-                        <Settings className="w-5 h-5 text-[#0F4C5C]" />
-                        <div className="text-xs font-bold text-[#111b21]">
+                        <Settings className="w-5 h-5 text-[#E14D7C]" />
+                        <div className="text-xs font-bold text-[#111827]">
                           Settings
                         </div>
-                        <div className="text-[11px] text-[#667781]">
+                        <div className="text-[11px] text-[#64748B]">
                           Privacy, chats &amp; more
                         </div>
                       </button>
                     </div>
 
                     {notifPermission === 'default' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void requestGgNotificationPermission().then(
-                            setNotifPermission
-                          )
-                        }
-                        className="w-full min-h-[44px] rounded-xl border border-[#D1D5DB] bg-[#F0FDFA] px-4 py-2.5 text-xs font-bold text-[#0F4C5C] flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Bell className="w-4 h-4" />
-                        <span>Enable Browser Incoming Call Alerts</span>
-                      </button>
+                      <div className="px-3.5 sm:px-4">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void requestGgNotificationPermission().then(
+                              setNotifPermission
+                            )
+                          }
+                          className="w-full min-h-[44px] rounded-xl border border-[#F4DCE6] bg-[#FFF0F5] px-4 py-2.5 text-xs font-bold text-[#BE185D] flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Bell className="w-4 h-4" />
+                          <span>Enable Browser Incoming Call Alerts</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Floating New-Chat Button (Chats tab) */}
+              {/* Floating New-Chat Pink '+' Button (Chats tab) */}
               {bottomTab === 'chats' && (
                 <button
                   type="button"
@@ -7109,37 +7164,43 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   }}
                   aria-label="New chat"
                   title="New chat"
-                  className="absolute bottom-20 right-4 z-20 w-14 h-14 rounded-2xl bg-[#0F4C5C] text-white shadow-lg hover:bg-[#0c3e4b] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
+                  className="absolute bottom-20 right-4 z-20 w-14 h-14 rounded-2xl bg-gradient-to-br from-[#FCD6E3] to-[#F4AFC7] text-[#1F2937] shadow-[0_8px_20px_rgba(225,77,124,0.22)] border border-white/80 hover:brightness-95 active:scale-95 flex items-center justify-center transition-all cursor-pointer"
                 >
-                  <MessageSquarePlus className="w-6 h-6" />
+                  <Plus className="w-6 h-6" />
                 </button>
               )}
 
-              {/* Screen 1 Bottom Navigation Bar: Chats, Calls, Feed, Profile */}
+              {/* Screen 1 Bottom Navigation Bar: Chat, Feed, Calls, Profile */}
               <nav
                 aria-label="GG MESSAGE sections"
-                className="shrink-0 grid grid-cols-4 h-16 border-t border-[#E5E7EB] bg-white"
+                className="shrink-0 grid grid-cols-4 h-16 border-t border-[#F4DCE6] bg-gradient-to-r from-[#FFF8FA] via-[#FFF0F5] to-[#FFF6F9]"
               >
                 {(
                   [
                     {
                       id: 'chats',
-                      label: 'Chats',
-                      icon: MessageSquare,
+                      label: 'Chat',
+                      icon: MessageCircle,
                       badge: totalUnreadCount,
                     },
-                    { id: 'calls', label: 'Calls', icon: Phone, badge: 0 },
                     {
                       id: 'feed',
                       label: 'Feed',
                       icon: Newspaper,
                       badge: feedUnreadBadge,
                     },
+                    { id: 'calls', label: 'Calls', icon: Phone, badge: 0 },
                     { id: 'tools', label: 'Profile', icon: User, badge: 0 },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;
                   const active = bottomTab === tab.id;
+                  const activePillClass =
+                    tab.id === 'feed'
+                      ? 'bg-[#EC5A87] text-white shadow-xs'
+                      : tab.id === 'chats'
+                        ? 'bg-[#FAD2E0] text-[#1877F2]'
+                        : 'bg-[#FAD2E0] text-[#E14D7C]';
                   return (
                     <button
                       key={tab.id}
@@ -7153,23 +7214,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     >
                       <span
                         className={`relative px-4 py-1 rounded-full transition-colors ${
-                          active
-                            ? 'bg-[#CCFBF1] text-[#0F4C5C]'
-                            : 'text-[#54656f]'
+                          active ? activePillClass : 'text-[#64748B]'
                         }`}
                       >
                         <Icon className="w-5 h-5" />
                         {tab.badge > 0 && (
-                          <span className="absolute -top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#0F4C5C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
-                            {tab.badge}
+                          <span className="absolute -top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#E14D7C] text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
+                            {tab.badge > 99 ? '99+' : tab.badge}
                           </span>
                         )}
                       </span>
                       <span
                         className={`text-[11px] leading-none ${
                           active
-                            ? 'font-bold text-[#0F4C5C]'
-                            : 'font-medium text-[#54656f]'
+                            ? 'font-bold text-[#111827]'
+                            : 'font-medium text-[#64748B]'
                         }`}
                       >
                         {tab.label}
@@ -8526,7 +8585,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
                                 {canViewInfo ? (
                                   <>
-                                    {activePeer.age && (
+                                    {activePeer.birthday && (
+                                      <div>
+                                        {(() => {
+                                          const ts = Date.parse(activePeer.birthday);
+                                          const formatted = Number.isFinite(ts)
+                                            ? new Date(ts).toLocaleDateString('en-US', {
+                                                month: 'long',
+                                                day: 'numeric',
+                                                year: 'numeric',
+                                              })
+                                            : activePeer.birthday;
+                                          return activePeer.age
+                                            ? `${formatted} (Age: ${activePeer.age})`
+                                            : formatted;
+                                        })()}
+                                      </div>
+                                    )}
+                                    {!activePeer.birthday && activePeer.age && (
                                       <div>Age: {activePeer.age}</div>
                                     )}
                                     {activePeer.roleType === 'student' &&
@@ -10061,7 +10137,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         </div>
 
                         {canViewInfo ? (
-                          (peer.age ||
+                          (peer.birthday ||
+                            peer.age ||
                             peer.country ||
                             peer.district ||
                             peer.roleType ||
@@ -10072,9 +10149,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             peer.city ||
                             peer.hometown) && (
                             <div className="space-y-1 text-xs text-[#54656f] pt-1">
-                              {peer.age && (
+                              {peer.birthday && (
                                 <div className="flex items-center gap-2">
-                                  <User className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                  <User className="w-3.5 h-3.5 text-[#E14D7C] shrink-0" />
+                                  <span>
+                                    {(() => {
+                                      const ts = Date.parse(peer.birthday);
+                                      const formatted = Number.isFinite(ts)
+                                        ? new Date(ts).toLocaleDateString('en-US', {
+                                            month: 'long',
+                                            day: 'numeric',
+                                            year: 'numeric',
+                                          })
+                                        : peer.birthday;
+                                      return peer.age
+                                        ? `${formatted} (Age: ${peer.age})`
+                                        : formatted;
+                                    })()}
+                                  </span>
+                                </div>
+                              )}
+                              {!peer.birthday && peer.age && (
+                                <div className="flex items-center gap-2">
+                                  <User className="w-3.5 h-3.5 text-[#E14D7C] shrink-0" />
                                   <span>{peer.age} years old</span>
                                 </div>
                               )}
