@@ -207,3 +207,53 @@ export const ProfilePhotoLightbox: React.FC<ProfilePhotoLightboxProps> = ({
     document.body
   );
 };
+
+interface GgVerifiedBlueTickProps {
+  size?: 'xs' | 'sm' | 'md' | number;
+  className?: string;
+  title?: string;
+}
+
+export const GgVerifiedBlueTick: React.FC<GgVerifiedBlueTickProps> = ({
+  size = 'sm',
+  className = '',
+  title = 'KYC Verified',
+}) => {
+  let dimClass = 'w-4 h-4';
+  if (typeof size === 'number') {
+    if (size <= 12) dimClass = 'w-3 h-3';
+    else if (size <= 14) dimClass = 'w-3.5 h-3.5';
+    else if (size <= 16) dimClass = 'w-4 h-4';
+    else dimClass = 'w-5 h-5';
+  } else if (size === 'xs') {
+    dimClass = 'w-3.5 h-3.5';
+  } else if (size === 'md') {
+    dimClass = 'w-5 h-5';
+  }
+
+  return (
+    <span
+      title={title}
+      aria-label={title}
+      className={`inline-flex items-center justify-center shrink-0 align-middle ${dimClass} ${className}`}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        className="w-full h-full block"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="10.5" fill="#1D9BF0" />
+        <path
+          d="M8.5 12.2L10.9 14.6L15.8 9.6"
+          stroke="#FFFFFF"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  );
+};
+

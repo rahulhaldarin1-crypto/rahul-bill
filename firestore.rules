@@ -39,6 +39,15 @@ service cloud.firestore {
         && data.mobile is string && data.mobile.size() >= 0 && data.mobile.size() <= 40
         && (!('coverPhotoDataUrl' in data) || (data.coverPhotoDataUrl is string && data.coverPhotoDataUrl.size() <= 1000))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 400))
+        && (!('age' in data) || (data.age is number && data.age >= 1 && data.age <= 130))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 100))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 100))
+        && (!('roleType' in data) || data.roleType in ['student', 'working', ''])
+        && (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 160))
+        && (!('workTitle' in data) || (data.workTitle is string && data.workTitle.size() <= 160))
+        && (!('infoVisibility' in data) || data.infoVisibility in ['everyone', 'friends', 'only_me'])
+        && (!('blockedUserIds' in data) || (data.blockedUserIds is list && data.blockedUserIds.size() <= 500))
+        && (!('ggBlockedPeerIds' in data) || (data.ggBlockedPeerIds is list && data.ggBlockedPeerIds.size() <= 500))
         && (!('workplace' in data) || (data.workplace is string && data.workplace.size() <= 120))
         && (!('education' in data) || (data.education is string && data.education.size() <= 120))
         && (!('hometown' in data) || (data.hometown is string && data.hometown.size() <= 120))
@@ -657,7 +666,7 @@ service cloud.firestore {
 
     function isValidGgFeedPost(data) {
       return data.keys().hasAll(['id', 'authorId', 'authorName', 'kind', 'text', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'kind', 'text', 'mediaUrl', 'mediaType', 'cloudinaryPublicId', 'mediaWidth', 'mediaHeight', 'mediaBytes', 'mediaDurationSec', 'likedByIds', 'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorAvatar', 'kind', 'text', 'privacy', 'mediaUrl', 'mediaType', 'cloudinaryPublicId', 'mediaWidth', 'mediaHeight', 'mediaBytes', 'mediaDurationSec', 'likedByIds', 'reactionsByUser', 'likesCount', 'commentsCount', 'sharesCount', 'editedAt', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
@@ -665,6 +674,7 @@ service cloud.firestore {
         && data.kind in ['text', 'photo', 'reel']
         && data.text is string && data.text.size() <= 3000
         && (data.kind != 'text' || data.text.size() >= 1)
+        && (!('privacy' in data) || data.privacy in ['friends', 'contacts', 'only_me'])
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 1000 && data.mediaUrl.matches('^https://.*')))
         && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
         && (!(data.kind in ['photo', 'reel']) || ('mediaUrl' in data && 'mediaType' in data))
@@ -674,21 +684,26 @@ service cloud.firestore {
         && (!('mediaBytes' in data) || (data.mediaBytes is number && data.mediaBytes >= 0))
         && (!('mediaDurationSec' in data) || (data.mediaDurationSec is number && data.mediaDurationSec >= 0))
         && (!('likedByIds' in data) || (data.likedByIds is list && data.likedByIds.size() <= 500))
+        && (!('reactionsByUser' in data) || (data.reactionsByUser is map && data.reactionsByUser.size() <= 500))
         && (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0))
         && (!('commentsCount' in data) || (data.commentsCount is number && data.commentsCount >= 0))
         && (!('sharesCount' in data) || (data.sharesCount is number && data.sharesCount >= 0))
+        && (!('editedAt' in data) || (data.editedAt is string && data.editedAt.size() <= 60))
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.updatedAt is string && data.updatedAt.size() <= 60;
     }
 
     function isValidGgFeedComment(data, postId) {
       return data.keys().hasAll(['id', 'postId', 'authorId', 'authorName', 'text', 'createdAt'])
-        && data.keys().hasOnly(['id', 'postId', 'authorId', 'authorName', 'authorAvatar', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'postId', 'authorId', 'authorName', 'authorAvatar', 'kycVerified', 'parentCommentId', 'replyToAuthorName', 'text', 'createdAt'])
         && isValidId(data.id)
         && data.postId == postId
         && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
         && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 1000))
+        && (!('kycVerified' in data) || data.kycVerified is bool)
+        && (!('parentCommentId' in data) || isValidId(data.parentCommentId))
+        && (!('replyToAuthorName' in data) || (data.replyToAuthorName is string && data.replyToAuthorName.size() <= 160))
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
         && data.createdAt is string && data.createdAt.size() <= 60;
     }

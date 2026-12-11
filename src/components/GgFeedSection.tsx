@@ -9,22 +9,26 @@ import {
   Clapperboard,
   Clock,
   Eye,
+  Globe,
   Heart,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MessageCircle,
   MessageSquare,
   Music,
   Newspaper,
   Pause,
+  Pencil,
   Phone,
   Play,
   Plus,
+  Reply,
   RotateCcw,
   Scissors,
   Send,
   Share2,
-  ShieldCheck,
+  Smile,
   Sparkles,
   Trash2,
   UserCheck,
@@ -44,7 +48,9 @@ import {
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
+  GgFeedPostPrivacy,
   GgNotification,
+  GgReactionType,
   GgStory,
   GgStoryMediaType,
 } from '../types/business';
@@ -70,7 +76,47 @@ import {
 } from '../utils/cloudinary';
 import { formatPeerLastSeen } from '../utils/ggPresence';
 import { compressVideoFile } from '../utils/videoCompressor';
-import { CustomerAvatar } from './CustomerAvatar';
+import { CustomerAvatar, GgVerifiedBlueTick } from './CustomerAvatar';
+
+const FEED_REACTION_CHOICES: Array<{
+  id: GgReactionType;
+  emoji: string;
+  label: string;
+  colorClass: string;
+}> = [
+  { id: 'like', emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  { id: 'love', emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
+  { id: 'haha', emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
+  { id: 'wow', emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
+  { id: 'sad', emoji: '😢', label: 'Sad', colorClass: 'text-sky-600' },
+];
+
+const FEED_REACTION_BY_ID: Record<
+  GgReactionType,
+  { emoji: string; label: string; colorClass: string }
+> = {
+  like: { emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  love: { emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
+  haha: { emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
+  wow: { emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
+  sad: { emoji: '😢', label: 'Sad', colorClass: 'text-sky-600' },
+};
+
+const FEED_PRIVACY_LABELS: Record<GgFeedPostPrivacy, string> = {
+  friends: 'Friends',
+  contacts: 'Contacts',
+  only_me: 'Only Me',
+};
+
+function toPublicSafePeer(peer: CustomerChatPeer): CustomerChatPeer {
+  return {
+    ...peer,
+    fullPhone: undefined,
+    normalizedPhone: undefined,
+    phoneTail: undefined,
+    isSavedContact: false,
+  };
+}
 
 export type GgFeedSubTab = 'feed' | 'friends' | 'videos' | 'notifications';
 
@@ -82,6 +128,8 @@ interface GgFeedSectionProps {
   matchedContactsList: CustomerChatPeer[];
   connections: GgConnectionRecord[];
   notifications: GgNotification[];
+  blockedIds?: Set<string>;
+  acceptedFriendIds?: Set<string>;
   busyPeerId: string | null;
   exactPhoneSearchStatus: 'idle' | 'searching' | 'found' | 'not_found';
   exactPhoneMatchPeer: CustomerChatPeer | null;
@@ -118,6 +166,7 @@ interface StoryAuthorGroup {
   authorId: string;
   displayName: string;
   avatarUrl?: string;
+  kycVerified?: boolean;
   stories: GgStory[];
   hasUnseen: boolean;
   latestCreatedAt: string;
@@ -274,6 +323,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   matchedContactsList,
   connections,
   notifications,
+  blockedIds,
+  acceptedFriendIds,
   busyPeerId,
   exactPhoneSearchStatus,
   exactPhoneMatchPeer,
@@ -294,6 +345,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   onToast,
 }) => {
   const myId = loggedInCustomer.id;
+  const isMyKycVerified = Boolean(loggedInCustomer.kycVerified && loggedInCustomer.kycEmail);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [internalSubTab, setInternalSubTab] = useState<GgFeedSubTab>('feed');
   const feedSubTab: GgFeedSubTab = activeSubTab || internalSubTab;
@@ -348,6 +400,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   // Feed Post / Reel Composer State
   const [postComposerOpen, setPostComposerOpen] = useState(false);
   const [postDraftKind, setPostDraftKind] = useState<GgFeedPostKind>('text');
+  const [postDraftPrivacy, setPostDraftPrivacy] =
+    useState<GgFeedPostPrivacy>('friends');
   const [postDraftText, setPostDraftText] = useState('');
   const [postDraftFile, setPostDraftFile] = useState<File | null>(null);
   const [postDraftPreviewUrl, setPostDraftPreviewUrl] = useState('');
@@ -364,8 +418,20 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   const postPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const postReelInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Edit Post Modal State
+  const [editingPost, setEditingPost] = useState<GgFeedPost | null>(null);
+  const [editPostText, setEditPostText] = useState('');
+  const [editPostPrivacy, setEditPostPrivacy] =
+    useState<GgFeedPostPrivacy>('friends');
+  const [savingEditPost, setSavingEditPost] = useState(false);
+
   // Feed Post Interaction States
   const [likingPostIds, setLikingPostIds] = useState<Record<string, boolean>>({});
+  const [reactionTrayPostId, setReactionTrayPostId] = useState<string | null>(null);
+  const [likesModalPost, setLikesModalPost] = useState<GgFeedPost | null>(null);
+  const [hydratedReactorPeers, setHydratedReactorPeers] = useState<
+    Record<string, CustomerChatPeer>
+  >({});
   const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
 
@@ -375,6 +441,14 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentInput, setCommentInput] = useState('');
   const [commentSending, setCommentSending] = useState(false);
+  const [replyToComment, setReplyToComment] = useState<{
+    id: string;
+    authorName: string;
+  } | null>(null);
+  const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(
+    null
+  );
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
 
   // Share-to-Chat Sheet State
   const [sharePost, setSharePost] = useState<GgFeedPost | null>(null);
@@ -388,7 +462,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
   // Notify parent when any Feed modal/viewer is open (for Android back button)
   const hasAnyOverlayOpen = Boolean(
-    viewerAuthorId || storyComposerOpen || postComposerOpen || commentsPost || sharePost
+    viewerAuthorId ||
+      storyComposerOpen ||
+      postComposerOpen ||
+      commentsPost ||
+      sharePost ||
+      editingPost ||
+      likesModalPost
   );
 
   useEffect(() => {
@@ -411,6 +491,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     setPostComposerOpen(false);
     setCommentsPost(null);
     setSharePost(null);
+    setEditingPost(null);
+    setLikesModalPost(null);
   }, [closeOverlaysSignal]);
 
   // Stop composer audio preview whenever the Story Composer closes
@@ -440,28 +522,50 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     };
   }, [postDraftPreviewUrl]);
 
+  const effectiveFriendIdSet = useMemo(() => {
+    if (acceptedFriendIds) return acceptedFriendIds;
+    const s = new Set<string>();
+    for (const c of connections) {
+      if (c.status !== 'accepted') continue;
+      const other = c.requesterId === myId ? c.receiverId : c.requesterId;
+      if (other && other !== myId) s.add(other);
+    }
+    return s;
+  }, [acceptedFriendIds, connections, myId]);
+
   const resolveAuthorMeta = useCallback(
     (authorId: string, fallbackName: string, fallbackAvatar?: string) => {
       if (authorId === myId) {
         return {
           name: loggedInCustomer.name || fallbackName || 'You',
           avatar: loggedInCustomer.profilePhotoDataUrl || fallbackAvatar,
+          kycVerified: isMyKycVerified,
         };
       }
-      const peer = peersById.get(authorId);
+      const peer = peersById.get(authorId) || hydratedReactorPeers[authorId];
       return {
         name: peer?.savedContactName || peer?.name || fallbackName || 'Contact',
         avatar: peer?.profilePhotoDataUrl || fallbackAvatar,
+        kycVerified: Boolean(peer?.kycVerified),
       };
     },
-    [myId, loggedInCustomer.name, loggedInCustomer.profilePhotoDataUrl, peersById]
+    [
+      myId,
+      isMyKycVerified,
+      loggedInCustomer.name,
+      loggedInCustomer.profilePhotoDataUrl,
+      peersById,
+      hydratedReactorPeers,
+    ]
   );
 
-  // Filter strictly active (unexpired 24h) stories
+  // Filter strictly active (unexpired 24h) stories and hide blocked authors
   const activeStories = useMemo(() => {
     const nowIso = new Date(nowMs).toISOString();
-    return stories.filter((s) => String(s.expiresAt || '') > nowIso);
-  }, [stories, nowMs]);
+    return stories.filter(
+      (s) => String(s.expiresAt || '') > nowIso && !blockedIds?.has(s.authorId)
+    );
+  }, [stories, nowMs, blockedIds]);
 
   const { myStoryGroup, contactStoryGroups, allStoryGroups } = useMemo(() => {
     const byAuthor = new Map<string, GgStory[]>();
@@ -484,6 +588,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         authorId,
         displayName: authorId === myId ? 'Your Story' : meta.name,
         avatarUrl: meta.avatar,
+        kycVerified: meta.kycVerified,
         stories: sorted,
         hasUnseen,
         latestCreatedAt: latest.createdAt,
@@ -724,10 +829,24 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     }
   }, [focusPostAction?.nonce, focusPostAction?.postId, focusPostAction?.openComments, posts, setFeedSubTab]);
 
-  // Filtered Feed Posts (search + All/Reels/Photos)
+  const canViewPost = useCallback(
+    (post: GgFeedPost): boolean => {
+      if (blockedIds?.has(post.authorId)) return false;
+      const priv: GgFeedPostPrivacy = post.privacy || 'contacts';
+      if (priv === 'only_me') return post.authorId === myId;
+      if (priv === 'friends') {
+        return post.authorId === myId || effectiveFriendIdSet.has(post.authorId);
+      }
+      return true;
+    },
+    [blockedIds, myId, effectiveFriendIdSet]
+  );
+
+  // Filtered Feed Posts (search + privacy + blocked + All/Reels/Photos)
   const filteredPosts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return posts.filter((post) => {
+      if (!canViewPost(post)) return false;
       if (feedFilter === 'reels' && post.kind !== 'reel') return false;
       if (feedFilter === 'photos' && post.kind !== 'photo') return false;
       if (!q) return true;
@@ -737,12 +856,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         post.text.toLowerCase().includes(q)
       );
     });
-  }, [posts, feedFilter, searchText, resolveAuthorMeta]);
+  }, [posts, feedFilter, searchText, resolveAuthorMeta, canViewPost]);
 
   // Video / Reels Posts for dedicated Top Bar "Videos" tab
   const filteredVideoPosts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return posts.filter((post) => {
+      if (!canViewPost(post)) return false;
       if (post.kind !== 'reel' && post.mediaType !== 'video') return false;
       if (!q) return true;
       const meta = resolveAuthorMeta(post.authorId, post.authorName, post.authorAvatar);
@@ -751,7 +871,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         post.text.toLowerCase().includes(q)
       );
     });
-  }, [posts, searchText, resolveAuthorMeta]);
+  }, [posts, searchText, resolveAuthorMeta, canViewPost]);
 
   // Friends & Friend Request categorization
   const {
@@ -793,7 +913,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
     for (const conn of connections) {
       const otherId = conn.requesterId === myId ? conn.receiverId : conn.requesterId;
-      if (!otherId || otherId === myId) continue;
+      if (!otherId || otherId === myId || blockedIds?.has(otherId)) continue;
       if (conn.status === 'pending' || conn.status === 'accepted') {
         const existing = byPeer.get(otherId);
         if (!existing || conn.status === 'accepted') {
@@ -820,7 +940,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     );
 
     const discoverable = matchedContactsList.filter((peer) => {
-      if (!peer.id || peer.id === myId) return false;
+      if (!peer.id || peer.id === myId || blockedIds?.has(peer.id)) return false;
       const conn = byPeer.get(peer.id);
       if (conn && (conn.status === 'accepted' || conn.status === 'pending')) {
         return false;
@@ -835,29 +955,36 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       discoverableContacts: discoverable,
       connectionByPeerId: byPeer,
     };
-  }, [connections, myId, peersById, matchedContactsList, searchText]);
+  }, [connections, myId, peersById, matchedContactsList, searchText, blockedIds]);
 
   const incomingRequestCount = useMemo(
     () =>
       connections.filter(
-        (c) => c.receiverId === myId && c.status === 'pending'
+        (c) =>
+          c.receiverId === myId &&
+          c.status === 'pending' &&
+          !blockedIds?.has(c.requesterId)
       ).length,
-    [connections, myId]
+    [connections, myId, blockedIds]
   );
 
-  // Merge Firestore notifications + pending friend requests fallback
+  // Merge Firestore notifications + pending friend requests fallback (excluding blocked)
   const mergedNotifications = useMemo(() => {
+    const visibleNotifs = notifications.filter((n) => !blockedIds?.has(n.actorId));
     const existingFriendReqActorIds = new Set(
-      notifications
+      visibleNotifs
         .filter((n) => n.type === 'friend_request' && !n.read)
         .map((n) => n.actorId)
     );
     const pendingExtras: GgNotification[] = [];
     for (const conn of connections) {
-      if (conn.receiverId === myId && conn.status === 'pending') {
+      if (
+        conn.receiverId === myId &&
+        conn.status === 'pending' &&
+        !blockedIds?.has(conn.requesterId)
+      ) {
         if (existingFriendReqActorIds.has(conn.requesterId)) continue;
-        // Skip synthetic duplicate if already present in notifications for the same connectionId
-        if (notifications.some((n) => n.connectionId === conn.id)) continue;
+        if (visibleNotifs.some((n) => n.connectionId === conn.id)) continue;
         pendingExtras.push({
           id: `pending-req-${conn.id}`,
           recipientId: myId,
@@ -872,10 +999,10 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         });
       }
     }
-    return [...pendingExtras, ...notifications].sort((a, b) =>
+    return [...pendingExtras, ...visibleNotifs].sort((a, b) =>
       String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
     );
-  }, [notifications, connections, myId]);
+  }, [notifications, connections, myId, blockedIds]);
 
   const unreadNotificationsCount = useMemo(
     () => mergedNotifications.filter((n) => !n.read).length,
@@ -886,6 +1013,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   useEffect(() => {
     if (!commentsPost) {
       setCommentsList([]);
+      setReplyToComment(null);
+      setConfirmDeleteCommentId(null);
       return undefined;
     }
     setCommentsLoading(true);
@@ -901,6 +1030,42 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     );
     return () => unsub();
   }, [commentsPost]);
+
+  // Hydrate public-safe reactor profiles for the Liked-By modal
+  useEffect(() => {
+    if (!likesModalPost) return;
+    const reactorIds = Array.from(
+      new Set([
+        ...Object.keys(likesModalPost.reactionsByUser || {}),
+        ...(likesModalPost.likedByIds || []),
+      ])
+    ).filter(
+      (id) =>
+        id &&
+        id !== myId &&
+        !blockedIds?.has(id) &&
+        !peersById.has(id) &&
+        !hydratedReactorPeers[id]
+    );
+    if (reactorIds.length === 0) return;
+    let cancelled = false;
+    void api
+      .fetchGgPeersPublicByIds(reactorIds)
+      .then((rows) => {
+        if (cancelled || rows.length === 0) return;
+        setHydratedReactorPeers((prev) => {
+          const next = { ...prev };
+          for (const row of rows) {
+            next[row.id] = toPublicSafePeer(row);
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [likesModalPost, myId, blockedIds, peersById, hydratedReactorPeers]);
 
   // --- Story Handlers ---
   const stopStoryPreviewAudio = useCallback(() => {
@@ -1262,6 +1427,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     setPostDraftFile(null);
     setPostDraftText('');
     setPostDraftKind('text');
+    setPostDraftPrivacy('friends');
     setPostMediaStats(null);
     setPostBusyStage('');
     setPostBusyPct(0);
@@ -1398,6 +1564,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
         },
         kind: postDraftKind,
+        privacy: postDraftPrivacy,
         text: postDraftText.trim(),
         mediaUrl,
         mediaType,
@@ -1412,8 +1579,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       setPostComposerOpen(false);
       onToast(
         postDraftKind === 'reel'
-          ? 'Reel published to your contacts feed.'
-          : 'Post published to your contacts feed.'
+          ? 'Reel published to your feed.'
+          : 'Post published to your feed.'
       );
     } catch (err) {
       setPostError(formatApiError(err, 'Could not publish post right now.'));
@@ -1423,16 +1590,47 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     }
   };
 
+  const handleSaveEditedPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPost || savingEditPost) return;
+    if (editingPost.kind === 'text' && !editPostText.trim()) {
+      onToast('Text posts cannot be empty.');
+      return;
+    }
+    setSavingEditPost(true);
+    try {
+      await api.updateGgFeedPost(editingPost.id, myId, {
+        text: editPostText,
+        privacy: editPostPrivacy,
+      });
+      setEditingPost(null);
+      onToast('Post updated.');
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not update post.'));
+    } finally {
+      setSavingEditPost(false);
+    }
+  };
+
   // --- Post Interaction Handlers ---
-  const handleToggleLike = async (post: GgFeedPost) => {
+  const handleSelectReaction = async (
+    post: GgFeedPost,
+    reaction: GgReactionType | null
+  ) => {
     if (likingPostIds[post.id]) return;
+    setReactionTrayPostId(null);
     setLikingPostIds((prev) => ({ ...prev, [post.id]: true }));
     try {
-      await api.toggleGgFeedPostLike(post.id, myId, {
-        id: loggedInCustomer.id,
-        name: loggedInCustomer.name,
-        profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-      });
+      await api.setGgFeedPostReaction(
+        post.id,
+        myId,
+        reaction,
+        {
+          id: loggedInCustomer.id,
+          name: loggedInCustomer.name,
+          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+        }
+      );
     } catch (err) {
       onToast(formatApiError(err, 'Could not update reaction.'));
     } finally {
@@ -1457,14 +1655,36 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           id: loggedInCustomer.id,
           name: loggedInCustomer.name,
           profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          kycVerified: isMyKycVerified,
         },
-        clean
+        clean,
+        replyToComment
+          ? {
+              parentCommentId: replyToComment.id,
+              replyToAuthorName: replyToComment.authorName,
+            }
+          : undefined
       );
       setCommentInput('');
+      setReplyToComment(null);
     } catch (err) {
       onToast(formatApiError(err, 'Could not post comment.'));
     } finally {
       setCommentSending(false);
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    if (!commentsPost || deletingCommentId) return;
+    setDeletingCommentId(commentId);
+    try {
+      await api.deleteGgFeedComment(commentsPost.id, commentId, myId);
+      setConfirmDeleteCommentId(null);
+      onToast('Comment deleted.');
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not delete comment.'));
+    } finally {
+      setDeletingCommentId(null);
     }
   };
 
@@ -1579,11 +1799,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       void api.markGgNotificationRead(notif.id);
     }
     if (notif.type === 'friend_request' || notif.type === 'friend_accepted') {
-      const peer = peersById.get(notif.actorId) || {
-        id: notif.actorId,
-        name: notif.actorName,
-        profilePhotoDataUrl: notif.actorAvatar,
-      };
+      const peer = toPublicSafePeer(
+        peersById.get(notif.actorId) || {
+          id: notif.actorId,
+          name: notif.actorName,
+          profilePhotoDataUrl: notif.actorAvatar,
+        }
+      );
       if (notif.type === 'friend_request') {
         setFeedSubTab('friends');
       } else {
@@ -1724,30 +1946,55 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       post.authorAvatar
     );
     const isOwn = post.authorId === myId;
-    const likedByMe = Array.isArray(post.likedByIds)
-      ? post.likedByIds.includes(myId)
-      : false;
-    const likesCount = Number(post.likesCount ?? post.likedByIds?.length) || 0;
+    const myReaction = post.reactionsByUser?.[myId];
+    const likedByMe =
+      Boolean(myReaction) ||
+      (Array.isArray(post.likedByIds) ? post.likedByIds.includes(myId) : false);
+    const reactionCount = Math.max(
+      Number(post.likesCount ?? post.likedByIds?.length) || 0,
+      Object.keys(post.reactionsByUser || {}).length
+    );
     const commentsCount = Number(post.commentsCount) || 0;
     const sharesCount = Number(post.sharesCount) || 0;
-    const peerObj = !isOwn ? peersById.get(post.authorId) : undefined;
+    const postPrivacy: GgFeedPostPrivacy = post.privacy || 'contacts';
+    const rawPeerObj = !isOwn
+      ? peersById.get(post.authorId) || {
+          id: post.authorId,
+          name: authorMeta.name,
+          profilePhotoDataUrl: authorMeta.avatar,
+          kycVerified: authorMeta.kycVerified,
+        }
+      : undefined;
+    const publicInspectPeer = rawPeerObj ? toPublicSafePeer(rawPeerObj) : undefined;
+    const activeReactionMeta = myReaction
+      ? FEED_REACTION_BY_ID[myReaction]
+      : likedByMe
+        ? FEED_REACTION_BY_ID.like
+        : null;
+    const uniqueReactionEmojis = Array.from(
+      new Set(
+        Object.values(post.reactionsByUser || {}).map(
+          (r) => FEED_REACTION_BY_ID[r]?.emoji || '👍'
+        )
+      )
+    ).slice(0, 3);
 
     return (
       <article
         key={`${keyPrefix}-post-${post.id}`}
-        className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden shadow-2xs"
+        className="rounded-2xl border border-[#E5E7EB] bg-white overflow-visible shadow-2xs"
       >
         {/* Author Header */}
         <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {
-              if (peerObj) {
-                onInspectPeerProfile(peerObj);
+              if (publicInspectPeer) {
+                onInspectPeerProfile(publicInspectPeer);
               }
             }}
             className={`flex items-center gap-2.5 min-w-0 text-left ${
-              peerObj ? 'cursor-pointer' : 'cursor-default'
+              publicInspectPeer ? 'cursor-pointer' : 'cursor-default'
             }`}
           >
             <CustomerAvatar
@@ -1756,15 +2003,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               size={40}
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1 min-w-0">
                 <span className="text-sm font-bold text-[#111b21] truncate">
                   {authorMeta.name}
                 </span>
-                {peerObj?.kycVerified && (
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#047857] shrink-0" />
-                )}
+                {authorMeta.kycVerified && <GgVerifiedBlueTick size={14} />}
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-[#667781]">
+              <div className="flex items-center gap-1.5 text-[11px] text-[#667781] flex-wrap">
                 <span>{formatRelativeTime(post.createdAt, nowMs)}</span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -1774,15 +2019,29 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                       ? 'Photo'
                       : 'Post'}
                 </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-0.5 text-[#0F4C5C] font-semibold">
+                  {postPrivacy === 'only_me' ? (
+                    <Lock className="w-2.5 h-2.5" />
+                  ) : postPrivacy === 'friends' ? (
+                    <Users className="w-2.5 h-2.5" />
+                  ) : (
+                    <Globe className="w-2.5 h-2.5" />
+                  )}
+                  <span>{FEED_PRIVACY_LABELS[postPrivacy]}</span>
+                </span>
+                {post.editedAt && (
+                  <span className="text-[10px] text-[#94A3B8]">· Edited</span>
+                )}
               </div>
             </div>
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
-            {!isOwn && peerObj && (
+            {!isOwn && rawPeerObj && (
               <button
                 type="button"
-                onClick={() => onOpenPeerChat(peerObj)}
+                onClick={() => onOpenPeerChat(rawPeerObj)}
                 aria-label={`Message ${authorMeta.name}`}
                 className="min-h-[36px] rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-[#F0FDFA] px-2.5 text-[11px] font-semibold text-[#0F4C5C] inline-flex items-center gap-1 cursor-pointer"
               >
@@ -1791,7 +2050,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               </button>
             )}
             {isOwn && (
-              <div>
+              <div className="flex items-center gap-0.5">
                 {confirmDeletePostId === post.id ? (
                   <div className="flex items-center gap-1">
                     <button
@@ -1811,14 +2070,28 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeletePostId(post.id)}
-                    aria-label="Delete post"
-                    className="min-h-[40px] min-w-[40px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPost(post);
+                        setEditPostText(post.text || '');
+                        setEditPostPrivacy(post.privacy || 'contacts');
+                      }}
+                      aria-label="Edit post"
+                      className="min-h-[38px] min-w-[38px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePostId(post.id)}
+                      aria-label="Delete post"
+                      className="min-h-[38px] min-w-[38px] rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -1865,14 +2138,25 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           </div>
         )}
 
-        {/* Counts Summary */}
-        {(likesCount > 0 || commentsCount > 0 || sharesCount > 0) && (
+        {/* Clickable Counts Summary */}
+        {(reactionCount > 0 || commentsCount > 0 || sharesCount > 0) && (
           <div className="px-3.5 py-2 flex items-center justify-between text-[11px] font-mono-num text-[#667781] border-t border-[#F1F5F9]">
-            <span>
-              {likesCount > 0
-                ? `${likesCount} ${likesCount === 1 ? 'like' : 'likes'}`
-                : ''}
-            </span>
+            {reactionCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setLikesModalPost(post)}
+                className="inline-flex items-center gap-1 hover:underline text-[#111b21] font-semibold cursor-pointer"
+              >
+                <span>
+                  {uniqueReactionEmojis.length > 0 ? uniqueReactionEmojis.join('') : '👍'}
+                </span>
+                <span>
+                  {reactionCount} {reactionCount === 1 ? 'like' : 'likes'}
+                </span>
+              </button>
+            ) : (
+              <span />
+            )}
             <div className="flex items-center gap-2">
               {commentsCount > 0 && (
                 <button
@@ -1895,21 +2179,55 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           </div>
         )}
 
-        {/* Like / Comment / Share Action Row */}
-        <div className="grid grid-cols-3 border-t border-[#F1F5F9] px-1.5 py-1">
-          <button
-            type="button"
-            onClick={() => void handleToggleLike(post)}
-            disabled={Boolean(likingPostIds[post.id])}
-            className={`min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-              likedByMe ? 'text-rose-600' : 'text-[#54656f]'
-            }`}
-          >
-            <Heart
-              className={`w-4 h-4 ${likedByMe ? 'fill-rose-600 text-rose-600' : ''}`}
-            />
-            <span>{likedByMe ? 'Liked' : 'Like'}</span>
-          </button>
+        {/* Reaction / Comment / Share Action Row */}
+        <div className="relative grid grid-cols-3 border-t border-[#F1F5F9] px-1.5 py-1">
+          {reactionTrayPostId === post.id && (
+            <div className="absolute -top-11 left-2 z-20 rounded-full border border-[#E5E7EB] bg-white px-2 py-1 shadow-lg flex items-center gap-1">
+              {FEED_REACTION_CHOICES.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => void handleSelectReaction(post, r.id)}
+                  title={r.label}
+                  className="w-8 h-8 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-base transition-transform hover:scale-125 cursor-pointer"
+                >
+                  {r.emoji}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center justify-center gap-0.5">
+            <button
+              type="button"
+              onClick={() =>
+                void handleSelectReaction(post, likedByMe ? null : 'like')
+              }
+              disabled={Boolean(likingPostIds[post.id])}
+              className={`flex-1 min-h-[44px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1 text-xs font-semibold transition-colors cursor-pointer ${
+                activeReactionMeta ? activeReactionMeta.colorClass : 'text-[#54656f]'
+              }`}
+            >
+              {activeReactionMeta ? (
+                <span>{activeReactionMeta.emoji}</span>
+              ) : (
+                <Heart className="w-4 h-4" />
+              )}
+              <span>{activeReactionMeta ? activeReactionMeta.label : 'Like'}</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Choose reaction"
+              onClick={() =>
+                setReactionTrayPostId((prev) =>
+                  prev === post.id ? null : post.id
+                )
+              }
+              className="w-7 h-9 rounded-lg hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+            >
+              <Smile className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
           <button
             type="button"
@@ -2321,12 +2639,13 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             </div>
 
             {/* Exact Phone Match Result inside Friends */}
-            {(exactPhoneSearchStatus !== 'idle' || exactPhoneMatchPeer) && (
+            {(exactPhoneSearchStatus !== 'idle' ||
+              (exactPhoneMatchPeer && !blockedIds?.has(exactPhoneMatchPeer.id))) && (
               <section className="rounded-2xl border border-[#A7F3D0] bg-white overflow-hidden shadow-2xs">
                 <div className="px-3.5 py-2 bg-[#ECFDF5] text-[11px] font-bold uppercase tracking-wider text-[#047857]">
                   {exactPhoneSearchStatus === 'searching'
                     ? 'Searching Exact Phone Number...'
-                    : exactPhoneMatchPeer
+                    : exactPhoneMatchPeer && !blockedIds?.has(exactPhoneMatchPeer.id)
                       ? 'GG MESSAGE Account Found'
                       : 'Phone Number Lookup'}
                 </div>
@@ -2335,7 +2654,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C]" />
                     <span>Checking registered accounts...</span>
                   </div>
-                ) : exactPhoneMatchPeer ? (
+                ) : exactPhoneMatchPeer && !blockedIds?.has(exactPhoneMatchPeer.id) ? (
                   <div className="p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <button
                       type="button"
@@ -2351,9 +2670,14 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                         size={46}
                       />
                       <div className="min-w-0">
-                        <div className="text-sm font-bold text-[#111b21] truncate">
-                          {exactPhoneMatchPeer.savedContactName ||
-                            exactPhoneMatchPeer.name}
+                        <div className="text-sm font-bold text-[#111b21] truncate flex items-center gap-1">
+                          <span className="truncate">
+                            {exactPhoneMatchPeer.savedContactName ||
+                              exactPhoneMatchPeer.name}
+                          </span>
+                          {exactPhoneMatchPeer.kycVerified && (
+                            <GgVerifiedBlueTick size={13} />
+                          )}
                         </div>
                         <div className="text-[11px] font-bold text-[#0F4C5C] truncate">
                           {formatGgHandle(
@@ -2543,9 +2867,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                               <span className="text-sm font-bold text-[#111b21] truncate">
                                 {displayName}
                               </span>
-                              {peer.kycVerified && (
-                                <ShieldCheck className="w-3.5 h-3.5 text-[#047857] shrink-0" />
-                              )}
+                              {peer.kycVerified && <GgVerifiedBlueTick size={14} />}
                             </div>
                             <div className="text-[11px] text-[#667781] truncate">
                               {presence.online
@@ -2637,8 +2959,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             size={44}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-[#111b21] truncate">
-                              {displayName}
+                            <div className="text-sm font-bold text-[#111b21] truncate flex items-center gap-1">
+                              <span className="truncate">{displayName}</span>
+                              {peer.kycVerified && <GgVerifiedBlueTick size={13} />}
                             </div>
                             <div className="text-[11px] text-[#667781] truncate">
                               {peer.city || formatGgHandle(peer.ggHandle, peer.name, peer.id)}
@@ -2817,7 +3140,10 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
                           <div className="min-w-0 flex-1">
                             <div className="text-xs sm:text-sm text-[#111b21] leading-snug">
-                              <span className="font-bold">{actorMeta.name}</span>{' '}
+                              <span className="font-bold inline-flex items-center gap-1 align-middle">
+                                <span>{actorMeta.name}</span>
+                                {actorMeta.kycVerified && <GgVerifiedBlueTick size={12} />}
+                              </span>{' '}
                               <span className="text-[#334155]">
                                 {notif.type === 'friend_request'
                                   ? 'sent you a friend request.'
@@ -2928,8 +3254,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     size={36}
                   />
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">
-                      {currentViewerGroup.displayName}
+                    <div className="text-xs font-bold text-white truncate flex items-center gap-1">
+                      <span className="truncate">{currentViewerGroup.displayName}</span>
+                      {currentViewerGroup.kycVerified && <GgVerifiedBlueTick size={12} />}
                     </div>
                     <div className="text-[11px] text-white/75">
                       {formatRelativeTime(currentViewedStory.createdAt, nowMs)}
@@ -3261,8 +3588,9 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                               name={meta.name}
                               size={36}
                             />
-                            <span className="text-xs font-bold text-[#111b21] truncate">
-                              {meta.name}
+                            <span className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                              <span className="truncate">{meta.name}</span>
+                              {meta.kycVerified && <GgVerifiedBlueTick size={11} />}
                             </span>
                           </div>
                         );
@@ -3774,6 +4102,37 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   ))}
                 </div>
 
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'friends', label: 'Friends Only', icon: Users },
+                        { id: 'contacts', label: 'Contacts', icon: UserCheck },
+                        { id: 'only_me', label: 'Only Me', icon: Lock },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      return (
+                        <button
+                          key={`feed-priv-${opt.id}`}
+                          type="button"
+                          disabled={Boolean(postBusyStage)}
+                          onClick={() => setPostDraftPrivacy(opt.id)}
+                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                            postDraftPrivacy === opt.id
+                              ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                              : 'border-[#E5E7EB] bg-white text-[#54656f]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <textarea
                   rows={3}
                   value={postDraftText}
@@ -3902,7 +4261,219 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
           document.body
         )}
 
-      {/* D. Post Comments Modal */}
+      {/* C2. Edit Post Modal */}
+      {canPortal &&
+        editingPost &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit feed post"
+            onClick={() => !savingEditPost && setEditingPost(null)}
+            className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => void handleSaveEditedPost(e)}
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl overflow-hidden flex flex-col max-h-[85dvh]"
+            >
+              <div className="px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#111b21]">Edit Post</h3>
+                <button
+                  type="button"
+                  disabled={savingEditPost}
+                  onClick={() => setEditingPost(null)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-4 space-y-3 overflow-y-auto">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'friends', label: 'Friends Only', icon: Users },
+                        { id: 'contacts', label: 'Contacts', icon: UserCheck },
+                        { id: 'only_me', label: 'Only Me', icon: Lock },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      return (
+                        <button
+                          key={`feed-edit-priv-${opt.id}`}
+                          type="button"
+                          onClick={() => setEditPostPrivacy(opt.id)}
+                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                            editPostPrivacy === opt.id
+                              ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                              : 'border-[#E5E7EB] bg-white text-[#54656f]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={3000}
+                  value={editPostText}
+                  onChange={(e) => setEditPostText(e.target.value)}
+                  placeholder="Edit caption or post text..."
+                  className="w-full rounded-2xl border border-[#D1D5DB] p-3 text-sm text-[#111b21] focus:border-[#0F4C5C] focus:outline-none resize-none"
+                />
+                <button
+                  type="submit"
+                  disabled={savingEditPost}
+                  className="w-full min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
+                >
+                  {savingEditPost ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {/* C3. Liked By Modal */}
+      {canPortal &&
+        likesModalPost &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Liked by"
+            onClick={() => setLikesModalPost(null)}
+            className="fixed inset-0 z-[10010] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[75dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#111b21]">
+                  Liked &amp; Reacted by
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setLikesModalPost(null)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
+                {(() => {
+                  const seen = new Set<string>();
+                  const entries: Array<{
+                    userId: string;
+                    name: string;
+                    avatar?: string;
+                    kycVerified?: boolean;
+                    reaction: GgReactionType;
+                  }> = [];
+                  for (const [uid, rx] of Object.entries(
+                    likesModalPost.reactionsByUser || {}
+                  )) {
+                    if (!uid || blockedIds?.has(uid) || seen.has(uid)) continue;
+                    seen.add(uid);
+                    const p = peersById.get(uid) || hydratedReactorPeers[uid];
+                    entries.push({
+                      userId: uid,
+                      name: uid === myId ? loggedInCustomer.name : p?.name || 'Customer',
+                      avatar:
+                        uid === myId
+                          ? loggedInCustomer.profilePhotoDataUrl
+                          : p?.profilePhotoDataUrl,
+                      kycVerified:
+                        uid === myId ? isMyKycVerified : Boolean(p?.kycVerified),
+                      reaction: rx || 'like',
+                    });
+                  }
+                  for (const uid of likesModalPost.likedByIds || []) {
+                    if (!uid || blockedIds?.has(uid) || seen.has(uid)) continue;
+                    seen.add(uid);
+                    const p = peersById.get(uid) || hydratedReactorPeers[uid];
+                    entries.push({
+                      userId: uid,
+                      name: uid === myId ? loggedInCustomer.name : p?.name || 'Customer',
+                      avatar:
+                        uid === myId
+                          ? loggedInCustomer.profilePhotoDataUrl
+                          : p?.profilePhotoDataUrl,
+                      kycVerified:
+                        uid === myId ? isMyKycVerified : Boolean(p?.kycVerified),
+                      reaction: 'like',
+                    });
+                  }
+                  if (entries.length === 0) {
+                    return (
+                      <div className="p-8 text-center text-xs text-[#667781]">
+                        No likes or reactions yet.
+                      </div>
+                    );
+                  }
+                  return entries.map((item) => {
+                    const peerObj =
+                      item.userId !== myId
+                        ? toPublicSafePeer(
+                            peersById.get(item.userId) ||
+                              hydratedReactorPeers[item.userId] || {
+                                id: item.userId,
+                                name: item.name,
+                                profilePhotoDataUrl: item.avatar,
+                                kycVerified: item.kycVerified,
+                              }
+                          )
+                        : null;
+                    return (
+                      <button
+                        key={`feed-like-${item.userId}`}
+                        type="button"
+                        disabled={!peerObj}
+                        onClick={() => {
+                          if (!peerObj) return;
+                          setLikesModalPost(null);
+                          onInspectPeerProfile(peerObj);
+                        }}
+                        className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] disabled:cursor-default cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative shrink-0">
+                            <CustomerAvatar
+                              photoDataUrl={item.avatar}
+                              name={item.name}
+                              size={38}
+                            />
+                            <span className="absolute -bottom-1 -right-1 text-sm leading-none">
+                              {FEED_REACTION_BY_ID[item.reaction]?.emoji || '👍'}
+                            </span>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                              <span className="truncate">{item.name}</span>
+                              {item.kycVerified && <GgVerifiedBlueTick size={12} />}
+                            </div>
+                            <div className="text-[11px] text-[#667781]">
+                              {FEED_REACTION_BY_ID[item.reaction]?.label || 'Liked'}
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* D. Post Comments Modal (Replies + Delete) */}
       {canPortal &&
         commentsPost &&
         createPortal(
@@ -3945,37 +4516,146 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     No comments yet. Be the first to reply!
                   </div>
                 ) : (
-                  commentsList.map((cmt) => {
-                    const meta = resolveAuthorMeta(
-                      cmt.authorId,
-                      cmt.authorName,
-                      cmt.authorAvatar
-                    );
-                    return (
-                      <div key={`cmt-${cmt.id}`} className="flex items-start gap-2.5">
-                        <CustomerAvatar
-                          photoDataUrl={meta.avatar}
-                          name={meta.name}
-                          size={32}
-                        />
-                        <div className="flex-1 min-w-0 rounded-2xl bg-[#F3F4F6] px-3 py-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-[#111b21] truncate">
-                              {meta.name}
-                            </span>
-                            <span className="text-[10px] text-[#667781] shrink-0">
-                              {formatRelativeTime(cmt.createdAt, nowMs)}
-                            </span>
+                  commentsList
+                    .filter((c) => !blockedIds?.has(c.authorId))
+                    .map((cmt) => {
+                      const meta = resolveAuthorMeta(
+                        cmt.authorId,
+                        cmt.authorName,
+                        cmt.authorAvatar
+                      );
+                      const isReply = Boolean(cmt.parentCommentId);
+                      const canDelete =
+                        cmt.authorId === myId || commentsPost.authorId === myId;
+                      const showBlueTick =
+                        Boolean(cmt.kycVerified) || Boolean(meta.kycVerified);
+                      const inspectObj =
+                        cmt.authorId !== myId
+                          ? toPublicSafePeer(
+                              peersById.get(cmt.authorId) || {
+                                id: cmt.authorId,
+                                name: meta.name,
+                                profilePhotoDataUrl: meta.avatar,
+                                kycVerified: showBlueTick,
+                              }
+                            )
+                          : null;
+                      return (
+                        <div
+                          key={`cmt-${cmt.id}`}
+                          className={`flex items-start gap-2.5 ${isReply ? 'pl-8' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            disabled={!inspectObj}
+                            onClick={() => {
+                              if (!inspectObj) return;
+                              setCommentsPost(null);
+                              onInspectPeerProfile(inspectObj);
+                            }}
+                            className="shrink-0 cursor-pointer disabled:cursor-default"
+                          >
+                            <CustomerAvatar
+                              photoDataUrl={meta.avatar}
+                              name={meta.name}
+                              size={isReply ? 26 : 32}
+                            />
+                          </button>
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="rounded-2xl bg-[#F3F4F6] px-3 py-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  disabled={!inspectObj}
+                                  onClick={() => {
+                                    if (!inspectObj) return;
+                                    setCommentsPost(null);
+                                    onInspectPeerProfile(inspectObj);
+                                  }}
+                                  className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1 cursor-pointer disabled:cursor-default text-left"
+                                >
+                                  <span className="truncate">{meta.name}</span>
+                                  {showBlueTick && <GgVerifiedBlueTick size={11} />}
+                                </button>
+                                <span className="text-[10px] text-[#667781] shrink-0">
+                                  {formatRelativeTime(cmt.createdAt, nowMs)}
+                                </span>
+                              </div>
+                              {cmt.replyToAuthorName && (
+                                <div className="text-[10px] font-semibold text-[#0F4C5C] mt-0.5">
+                                  Replying to {cmt.replyToAuthorName}
+                                </div>
+                              )}
+                              <p className="text-xs text-[#111b21] mt-0.5 whitespace-pre-wrap break-words">
+                                {cmt.text}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-3 px-2 text-[11px] font-semibold text-[#667781]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReplyToComment({
+                                    id: cmt.parentCommentId || cmt.id,
+                                    authorName: meta.name,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 hover:text-[#0F4C5C] cursor-pointer"
+                              >
+                                <Reply className="w-3 h-3" />
+                                <span>Reply</span>
+                              </button>
+                              {canDelete &&
+                                (confirmDeleteCommentId === cmt.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={deletingCommentId === cmt.id}
+                                      onClick={() => void handleDeleteComment(cmt.id)}
+                                      className="text-rose-600 font-bold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {deletingCommentId === cmt.id
+                                        ? 'Deleting...'
+                                        : 'Confirm Delete'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteCommentId(null)}
+                                      className="cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteCommentId(cmt.id)}
+                                    className="hover:text-rose-600 cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                ))}
+                            </div>
                           </div>
-                          <p className="text-xs text-[#111b21] mt-0.5 whitespace-pre-wrap break-words">
-                            {cmt.text}
-                          </p>
                         </div>
-                      </div>
-                    );
-                  })
+                      );
+                    })
                 )}
               </div>
+
+              {replyToComment && (
+                <div className="px-4 py-1.5 bg-[#F0FDFA] border-t border-[#CCFBF1] flex items-center justify-between text-[11px] text-[#0F4C5C]">
+                  <span className="truncate font-semibold">
+                    Replying to {replyToComment.authorName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReplyToComment(null)}
+                    className="font-bold cursor-pointer ml-2"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
 
               <form
                 onSubmit={(e) => void handleSendComment(e)}
@@ -3991,7 +4671,11 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   value={commentInput}
                   onChange={(e) => setCommentInput(e.target.value)}
                   maxLength={1000}
-                  placeholder="Write a comment..."
+                  placeholder={
+                    replyToComment
+                      ? `Reply to ${replyToComment.authorName}...`
+                      : 'Write a comment...'
+                  }
                   className="flex-1 min-h-[40px] rounded-full border border-[#D1D5DB] bg-[#F8FAFC] px-3.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
                 />
                 <button
@@ -4055,38 +4739,43 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 Send to a GG MESSAGE Contact
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
-                {matchedContactsList.length === 0 ? (
+                {matchedContactsList.filter((p) => !blockedIds?.has(p.id)).length === 0 ? (
                   <div className="p-6 text-center text-xs text-[#667781]">
                     No synced contacts yet. Sync your phone contacts to share in chat.
                   </div>
                 ) : (
-                  matchedContactsList.map((peer) => (
-                    <button
-                      key={`share-peer-${peer.id}`}
-                      type="button"
-                      disabled={sharingToPeerId !== null}
-                      onClick={() => void handleSharePostToPeer(peer)}
-                      className="w-full px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-[#F8FAFC] text-left cursor-pointer disabled:opacity-50"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <CustomerAvatar
-                          photoDataUrl={peer.profilePhotoDataUrl}
-                          name={peer.savedContactName || peer.name}
-                          size={38}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-[#111b21] truncate">
-                            {peer.savedContactName || peer.name}
+                  matchedContactsList
+                    .filter((p) => !blockedIds?.has(p.id))
+                    .map((peer) => (
+                      <button
+                        key={`share-peer-${peer.id}`}
+                        type="button"
+                        disabled={sharingToPeerId !== null}
+                        onClick={() => void handleSharePostToPeer(peer)}
+                        className="w-full px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-[#F8FAFC] text-left cursor-pointer disabled:opacity-50"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <CustomerAvatar
+                            photoDataUrl={peer.profilePhotoDataUrl}
+                            name={peer.savedContactName || peer.name}
+                            size={38}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                              <span className="truncate">
+                                {peer.savedContactName || peer.name}
+                              </span>
+                              {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      {sharingToPeerId === peer.id ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C] shrink-0" />
-                      ) : (
-                        <Send className="w-4 h-4 text-[#0F4C5C] shrink-0" />
-                      )}
-                    </button>
-                  ))
+                        {sharingToPeerId === peer.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-[#0F4C5C] shrink-0" />
+                        ) : (
+                          <Send className="w-4 h-4 text-[#0F4C5C] shrink-0" />
+                        )}
+                      </button>
+                    ))
                 )}
               </div>
             </div>

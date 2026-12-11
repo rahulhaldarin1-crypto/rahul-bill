@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accessibility,
   ArrowLeft,
+  Ban,
   Bell,
   Briefcase,
   CalendarDays,
@@ -35,6 +36,7 @@ import {
   Search,
   Share2,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
@@ -57,6 +59,8 @@ import {
   GgCallSession,
   GgChatThread,
   GgConnectionRecord,
+  GgProfileInfoVisibility,
+  GgProfileRoleType,
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
 import {
@@ -80,7 +84,11 @@ import {
   unlockGgAudio,
 } from '../utils/ggRingtone';
 import { requestUserMediaStream } from '../utils/mediaPermissions';
-import { CustomerAvatar, ProfilePhotoLightbox } from './CustomerAvatar';
+import {
+  CustomerAvatar,
+  GgVerifiedBlueTick,
+  ProfilePhotoLightbox,
+} from './CustomerAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type GgOverflowMenuAction =
@@ -898,9 +906,19 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
       {
         id: 'privacy',
         label: 'Privacy',
-        subtitle: prefs.hidePhoneTail
-          ? 'Phone digits hidden · Approval required'
-          : 'Connection approval required for chats & calls',
+        subtitle: `Info: ${
+          customer.infoVisibility === 'only_me'
+            ? 'Only Me'
+            : customer.infoVisibility === 'friends'
+              ? 'Friends Only'
+              : 'Everyone'
+        } · Blocked (${
+          new Set([
+            ...(prefs.blockedPeerIds || []),
+            ...(customer.blockedUserIds || []),
+            ...(customer.ggBlockedPeerIds || []),
+          ]).size
+        })`,
         icon: Lock,
       },
       {
@@ -1073,10 +1091,7 @@ export const GgSettingsScreen: React.FC<GgSettingsScreenProps> = ({
                   {customer.name}
                 </span>
                 {customer.kycVerified && customer.kycEmail && (
-                  <span className="inline-flex items-center gap-0.5 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] px-1.5 py-0.5 text-[10px] font-bold text-[#047857] shrink-0">
-                    <ShieldCheck className="w-3 h-3" />
-                    <span>KYC</span>
-                  </span>
+                  <GgVerifiedBlueTick size={15} />
                 )}
               </div>
               <div className="text-xs font-semibold text-[#0F4C5C] truncate mt-0.5">
@@ -1294,15 +1309,20 @@ export const GgEmailKycCard: React.FC<{
             </h4>
             <p className="text-xs text-[#667781]">
               {isVerified
-                ? 'Your account is protected with verified Email OTP login.'
-                : 'Verify your Email / Gmail with OTP to enable 2-step login protection.'}
+                ? 'Your account has a verified Blue Tick badge & 2-step email protection.'
+                : 'Complete KYC verification to get a Blue Tick verified badge on your profile.'}
             </p>
           </div>
         </div>
-        {isVerified && (
-          <span className="inline-flex items-center gap-1 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-bold text-[#047857] shrink-0">
-            <CheckCircle2 className="w-3.5 h-3.5" />
+        {isVerified ? (
+          <span className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-bold text-[#1D4ED8] shrink-0">
+            <GgVerifiedBlueTick size={14} />
             <span>KYC Verified</span>
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-bold text-[#B45309] shrink-0">
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>KYC Waiting</span>
           </span>
         )}
       </div>
@@ -1456,6 +1476,19 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
   const [cityDraft, setCityDraft] = useState(customer.city || '');
   const [stateDraft, setStateDraft] = useState(customer.state || '');
   const [pinDraft, setPinDraft] = useState(customer.pinCode || '');
+  const [bioDraft, setBioDraft] = useState(customer.bio || '');
+  const [ageDraft, setAgeDraft] = useState(
+    typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
+  );
+  const [countryDraft, setCountryDraft] = useState(customer.country || '');
+  const [districtDraft, setDistrictDraft] = useState(customer.district || '');
+  const [roleTypeDraft, setRoleTypeDraft] = useState<GgProfileRoleType | ''>(
+    customer.roleType || ''
+  );
+  const [schoolNameDraft, setSchoolNameDraft] = useState(customer.schoolName || '');
+  const [workTitleDraft, setWorkTitleDraft] = useState(customer.workTitle || '');
+  const [infoVisibilityDraft, setInfoVisibilityDraft] =
+    useState<GgProfileInfoVisibility>(customer.infoVisibility || 'everyone');
 
   const [photoUploading, setPhotoUploading] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -1488,6 +1521,16 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
     setCityDraft(customer.city || '');
     setStateDraft(customer.state || '');
     setPinDraft(customer.pinCode || '');
+    setBioDraft(customer.bio || '');
+    setAgeDraft(
+      typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
+    );
+    setCountryDraft(customer.country || '');
+    setDistrictDraft(customer.district || '');
+    setRoleTypeDraft(customer.roleType || '');
+    setSchoolNameDraft(customer.schoolName || '');
+    setWorkTitleDraft(customer.workTitle || '');
+    setInfoVisibilityDraft(customer.infoVisibility || 'everyone');
   }, [
     customer,
     customer.id,
@@ -1499,6 +1542,14 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
     customer.city,
     customer.state,
     customer.pinCode,
+    customer.bio,
+    customer.age,
+    customer.country,
+    customer.district,
+    customer.roleType,
+    customer.schoolName,
+    customer.workTitle,
+    customer.infoVisibility,
   ]);
 
   const handleAvatarSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1559,6 +1610,15 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
     e.preventDefault();
     setProfileError('');
     setProfileNotice('');
+    let parsedAge: number | null = null;
+    if (ageDraft.trim()) {
+      const num = Number(ageDraft.trim());
+      if (!Number.isInteger(num) || num < 1 || num > 130) {
+        setProfileError('Age must be a valid whole number between 1 and 130.');
+        return;
+      }
+      parsedAge = num;
+    }
     setSavingProfile(true);
     try {
       const formattedHandle = formatGgHandle(handleDraft, nameDraft, customer.id);
@@ -1570,6 +1630,14 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
         city: cityDraft,
         state: stateDraft,
         pinCode: pinDraft,
+        bio: bioDraft,
+        age: parsedAge,
+        country: countryDraft,
+        district: districtDraft,
+        roleType: roleTypeDraft,
+        schoolName: roleTypeDraft === 'student' ? schoolNameDraft : '',
+        workTitle: roleTypeDraft === 'working' ? workTitleDraft : '',
+        infoVisibility: infoVisibilityDraft,
       });
       setHandleDraft(formattedHandle);
       onClientUpdated?.(updated);
@@ -1631,10 +1699,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
                 {customer.name}
               </h3>
               {customer.kycVerified && customer.kycEmail && (
-                <span className="inline-flex items-center gap-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-bold text-[#047857] shrink-0">
-                  <ShieldCheck className="w-3 h-3" />
-                  <span>KYC Verified</span>
-                </span>
+                <GgVerifiedBlueTick size={16} />
               )}
             </div>
             <div className="text-xs font-bold text-[#0F4C5C] truncate">
@@ -1860,6 +1925,135 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
               className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
             />
           </div>
+
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Bio
+            </label>
+            <textarea
+              rows={2}
+              value={bioDraft}
+              onChange={(e) => setBioDraft(e.target.value)}
+              placeholder="Write a short bio about yourself..."
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none resize-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Age (Optional)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={130}
+              value={ageDraft}
+              onChange={(e) => setAgeDraft(e.target.value)}
+              placeholder="e.g. 24"
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Country
+            </label>
+            <input
+              type="text"
+              value={countryDraft}
+              onChange={(e) => setCountryDraft(e.target.value)}
+              placeholder="e.g. India"
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              District
+            </label>
+            <input
+              type="text"
+              value={districtDraft}
+              onChange={(e) => setDistrictDraft(e.target.value)}
+              placeholder="e.g. Kolkata"
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#374151] mb-1">
+              Info Visibility
+            </label>
+            <select
+              value={infoVisibilityDraft}
+              onChange={(e) =>
+                setInfoVisibilityDraft(e.target.value as GgProfileInfoVisibility)
+              }
+              className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+            >
+              <option value="everyone">Everyone</option>
+              <option value="friends">Friends Only</option>
+              <option value="only_me">Only Me</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 space-y-2">
+            <label className="block text-xs font-semibold text-[#374151]">
+              Student or Working
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: '', label: 'Not Specified' },
+                  { id: 'student', label: 'Student' },
+                  { id: 'working', label: 'Working / Job' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id || 'none'}
+                  type="button"
+                  onClick={() => setRoleTypeDraft(opt.id)}
+                  className={`min-h-[40px] rounded-xl border px-2.5 py-2 text-xs font-bold cursor-pointer ${
+                    roleTypeDraft === opt.id
+                      ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                      : 'border-[#E5E7EB] bg-white text-[#54656f]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {roleTypeDraft === 'student' && (
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[#374151] mb-1">
+                School / College Name
+              </label>
+              <input
+                type="text"
+                value={schoolNameDraft}
+                onChange={(e) => setSchoolNameDraft(e.target.value)}
+                placeholder="Enter school, college, or university"
+                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {roleTypeDraft === 'working' && (
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[#374151] mb-1">
+                Job Title / Workplace
+              </label>
+              <input
+                type="text"
+                value={workTitleDraft}
+                onChange={(e) => setWorkTitleDraft(e.target.value)}
+                placeholder="e.g. Designer at Studio"
+                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end">
@@ -2156,6 +2350,10 @@ interface GgFeaturePanelModalProps {
   onSignOut?: () => void;
   batteryOptIgnored?: boolean;
   onRequestBatteryOptimization?: () => void;
+  blockedPeers?: CustomerChatPeer[];
+  blockedIds?: string[];
+  onUnblockPeer?: (peerId: string, displayName?: string) => Promise<void> | void;
+  busyBlockPeerId?: string | null;
 }
 
 export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
@@ -2183,10 +2381,15 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
   onSignOut,
   batteryOptIgnored = true,
   onRequestBatteryOptimization,
+  blockedPeers = [],
+  blockedIds = [],
+  onUnblockPeer,
+  busyBlockPeerId = null,
 }) => {
   const [notice, setNotice] = useState('');
   const [themeUploading, setThemeUploading] = useState(false);
   const [themeError, setThemeError] = useState('');
+  const [savingVisibility, setSavingVisibility] = useState(false);
   const themeBgInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!panelKey || panelKey === 'settings' || panelKey === 'logout') return null;
@@ -2702,7 +2905,64 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
           )}
 
           {panelKey === 'privacy' && (
-            <div className="space-y-3">
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-[#E5E7EB] p-4 space-y-2.5">
+                <div>
+                  <div className="text-xs font-bold text-[#111b21]">
+                    Profile Info Visibility
+                  </div>
+                  <div className="text-[11px] text-[#667781] mt-0.5">
+                    Control who can view your Age, Country, District, and School / Work details. Your mobile number is always hidden from non-contacts.
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'everyone', label: 'Everyone', icon: Globe },
+                      { id: 'friends', label: 'Friends', icon: Users },
+                      { id: 'only_me', label: 'Only Me', icon: Lock },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = (customer.infoVisibility || 'everyone') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={savingVisibility}
+                        onClick={() => {
+                          setSavingVisibility(true);
+                          setThemeError('');
+                          void api
+                            .updateCustomerDisplayProfile(customer.id, {
+                              name: customer.name,
+                              infoVisibility: opt.id,
+                            })
+                            .then((updated) => {
+                              onClientUpdated?.(updated);
+                              setNotice(`Profile info visibility set to "${opt.label}".`);
+                            })
+                            .catch((err) => {
+                              setThemeError(
+                                formatApiError(err, 'Could not update info visibility.')
+                              );
+                            })
+                            .finally(() => setSavingVisibility(false));
+                        }}
+                        className={`min-h-[44px] rounded-xl border px-2.5 py-2 flex flex-col items-center justify-center gap-1 text-[11px] font-bold cursor-pointer disabled:opacity-60 ${
+                          active
+                            ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                            : 'border-[#E5E7EB] bg-white text-[#54656f] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="rounded-2xl border border-[#E5E7EB] p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[#111b21]">
@@ -2717,7 +2977,7 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
                   onClick={() =>
                     onUpdatePrefs({ hidePhoneTail: !prefs.hidePhoneTail })
                   }
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
                     prefs.hidePhoneTail
                       ? 'bg-[#0F4C5C] text-white'
                       : 'bg-[#F1F5F9] text-[#111b21]'
@@ -2726,6 +2986,106 @@ export const GgFeaturePanelModal: React.FC<GgFeaturePanelModalProps> = ({
                   {prefs.hidePhoneTail ? 'Hidden' : 'Visible'}
                 </button>
               </div>
+
+              <div className="rounded-2xl border border-[#E5E7EB] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#111b21]">
+                    <Ban className="w-4 h-4 text-[#BE123C]" />
+                    <span>
+                      Blocked Users (
+                      {
+                        Array.from(
+                          new Set([
+                            ...(blockedIds || []),
+                            ...(prefs.blockedPeerIds || []),
+                            ...(customer.blockedUserIds || []),
+                            ...(customer.ggBlockedPeerIds || []),
+                          ])
+                        ).filter((id) => Boolean(id) && id !== customer.id).length
+                      }
+                      )
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-[#667781]">
+                  Blocked users cannot message, call, view your Feed posts, or send Friend Requests.
+                </p>
+
+                {(() => {
+                  const uniqueBlockedIds = Array.from(
+                    new Set([
+                      ...(blockedIds || []),
+                      ...(prefs.blockedPeerIds || []),
+                      ...(customer.blockedUserIds || []),
+                      ...(customer.ggBlockedPeerIds || []),
+                    ])
+                  ).filter((id) => Boolean(id) && id !== customer.id);
+
+                  if (uniqueBlockedIds.length === 0) {
+                    return (
+                      <div className="rounded-xl border border-dashed border-[#E5E7EB] bg-[#F8FAFC] p-3 text-center text-[11px] text-[#667781]">
+                        You have not blocked any users.
+                      </div>
+                    );
+                  }
+
+                  const peerMap = new Map(blockedPeers.map((p) => [p.id, p]));
+                  return (
+                    <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E5E7EB] overflow-hidden">
+                      {uniqueBlockedIds.map((id) => {
+                        const peer = peerMap.get(id);
+                        const label = peer?.name || `Customer ${id.slice(0, 6)}`;
+                        const busy = busyBlockPeerId === id;
+                        return (
+                          <div
+                            key={id}
+                            className="px-3 py-2.5 bg-white flex items-center justify-between gap-2.5"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <CustomerAvatar
+                                photoDataUrl={peer?.profilePhotoDataUrl}
+                                name={label}
+                                size={36}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                                  <span className="truncate">{label}</span>
+                                  {peer?.kycVerified && <GgVerifiedBlueTick size={12} />}
+                                </div>
+                                <div className="text-[10px] font-mono-num text-[#667781] truncate">
+                                  ID: {id}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                if (onUnblockPeer) {
+                                  void Promise.resolve(onUnblockPeer(id, label)).then(
+                                    () => setNotice(`Unblocked ${label}.`)
+                                  );
+                                } else {
+                                  onUpdatePrefs({
+                                    blockedPeerIds: (prefs.blockedPeerIds || []).filter(
+                                      (x) => x !== id
+                                    ),
+                                  });
+                                  setNotice(`Unblocked ${label}.`);
+                                }
+                              }}
+                              className="min-h-[38px] rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3 py-1.5 text-xs font-bold text-[#0F4C5C] hover:bg-[#F0FDFA] cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {busy ? 'Unblocking...' : 'Unblock'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+
               <div className="rounded-2xl border border-[#E5E7EB] p-4 flex items-start gap-2.5">
                 <UserCheck className="w-4 h-4 text-[#0F4C5C] shrink-0 mt-0.5" />
                 <div className="text-xs text-[#54656f]">

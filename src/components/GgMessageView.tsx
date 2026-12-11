@@ -17,14 +17,17 @@ import {
   Download,
   Flag,
   GraduationCap,
+  Heart,
   Home,
   Image as ImageIcon,
   Laptop,
   Link2,
   Loader2,
+  Lock,
   LogOut,
   MapPin,
   Maximize2,
+  MessageCircle,
   MessageSquare,
   MessageSquarePlus,
   Mic,
@@ -47,12 +50,13 @@ import {
   Send,
   Settings,
   Share2,
-  ShieldCheck,
   Star,
   SwitchCamera,
   Trash2,
   Upload,
+  User,
   UserCheck,
+  UserMinus,
   UserPlus,
   Users,
   Video,
@@ -60,7 +64,6 @@ import {
   Volume1,
   Volume2,
   VolumeX,
-  Wrench,
   X,
 } from 'lucide-react';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
@@ -74,8 +77,10 @@ import {
   GgChatMessage,
   GgChatThread,
   GgConnectionRecord,
+  GgFeedComment,
   GgFeedPost,
   GgNotification,
+  GgReactionType,
   GgStory,
   MediaResourceType,
   Product,
@@ -140,7 +145,11 @@ import {
   subscribeNativeAudioRouteState,
   subscribeProximitySensorState,
 } from '../utils/nativeAndroidBridge';
-import { CustomerAvatar, ProfilePhotoLightbox } from './CustomerAvatar';
+import {
+  CustomerAvatar,
+  GgVerifiedBlueTick,
+  ProfilePhotoLightbox,
+} from './CustomerAvatar';
 import { GgFeedSection, GgFeedSubTab } from './GgFeedSection';
 import { GgToolsProfileHub } from './GgToolsProfileHub';
 import { GgPhoneAuthFlow } from './GgPhoneAuthFlow';
@@ -358,31 +367,15 @@ function getPeerFromThread(
   const peerId = isParticipantA ? thread.participantBId : thread.participantAId;
   const fromDir = directoryById.get(peerId);
   return {
+    ...(fromDir || {}),
     id: peerId,
     name:
       fromDir?.name ||
       (isParticipantA ? thread.participantBName : thread.participantAName) ||
       'Customer',
-    ggHandle: fromDir?.ggHandle,
     profilePhotoDataUrl:
       fromDir?.profilePhotoDataUrl ||
       (isParticipantA ? thread.participantBAvatar : thread.participantAAvatar),
-    coverPhotoDataUrl: fromDir?.coverPhotoDataUrl,
-    bio: fromDir?.bio,
-    workplace: fromDir?.workplace,
-    education: fromDir?.education,
-    hometown: fromDir?.hometown,
-    city: fromDir?.city,
-    state: fromDir?.state,
-    phoneTail: fromDir?.phoneTail,
-    fullPhone: fromDir?.fullPhone,
-    email: fromDir?.email,
-    kycVerified: fromDir?.kycVerified,
-    savedContactName: fromDir?.savedContactName,
-    isOnline: fromDir?.isOnline,
-    lastSeen: fromDir?.lastSeen,
-    normalizedPhone: fromDir?.normalizedPhone,
-    phoneDigitsList: fromDir?.phoneDigitsList,
   };
 }
 
@@ -644,7 +637,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [ggNotifications, setGgNotifications] = useState<GgNotification[]>([]);
   const [feedSubTab, setFeedSubTab] = useState<GgFeedSubTab>('feed');
   const [inspectedPeer, setInspectedPeer] = useState<CustomerChatPeer | null>(null);
+  const [inspectedPeerFriends, setInspectedPeerFriends] = useState<CustomerChatPeer[]>([]);
+  const [inspectedPeerFriendsLoading, setInspectedPeerFriendsLoading] = useState(false);
   const [confirmRemoveInspectedConnId, setConfirmRemoveInspectedConnId] = useState<string | null>(null);
+  const [confirmBlockInspectedPeer, setConfirmBlockInspectedPeer] = useState(false);
+  const [blockingBusyPeerId, setBlockingBusyPeerId] = useState<string | null>(null);
   const [feedOverlayOpen, setFeedOverlayOpen] = useState(false);
   const [feedOverlaysCloseSignal, setFeedOverlaysCloseSignal] = useState(0);
   const [lastFeedSeenAt, setLastFeedSeenAt] = useState<string>('');
@@ -743,6 +740,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [callPhase, setCallPhase] = useState<
     'idle' | 'starting' | 'ringing_outgoing' | 'connecting' | 'connected'
   >('idle');
+  const [isCallReconnecting, setIsCallReconnecting] = useState(false);
   const [isCallMinimized, setIsCallMinimized] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
@@ -801,6 +799,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const pendingLocalIceRef = useRef<RTCIceCandidate[]>([]);
+  const processedRemoteIceKeysRef = useRef<Set<string>>(new Set());
+  const processedOfferSdpRef = useRef<string>('');
+  const processedAnswerSdpRef = useRef<string>('');
+  const processingRemoteSdpRef = useRef<boolean>(false);
+  const activeCallGenerationRef = useRef<number>(0);
+  const isCallStartingOrAcceptingRef = useRef<boolean>(false);
+  const reconnectTimeoutRef = useRef<number | null>(null);
+  const reconnectRetryTimerRef = useRef<number | null>(null);
+  const reconnectAttemptCountRef = useRef<number>(0);
+  const onlineRecoveryUnsubRef = useRef<(() => void) | null>(null);
   const callSessionUnsubRef = useRef<(() => void) | null>(null);
   const remoteIceUnsubRef = useRef<(() => void) | null>(null);
   const ringTimeoutRef = useRef<number | null>(null);
@@ -984,35 +992,129 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       seen.add(peerId);
       const cached = directoryById.get(peerId);
       list.push({
+        ...(cached || {}),
         id: peerId,
         name:
           cached?.name ||
           (isReq ? conn.receiverName : conn.requesterName) ||
           'Customer',
-        ggHandle: cached?.ggHandle,
         profilePhotoDataUrl:
           cached?.profilePhotoDataUrl ||
           (isReq ? conn.receiverAvatar : conn.requesterAvatar),
-        coverPhotoDataUrl: cached?.coverPhotoDataUrl,
-        bio: cached?.bio,
-        workplace: cached?.workplace,
-        education: cached?.education,
-        hometown: cached?.hometown,
-        city: cached?.city,
-        state: cached?.state,
-        phoneTail: cached?.phoneTail,
-        fullPhone: cached?.fullPhone,
-        email: cached?.email,
-        kycVerified: cached?.kycVerified,
-        savedContactName: cached?.savedContactName,
-        isOnline: cached?.isOnline,
-        lastSeen: cached?.lastSeen,
-        normalizedPhone: cached?.normalizedPhone,
-        phoneDigitsList: cached?.phoneDigitsList,
       });
     }
     return list;
   }, [connections, myId, directoryById]);
+
+  const acceptedFriendIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of connectedPeers) {
+      if (p.id) set.add(p.id);
+    }
+    return set;
+  }, [connectedPeers]);
+
+  const myBlockedIdsSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const id of userPrefs.blockedPeerIds || []) {
+      if (id) set.add(id);
+    }
+    for (const id of loggedInCustomer?.blockedUserIds || []) {
+      if (id) set.add(id);
+    }
+    for (const id of loggedInCustomer?.ggBlockedPeerIds || []) {
+      if (id) set.add(id);
+    }
+    return set;
+  }, [
+    userPrefs.blockedPeerIds,
+    loggedInCustomer?.blockedUserIds,
+    loggedInCustomer?.ggBlockedPeerIds,
+  ]);
+
+  const twoWayBlockedIdSet = useMemo(() => {
+    const set = new Set<string>(myBlockedIdsSet);
+    if (myId) {
+      for (const peer of directoryById.values()) {
+        if (peer.id && peer.blockedUserIds?.includes(myId)) {
+          set.add(peer.id);
+        }
+      }
+    }
+    return set;
+  }, [myBlockedIdsSet, directoryById, myId]);
+
+  const twoWayBlockedIdsList = useMemo(
+    () => Array.from(myBlockedIdsSet),
+    [myBlockedIdsSet]
+  );
+
+  const savedContactPeerIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of syncedContacts) {
+      if (p.id && p.isSavedContact !== false) set.add(p.id);
+    }
+    for (const p of realtimeDirectoryPeers) {
+      if (p.id && p.isSavedContact) set.add(p.id);
+    }
+    for (const p of directoryPeers) {
+      if (p.id && p.isSavedContact) set.add(p.id);
+    }
+    return set;
+  }, [syncedContacts, realtimeDirectoryPeers, directoryPeers]);
+
+  const isMatchedSavedPhoneContact = useCallback(
+    (peer: CustomerChatPeer | null | undefined): boolean => {
+      if (!peer?.id) return false;
+      return Boolean(peer.isSavedContact) || savedContactPeerIds.has(peer.id);
+    },
+    [savedContactPeerIds]
+  );
+
+  const sanitizePeerForInspect = useCallback(
+    (peer: CustomerChatPeer): CustomerChatPeer => {
+      const saved =
+        Boolean(peer.isSavedContact) || savedContactPeerIds.has(peer.id);
+      if (saved) {
+        return { ...peer, isSavedContact: true };
+      }
+      return {
+        ...peer,
+        fullPhone: undefined,
+        normalizedPhone: undefined,
+        phoneTail: undefined,
+        isSavedContact: false,
+      };
+    },
+    [savedContactPeerIds]
+  );
+
+  const canViewPeerProfileInfo = useCallback(
+    (peer: CustomerChatPeer | null | undefined): boolean => {
+      if (!peer) return false;
+      const vis = peer.infoVisibility || 'everyone';
+      if (vis === 'only_me') return false;
+      if (vis === 'friends') return acceptedFriendIds.has(peer.id);
+      return true;
+    },
+    [acceptedFriendIds]
+  );
+
+  const blockedPeersForModal = useMemo<CustomerChatPeer[]>(() => {
+    return twoWayBlockedIdsList.map((id) => {
+      const cached = directoryById.get(id);
+      if (cached) return sanitizePeerForInspect(cached);
+      const fromThread = threads.find(
+        (t) => t.participantAId === id || t.participantBId === id
+      );
+      if (fromThread) {
+        return sanitizePeerForInspect(
+          getPeerFromThread(fromThread, myId, directoryById)
+        );
+      }
+      return { id, name: 'Blocked User' };
+    });
+  }, [twoWayBlockedIdsList, directoryById, threads, myId, sanitizePeerForInspect]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) || null,
@@ -1051,10 +1153,41 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         (c) =>
           c.status === 'ringing' &&
           !dismissedCallIds.includes(c.id) &&
-          !userPrefs.blockedPeerIds.includes(c.callerId)
+          !twoWayBlockedIdSet.has(c.callerId)
       ) || null
     );
-  }, [incomingCalls, activeCall, callPhase, dismissedCallIds, userPrefs.blockedPeerIds]);
+  }, [incomingCalls, activeCall, callPhase, dismissedCallIds, twoWayBlockedIdSet]);
+
+  useEffect(() => {
+    if (!inspectedPeer?.id) {
+      setInspectedPeerFriends([]);
+      setInspectedPeerFriendsLoading(false);
+      setConfirmBlockInspectedPeer(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setInspectedPeerFriendsLoading(true);
+    setConfirmBlockInspectedPeer(false);
+    void api
+      .fetchAcceptedFriendsForPeer(inspectedPeer.id)
+      .then((friends) => {
+        if (cancelled) return;
+        setInspectedPeerFriends(
+          friends
+            .filter((f) => !twoWayBlockedIdSet.has(f.id))
+            .map((f) => sanitizePeerForInspect(f))
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setInspectedPeerFriends([]);
+      })
+      .finally(() => {
+        if (!cancelled) setInspectedPeerFriendsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inspectedPeer?.id, twoWayBlockedIdSet, sanitizePeerForInspect]);
 
   // Audible incoming call ringtone coordination
   useEffect(() => {
@@ -1423,12 +1556,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         .findExactGgPeerByPhone(myId, trimmed)
         .then((match) => {
           if (cancelled) return;
-          setExactPhoneMatchPeer(match);
-          setExactPhoneSearchStatus(match ? 'found' : 'not_found');
-          if (match) {
+          const visibleMatch =
+            match && !twoWayBlockedIdSet.has(match.id) ? match : null;
+          setExactPhoneMatchPeer(visibleMatch);
+          setExactPhoneSearchStatus(visibleMatch ? 'found' : 'not_found');
+          if (visibleMatch) {
             setKnownPeersMap((prev) => ({
               ...prev,
-              [match.id]: { ...(prev[match.id] || {}), ...match },
+              [visibleMatch.id]: {
+                ...(prev[visibleMatch.id] || {}),
+                ...visibleMatch,
+              },
             }));
           }
         })
@@ -1516,7 +1654,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               t.participantAId === myId ? t.participantBId : t.participantAId;
             const peerMutedOrBlocked =
               userPrefs.mutedPeerIds.includes(peerIdForThread) ||
-              userPrefs.blockedPeerIds.includes(peerIdForThread);
+              twoWayBlockedIdSet.has(peerIdForThread);
             if (
               !peerMutedOrBlocked &&
               nextUnread > prevUnread &&
@@ -1573,7 +1711,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     );
     return () => unsub();
-  }, [myId, userPrefs.mutedPeerIds, userPrefs.blockedPeerIds]);
+  }, [myId, userPrefs.mutedPeerIds, twoWayBlockedIdSet]);
 
   // Real-time messages subscription for selected thread (plays chime on new incoming message)
   useEffect(() => {
@@ -1600,7 +1738,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               seenActiveMessageIdsRef.current.add(m.id);
               const senderSilenced =
                 userPrefs.mutedPeerIds.includes(m.senderId) ||
-                userPrefs.blockedPeerIds.includes(m.senderId);
+                twoWayBlockedIdSet.has(m.senderId);
               if (!senderSilenced && m.senderId !== myId && m.type !== 'call') {
                 incomingArrived = true;
               }
@@ -1621,7 +1759,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     void api.markGgChatThreadRead(activeThreadId, myId);
     closeGgIncomingMessageNotification(activeThreadId);
     return () => unsub();
-  }, [activeThreadId, myId, userPrefs.mutedPeerIds, userPrefs.blockedPeerIds]);
+  }, [activeThreadId, myId, userPrefs.mutedPeerIds, twoWayBlockedIdSet]);
 
   // Clear unread counter when new messages arrive in active thread
   useEffect(() => {
@@ -1987,11 +2125,26 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   }, [callPhase, activeCall?.mode, audioRouteMode]);
 
   const cleanupCallResources = useCallback(() => {
+    activeCallGenerationRef.current += 1;
+    isCallStartingOrAcceptingRef.current = false;
     stopGgIncomingRingtone();
     stopGgOutgoingRingtone();
     if (ringTimeoutRef.current !== null) {
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
+    }
+    if (reconnectTimeoutRef.current !== null) {
+      window.clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    if (reconnectRetryTimerRef.current !== null) {
+      window.clearTimeout(reconnectRetryTimerRef.current);
+      reconnectRetryTimerRef.current = null;
+    }
+    reconnectAttemptCountRef.current = 0;
+    if (onlineRecoveryUnsubRef.current) {
+      onlineRecoveryUnsubRef.current();
+      onlineRecoveryUnsubRef.current = null;
     }
     if (adaptiveStatsTimerRef.current !== null) {
       window.clearInterval(adaptiveStatsTimerRef.current);
@@ -1999,6 +2152,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     }
     adaptiveStatsPrevRef.current = null;
     setCallQualityLabel('Balanced');
+    setIsCallReconnecting(false);
     if (callSessionUnsubRef.current) {
       callSessionUnsubRef.current();
       callSessionUnsubRef.current = null;
@@ -2011,7 +2165,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       try {
         pcRef.current.ontrack = null;
         pcRef.current.onicecandidate = null;
+        pcRef.current.oniceconnectionstatechange = null;
         pcRef.current.onconnectionstatechange = null;
+        pcRef.current.onsignalingstatechange = null;
         pcRef.current.close();
       } catch {
         // ignore close errors
@@ -2044,6 +2200,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
     pendingIceCandidatesRef.current = [];
     pendingLocalIceRef.current = [];
+    processedRemoteIceKeysRef.current.clear();
+    processedOfferSdpRef.current = '';
+    processedAnswerSdpRef.current = '';
+    processingRemoteSdpRef.current = false;
     callConnectedAtMsRef.current = null;
     callRoleRef.current = null;
     setActiveCall(null);
@@ -2176,7 +2336,27 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   }, []);
 
   const setupPeerConnection = useCallback(
-    (localStream: MediaStream, role: 'caller' | 'callee', callIdRef: { id: string }) => {
+    (
+      localStream: MediaStream,
+      role: 'caller' | 'callee',
+      callIdRef: { id: string },
+      generation: number
+    ) => {
+      // Strictly ensure at most ONE active RTCPeerConnection
+      if (pcRef.current) {
+        try {
+          pcRef.current.ontrack = null;
+          pcRef.current.onicecandidate = null;
+          pcRef.current.oniceconnectionstatechange = null;
+          pcRef.current.onconnectionstatechange = null;
+          pcRef.current.onsignalingstatechange = null;
+          pcRef.current.close();
+        } catch {
+          // ignore close errors
+        }
+        pcRef.current = null;
+      }
+
       const pc = new RTCPeerConnection(RTC_ICE_CONFIG);
       const remoteStream = new MediaStream();
       localStreamRef.current = localStream;
@@ -2187,7 +2367,230 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         pc.addTrack(track, localStream);
       }
 
+      const clearReconnectState = () => {
+        if (reconnectTimeoutRef.current !== null) {
+          window.clearTimeout(reconnectTimeoutRef.current);
+          reconnectTimeoutRef.current = null;
+        }
+        if (reconnectRetryTimerRef.current !== null) {
+          window.clearTimeout(reconnectRetryTimerRef.current);
+          reconnectRetryTimerRef.current = null;
+        }
+        reconnectAttemptCountRef.current = 0;
+        setIsCallReconnecting(false);
+      };
+
+      const attemptIceRestart = async () => {
+        if (
+          activeCallGenerationRef.current !== generation ||
+          pcRef.current !== pc ||
+          !activeCallRef.current
+        ) {
+          return;
+        }
+        try {
+          pc.restartIce?.();
+        } catch {
+          // ignore if unsupported
+        }
+        if (
+          role === 'caller' &&
+          callIdRef.id &&
+          !processingRemoteSdpRef.current &&
+          (pc.signalingState === 'stable' || pc.signalingState === 'have-local-offer')
+        ) {
+          try {
+            const callModeNow = activeCallRef.current?.mode || 'audio';
+            const restartOffer = await pc.createOffer({
+              iceRestart: true,
+              offerToReceiveAudio: true,
+              offerToReceiveVideo: callModeNow === 'video',
+            });
+            if (
+              activeCallGenerationRef.current !== generation ||
+              pcRef.current !== pc
+            ) {
+              return;
+            }
+            const shaped = shapeSdpForAdaptiveBandwidth(
+              restartOffer.sdp || '',
+              callModeNow
+            );
+            try {
+              await pc.setLocalDescription({
+                type: restartOffer.type,
+                sdp: shaped,
+              });
+            } catch {
+              await pc.setLocalDescription(restartOffer);
+            }
+            await api.updateGgCallSession(callIdRef.id, {
+              offer: {
+                type: restartOffer.type,
+                sdp: pc.localDescription?.sdp || restartOffer.sdp || '',
+              },
+            });
+          } catch {
+            // Reconnect retry timer handles subsequent attempts
+          }
+        }
+      };
+
+      const scheduleNextIceRetry = () => {
+        if (
+          activeCallGenerationRef.current !== generation ||
+          pcRef.current !== pc ||
+          reconnectRetryTimerRef.current !== null ||
+          reconnectAttemptCountRef.current >= 3
+        ) {
+          return;
+        }
+        const delays = [1500, 5000, 6500];
+        const delayMs =
+          delays[Math.min(reconnectAttemptCountRef.current, delays.length - 1)];
+        reconnectRetryTimerRef.current = window.setTimeout(() => {
+          reconnectRetryTimerRef.current = null;
+          if (
+            activeCallGenerationRef.current !== generation ||
+            pcRef.current !== pc
+          ) {
+            return;
+          }
+          if (
+            pc.connectionState === 'connected' ||
+            pc.iceConnectionState === 'connected' ||
+            pc.iceConnectionState === 'completed'
+          ) {
+            clearReconnectState();
+            return;
+          }
+          reconnectAttemptCountRef.current += 1;
+          void attemptIceRestart();
+          if (reconnectAttemptCountRef.current < 3) {
+            scheduleNextIceRetry();
+          }
+        }, delayMs);
+      };
+
+      const beginReconnectRecovery = () => {
+        if (
+          activeCallGenerationRef.current !== generation ||
+          pcRef.current !== pc ||
+          callPhaseRef.current === 'idle' ||
+          callPhaseRef.current === 'ringing_outgoing'
+        ) {
+          return;
+        }
+        setIsCallReconnecting(true);
+        if (reconnectTimeoutRef.current === null) {
+          reconnectTimeoutRef.current = window.setTimeout(() => {
+            reconnectTimeoutRef.current = null;
+            if (
+              activeCallGenerationRef.current !== generation ||
+              pcRef.current !== pc
+            ) {
+              return;
+            }
+            const stillBroken =
+              pc.connectionState !== 'connected' &&
+              pc.iceConnectionState !== 'connected' &&
+              pc.iceConnectionState !== 'completed';
+            if (stillBroken && activeCallRef.current) {
+              setCallError('Call ended due to lost network connection.');
+              void endActiveCall('ended');
+            }
+          }, 18_000);
+        }
+        scheduleNextIceRetry();
+      };
+
+      const handleNetworkOnline = () => {
+        if (
+          activeCallGenerationRef.current !== generation ||
+          pcRef.current !== pc
+        ) {
+          return;
+        }
+        if (
+          pc.connectionState !== 'connected' &&
+          pc.iceConnectionState !== 'connected' &&
+          pc.iceConnectionState !== 'completed'
+        ) {
+          void attemptIceRestart();
+        }
+      };
+
+      if (onlineRecoveryUnsubRef.current) {
+        onlineRecoveryUnsubRef.current();
+        onlineRecoveryUnsubRef.current = null;
+      }
+      window.addEventListener('online', handleNetworkOnline);
+      onlineRecoveryUnsubRef.current = () => {
+        window.removeEventListener('online', handleNetworkOnline);
+      };
+
+      const handleConnectionHealthUpdate = () => {
+        if (
+          activeCallGenerationRef.current !== generation ||
+          pcRef.current !== pc
+        ) {
+          return;
+        }
+        const iceState = pc.iceConnectionState;
+        const connState = pc.connectionState;
+
+        if (
+          connState === 'connected' ||
+          iceState === 'connected' ||
+          iceState === 'completed'
+        ) {
+          clearReconnectState();
+          if (!callConnectedAtMsRef.current) {
+            callConnectedAtMsRef.current = Date.now();
+          }
+          setCallPhase('connected');
+          return;
+        }
+
+        if (connState === 'disconnected' || iceState === 'disconnected') {
+          if (
+            activeCallRef.current &&
+            (callPhaseRef.current === 'connected' ||
+              callPhaseRef.current === 'connecting')
+          ) {
+            beginReconnectRecovery();
+          }
+          return;
+        }
+
+        if (connState === 'failed' || iceState === 'failed') {
+          if (
+            activeCallRef.current &&
+            (callPhaseRef.current === 'connected' ||
+              callPhaseRef.current === 'connecting')
+          ) {
+            if (reconnectAttemptCountRef.current < 3) {
+              beginReconnectRecovery();
+              void attemptIceRestart();
+            } else {
+              setCallError('Call ended due to lost network connection.');
+              void endActiveCall('ended');
+            }
+          }
+          return;
+        }
+
+        if (connState === 'closed') {
+          if (activeCallRef.current && callPhaseRef.current === 'connected') {
+            void endActiveCall('ended');
+          }
+        }
+      };
+
       pc.ontrack = (event) => {
+        if (activeCallGenerationRef.current !== generation || pcRef.current !== pc) {
+          return;
+        }
         const incomingStream = event.streams?.[0];
         if (incomingStream) {
           for (const t of incomingStream.getTracks()) {
@@ -2207,7 +2610,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       };
 
       pc.onicecandidate = (event) => {
-        if (!event.candidate || !loggedInCustomer?.id) return;
+        if (
+          activeCallGenerationRef.current !== generation ||
+          pcRef.current !== pc ||
+          !event.candidate ||
+          !loggedInCustomer?.id
+        ) {
+          return;
+        }
         if (!callIdRef.id) {
           pendingLocalIceRef.current.push(event.candidate);
           return;
@@ -2222,21 +2632,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           .catch(() => undefined);
       };
 
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
-          if (!callConnectedAtMsRef.current) {
-            callConnectedAtMsRef.current = Date.now();
-          }
-          setCallPhase('connected');
-        } else if (
-          pc.connectionState === 'failed' ||
-          pc.connectionState === 'closed'
-        ) {
-          if (activeCallRef.current && callPhaseRef.current === 'connected') {
-            void endActiveCall('ended');
-          }
-        }
-      };
+      pc.oniceconnectionstatechange = handleConnectionHealthUpdate;
+      pc.onconnectionstatechange = handleConnectionHealthUpdate;
 
       attachStreamsToElements();
       return pc;
@@ -2245,40 +2642,34 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   );
 
   const attachCallListeners = useCallback(
-    (callId: string, remoteRole: 'caller' | 'callee', pc: RTCPeerConnection) => {
+    (
+      callId: string,
+      remoteRole: 'caller' | 'callee',
+      pc: RTCPeerConnection,
+      generation: number
+    ) => {
+      if (callSessionUnsubRef.current) {
+        callSessionUnsubRef.current();
+        callSessionUnsubRef.current = null;
+      }
+      if (remoteIceUnsubRef.current) {
+        remoteIceUnsubRef.current();
+        remoteIceUnsubRef.current = null;
+      }
+
       callSessionUnsubRef.current = api.subscribeGgCallSession(
         callId,
         async (updatedSession) => {
-          if (!updatedSession) return;
+          if (
+            !updatedSession ||
+            activeCallGenerationRef.current !== generation ||
+            pcRef.current !== pc
+          ) {
+            return;
+          }
           setActiveCall(updatedSession);
 
           if (
-            updatedSession.status === 'accepted' &&
-            updatedSession.answer &&
-            callRoleRef.current === 'caller'
-          ) {
-            if (ringTimeoutRef.current !== null) {
-              window.clearTimeout(ringTimeoutRef.current);
-              ringTimeoutRef.current = null;
-            }
-            if (!pc.currentRemoteDescription) {
-              try {
-                await pc.setRemoteDescription(
-                  new RTCSessionDescription({
-                    type: updatedSession.answer.type as RTCSdpType,
-                    sdp: updatedSession.answer.sdp,
-                  })
-                );
-                await drainPendingRemoteIce(pc);
-                if (!callConnectedAtMsRef.current) {
-                  callConnectedAtMsRef.current = Date.now();
-                }
-                setCallPhase('connected');
-              } catch {
-                setCallError('Call connection setup failed. Please try again.');
-              }
-            }
-          } else if (
             updatedSession.status === 'rejected' ||
             updatedSession.status === 'ended' ||
             updatedSession.status === 'missed' ||
@@ -2303,6 +2694,101 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             } else if (wasConnected && roleNow === 'caller') {
               await logCallInThread(updatedSession, 'ended', dur);
             }
+            return;
+          }
+
+          // Caller receives initial or renegotiated Answer SDP (strictly deduplicated)
+          if (
+            updatedSession.status === 'accepted' &&
+            updatedSession.answer?.sdp &&
+            callRoleRef.current === 'caller'
+          ) {
+            if (ringTimeoutRef.current !== null) {
+              window.clearTimeout(ringTimeoutRef.current);
+              ringTimeoutRef.current = null;
+            }
+            const nextAnswerSdp = updatedSession.answer.sdp;
+            if (
+              nextAnswerSdp &&
+              nextAnswerSdp !== processedAnswerSdpRef.current &&
+              !processingRemoteSdpRef.current &&
+              pc.signalingState === 'have-local-offer'
+            ) {
+              processingRemoteSdpRef.current = true;
+              processedAnswerSdpRef.current = nextAnswerSdp;
+              try {
+                await pc.setRemoteDescription(
+                  new RTCSessionDescription({
+                    type: updatedSession.answer.type as RTCSdpType,
+                    sdp: nextAnswerSdp,
+                  })
+                );
+                await drainPendingRemoteIce(pc);
+                if (activeCallGenerationRef.current !== generation) return;
+                if (!callConnectedAtMsRef.current) {
+                  callConnectedAtMsRef.current = Date.now();
+                }
+                setCallPhase('connected');
+                setIsCallReconnecting(false);
+              } catch {
+                processedAnswerSdpRef.current = '';
+                setCallError('Call connection setup failed. Please try again.');
+              } finally {
+                processingRemoteSdpRef.current = false;
+              }
+            }
+          }
+
+          // Callee handles renegotiated Offer SDP (e.g. caller triggered ICE restart)
+          if (
+            updatedSession.status === 'accepted' &&
+            updatedSession.offer?.sdp &&
+            callRoleRef.current === 'callee'
+          ) {
+            const nextOfferSdp = updatedSession.offer.sdp;
+            if (
+              nextOfferSdp &&
+              nextOfferSdp !== processedOfferSdpRef.current &&
+              !processingRemoteSdpRef.current &&
+              (pc.signalingState === 'stable' ||
+                pc.signalingState === 'have-local-pranswer')
+            ) {
+              processingRemoteSdpRef.current = true;
+              processedOfferSdpRef.current = nextOfferSdp;
+              try {
+                await pc.setRemoteDescription(
+                  new RTCSessionDescription({
+                    type: updatedSession.offer.type as RTCSdpType,
+                    sdp: nextOfferSdp,
+                  })
+                );
+                await drainPendingRemoteIce(pc);
+                const renegotiatedAnswer = await pc.createAnswer();
+                const shaped = shapeSdpForAdaptiveBandwidth(
+                  renegotiatedAnswer.sdp || '',
+                  updatedSession.mode
+                );
+                try {
+                  await pc.setLocalDescription({
+                    type: renegotiatedAnswer.type,
+                    sdp: shaped,
+                  });
+                } catch {
+                  await pc.setLocalDescription(renegotiatedAnswer);
+                }
+                if (activeCallGenerationRef.current !== generation) return;
+                await api.updateGgCallSession(callId, {
+                  answer: {
+                    type: renegotiatedAnswer.type,
+                    sdp: pc.localDescription?.sdp || renegotiatedAnswer.sdp || '',
+                  },
+                });
+              } catch {
+                // ignore transient renegotiation failure; retry timer continues
+              } finally {
+                processingRemoteSdpRef.current = false;
+              }
+            }
           }
         },
         (err) => {
@@ -2314,6 +2800,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         callId,
         remoteRole,
         async (cand) => {
+          if (
+            activeCallGenerationRef.current !== generation ||
+            pcRef.current !== pc ||
+            !cand.candidate
+          ) {
+            return;
+          }
+          const iceKey = `${cand.candidate}|${cand.sdpMid ?? ''}|${
+            typeof cand.sdpMLineIndex === 'number' ? cand.sdpMLineIndex : ''
+          }`;
+          if (processedRemoteIceKeysRef.current.has(iceKey)) {
+            return;
+          }
+          processedRemoteIceKeysRef.current.add(iceKey);
+
           const iceInit: RTCIceCandidateInit = {
             candidate: cand.candidate,
             sdpMid: cand.sdpMid ?? undefined,
@@ -2344,11 +2845,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   ) => {
     const targetPeer = explicitPeer || activePeer;
     if (!loggedInCustomer || !targetPeer) return;
-    if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
-    if (userPrefs.blockedPeerIds.includes(targetPeer.id)) {
-      setCallError(`${targetPeer.name} is blocked. Unblock them to place a call.`);
+    if (
+      isCallStartingOrAcceptingRef.current ||
+      activeCallRef.current ||
+      callPhaseRef.current !== 'idle' ||
+      pcRef.current
+    ) {
       return;
     }
+    if (twoWayBlockedIdSet.has(targetPeer.id)) {
+      setCallError(`Calls are blocked between you and ${targetPeer.name}.`);
+      return;
+    }
+
+    isCallStartingOrAcceptingRef.current = true;
+    const generation = activeCallGenerationRef.current + 1;
+    activeCallGenerationRef.current = generation;
 
     lastCallAttemptRef.current = { mode, peer: targetPeer };
 
@@ -2370,6 +2882,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setNativeAudioRouteMode(initialRoute);
     setNativeActiveCallContinuity(true, mode === 'video');
     setCallError('');
+    setIsCallReconnecting(false);
     setCallPhase('starting');
     setIsCallMinimized(false);
     callRoleRef.current = 'caller';
@@ -2377,6 +2890,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     try {
       // CRITICAL: capture media synchronously on the tap/click gesture BEFORE any Firestore I/O
       const localStream = await acquireLocalMedia(mode);
+      if (activeCallGenerationRef.current !== generation) {
+        localStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       localStreamRef.current = localStream;
 
       const matchingThread =
@@ -2392,16 +2909,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           },
           targetPeer
         ));
+      if (activeCallGenerationRef.current !== generation) {
+        localStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       setActiveThreadId(matchingThread.id);
       const thread = matchingThread;
 
       const callIdRef = { id: '' };
-      const pc = setupPeerConnection(localStream, 'caller', callIdRef);
+      const pc = setupPeerConnection(localStream, 'caller', callIdRef, generation);
 
       const offer = await pc.createOffer({
         offerToReceiveAudio: true,
         offerToReceiveVideo: mode === 'video',
       });
+      if (activeCallGenerationRef.current !== generation) return;
       const shapedOfferSdp = shapeSdpForAdaptiveBandwidth(offer.sdp || '', mode);
       try {
         await pc.setLocalDescription({ type: offer.type, sdp: shapedOfferSdp });
@@ -2423,10 +2945,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           sdp: pc.localDescription?.sdp || offer.sdp || '',
         },
       });
+      if (activeCallGenerationRef.current !== generation) {
+        void api
+          .updateGgCallSession(session.id, {
+            status: 'ended',
+            endedAt: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+        return;
+      }
 
       callIdRef.id = session.id;
       setActiveCall(session);
       setCallPhase('ringing_outgoing');
+      isCallStartingOrAcceptingRef.current = false;
 
       // Flush any early ICE candidates gathered before Firestore doc returned
       const bufferedIce = [...pendingLocalIceRef.current];
@@ -2442,10 +2974,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           .catch(() => undefined);
       }
 
-      attachCallListeners(session.id, 'callee', pc);
+      attachCallListeners(session.id, 'callee', pc, generation);
 
       ringTimeoutRef.current = window.setTimeout(() => {
         if (
+          activeCallGenerationRef.current === generation &&
           activeCallRef.current?.id === session.id &&
           callPhaseRef.current === 'ringing_outgoing'
         ) {
@@ -2456,13 +2989,32 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     } catch (err) {
       cleanupCallResources();
       setCallError(formatCallFailureMessage(err, 'Could not start call.'));
+    } finally {
+      if (activeCallGenerationRef.current === generation) {
+        isCallStartingOrAcceptingRef.current = false;
+      }
     }
   };
 
   const acceptIncomingCall = useCallback(
     async (incoming: GgCallSession) => {
       if (!loggedInCustomer) return;
-      if (activeCallRef.current || callPhaseRef.current !== 'idle') return;
+      if (
+        isCallStartingOrAcceptingRef.current ||
+        activeCallRef.current ||
+        callPhaseRef.current !== 'idle' ||
+        pcRef.current
+      ) {
+        return;
+      }
+      if (twoWayBlockedIdSet.has(incoming.callerId)) {
+        stopGgIncomingRingtone(incoming.id);
+        closeGgIncomingCallNotification(incoming.id);
+        setDismissedCallIds((prev) =>
+          prev.includes(incoming.id) ? prev : [...prev, incoming.id]
+        );
+        return;
+      }
       stopGgIncomingRingtone(incoming.id);
       closeGgIncomingCallNotification(incoming.id);
       void unlockGgAudio();
@@ -2471,6 +3023,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         setCallError('Call offer is incomplete or expired.');
         return;
       }
+
+      isCallStartingOrAcceptingRef.current = true;
+      const generation = activeCallGenerationRef.current + 1;
+      activeCallGenerationRef.current = generation;
 
       lastCallAttemptRef.current = {
         mode: incoming.mode,
@@ -2493,6 +3049,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setNativeAudioRouteMode(initialRoute);
       setNativeActiveCallContinuity(true, incoming.mode === 'video');
       setCallError('');
+      setIsCallReconnecting(false);
       setCallPhase('connecting');
       setIsCallMinimized(false);
       callRoleRef.current = 'callee';
@@ -2508,20 +3065,27 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       try {
         // CRITICAL: capture media synchronously on the click/tap gesture first
         const localStream = await acquireLocalMedia(incoming.mode);
+        if (activeCallGenerationRef.current !== generation) {
+          localStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         localStreamRef.current = localStream;
 
         const callIdRef = { id: incoming.id };
-        const pc = setupPeerConnection(localStream, 'callee', callIdRef);
+        const pc = setupPeerConnection(localStream, 'callee', callIdRef, generation);
 
+        processedOfferSdpRef.current = incoming.offer.sdp;
         await pc.setRemoteDescription(
           new RTCSessionDescription({
             type: incoming.offer.type as RTCSdpType,
             sdp: incoming.offer.sdp,
           })
         );
+        if (activeCallGenerationRef.current !== generation) return;
         await drainPendingRemoteIce(pc);
 
         const answer = await pc.createAnswer();
+        if (activeCallGenerationRef.current !== generation) return;
         const shapedAnswerSdp = shapeSdpForAdaptiveBandwidth(
           answer.sdp || '',
           incoming.mode
@@ -2543,12 +3107,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           },
           answeredAt: new Date().toISOString(),
         });
+        if (activeCallGenerationRef.current !== generation) return;
 
         setActiveCall(updated || incoming);
         if (!callConnectedAtMsRef.current) {
           callConnectedAtMsRef.current = Date.now();
         }
         setCallPhase('connected');
+        isCallStartingOrAcceptingRef.current = false;
 
         const bufferedIce = [...pendingLocalIceRef.current];
         pendingLocalIceRef.current = [];
@@ -2563,10 +3129,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             .catch(() => undefined);
         }
 
-        attachCallListeners(incoming.id, 'caller', pc);
+        attachCallListeners(incoming.id, 'caller', pc, generation);
       } catch (err) {
         cleanupCallResources();
         setCallError(formatCallFailureMessage(err, 'Could not connect call.'));
+      } finally {
+        if (activeCallGenerationRef.current === generation) {
+          isCallStartingOrAcceptingRef.current = false;
+        }
       }
     },
     [
@@ -2576,6 +3146,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       drainPendingRemoteIce,
       loggedInCustomer,
       setupPeerConnection,
+      twoWayBlockedIdSet,
     ]
   );
 
@@ -2711,6 +3282,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const handleSendFriendRequest = async (peer: CustomerChatPeer) => {
     if (!loggedInCustomer || !peer.id || peer.id === loggedInCustomer.id) return;
+    if (twoWayBlockedIdSet.has(peer.id)) {
+      setChatError('Unblock this user first to send a friend request.');
+      return;
+    }
     setChatError('');
     setConnectionBusyPeerId(peer.id);
     try {
@@ -2767,6 +3342,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       conn.requesterId === loggedInCustomer.id
         ? conn.receiverId
         : conn.requesterId;
+    if (decision === 'accepted' && twoWayBlockedIdSet.has(otherId)) {
+      setChatError('Unblock this user before accepting a friend request.');
+      return;
+    }
     setConnectionBusyPeerId(otherId);
     try {
       await api.respondGgConnectionRequest({
@@ -3197,6 +3776,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     if (!loggedInCustomer || !activePeer || isRecordingVoice || sendingVoiceNote) {
       return;
     }
+    if (twoWayBlockedIdSet.has(activePeer.id)) {
+      setChatError('Voice messages are disabled for blocked accounts.');
+      return;
+    }
     void unlockGgAudio();
     setChatError('');
 
@@ -3445,7 +4028,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       peerId: string,
       nowMs: number
     ): boolean => {
-      if (!thread || !peerId || userPrefs.blockedPeerIds.includes(peerId)) {
+      if (!thread || !peerId || twoWayBlockedIdSet.has(peerId)) {
         return false;
       }
       const iso = thread.typingByUser?.[peerId];
@@ -3453,12 +4036,16 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       const ts = Date.parse(iso);
       return Number.isFinite(ts) && nowMs - ts <= 7500;
     },
-    [userPrefs.blockedPeerIds]
+    [twoWayBlockedIdSet]
   );
 
   const handleSendTextMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loggedInCustomer || !activePeer) return;
+    if (twoWayBlockedIdSet.has(activePeer.id)) {
+      setChatError('Unblock this user first to send messages.');
+      return;
+    }
     void unlockGgAudio();
     const cleanText = messageInput.trim();
     if (!cleanText || sendingMessage) return;
@@ -3495,6 +4082,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !loggedInCustomer || !activePeer) return;
+    if (twoWayBlockedIdSet.has(activePeer.id)) {
+      setChatError('Unblock this user first to send photos or videos.');
+      return;
+    }
 
     setChatError('');
     setUploadingMediaType(expectedType);
@@ -3772,11 +4363,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setFeaturePanelKey(section);
   };
 
-  // Allowed authors for Stories & Feed (strictly logged-in user + matched/connected contacts only — never public strangers)
+  // Allowed authors for Stories & Feed (strictly logged-in user + matched/connected contacts only — never public strangers or blocked accounts)
   const { allowedFeedAuthorIds, feedPeersById, feedMatchedPeersList } = useMemo(() => {
     const map = new Map<string, CustomerChatPeer>();
     const addPeer = (p: CustomerChatPeer) => {
-      if (!p?.id || p.id === myId) return;
+      if (!p?.id || p.id === myId || twoWayBlockedIdSet.has(p.id)) return;
       const live = directoryById.get(p.id);
       const prev = map.get(p.id);
       map.set(p.id, {
@@ -3825,6 +4416,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     connections,
     threads,
     directoryById,
+    twoWayBlockedIdSet,
   ]);
 
   const allowedFeedAuthorIdsKey = allowedFeedAuthorIds.join('|');
@@ -3980,7 +4572,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const friendAndSyncedPeers = useMemo<CustomerChatPeer[]>(() => {
     const map = new Map<string, CustomerChatPeer>();
     for (const p of syncedContacts) {
-      if (p.id && p.id !== myId) {
+      if (p.id && p.id !== myId && !twoWayBlockedIdSet.has(p.id)) {
         const live = directoryById.get(p.id);
         map.set(p.id, {
           ...p,
@@ -3990,7 +4582,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     }
     for (const p of matchedRegisteredPhoneContacts) {
-      if (p.id && p.id !== myId) {
+      if (p.id && p.id !== myId && !twoWayBlockedIdSet.has(p.id)) {
         map.set(p.id, {
           ...(map.get(p.id) || {}),
           ...p,
@@ -3999,7 +4591,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     }
     for (const p of connectedPeers) {
-      if (p.id && p.id !== myId) {
+      if (p.id && p.id !== myId && !twoWayBlockedIdSet.has(p.id)) {
         const existing = map.get(p.id);
         map.set(p.id, {
           ...(existing || {}),
@@ -4049,6 +4641,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     myId,
     searchText,
     presenceNowMs,
+    twoWayBlockedIdSet,
   ]);
 
   const filteredUnregisteredContacts = useMemo<SavedPhoneContactEntry[]>(() => {
@@ -4706,8 +5299,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const isPeerMuted = Boolean(
     activePeer && userPrefs.mutedPeerIds.includes(activePeer.id)
   );
+  const isPeerBlockedByMe = Boolean(
+    activePeer && myBlockedIdsSet.has(activePeer.id)
+  );
   const isPeerBlocked = Boolean(
-    activePeer && userPrefs.blockedPeerIds.includes(activePeer.id)
+    activePeer && twoWayBlockedIdSet.has(activePeer.id)
   );
   const activeClearedAtIso = activeThreadId
     ? userPrefs.clearedAtByThread[activeThreadId] || ''
@@ -4773,18 +5369,59 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     );
   };
 
+  const handleBlockPeerById = useCallback(
+    async (peerId: string, displayName = 'User') => {
+      if (!myId || !peerId || peerId === myId) return;
+      setBlockingBusyPeerId(peerId);
+      setChatError('');
+      try {
+        const updatedClient = await api.blockGgUser(myId, peerId);
+        const nextLocal = Array.from(
+          new Set([...(userPrefs.blockedPeerIds || []), peerId])
+        );
+        handleUpdateUserPrefs({ blockedPeerIds: nextLocal });
+        onClientUpdated?.(updatedClient);
+        setChatToast(
+          `Blocked ${displayName}. Messages, calls, and social updates are blocked both ways.`
+        );
+      } catch (err) {
+        setChatError(formatApiError(err, `Could not block ${displayName}.`));
+      } finally {
+        setBlockingBusyPeerId(null);
+      }
+    },
+    [myId, userPrefs.blockedPeerIds, handleUpdateUserPrefs, onClientUpdated]
+  );
+
+  const handleUnblockPeerById = useCallback(
+    async (peerId: string, displayName = 'User') => {
+      if (!myId || !peerId) return;
+      setBlockingBusyPeerId(peerId);
+      setChatError('');
+      try {
+        const updatedClient = await api.unblockGgUser(myId, peerId);
+        const nextLocal = (userPrefs.blockedPeerIds || []).filter(
+          (id) => id !== peerId
+        );
+        handleUpdateUserPrefs({ blockedPeerIds: nextLocal });
+        onClientUpdated?.(updatedClient);
+        setChatToast(`Unblocked ${displayName}.`);
+      } catch (err) {
+        setChatError(formatApiError(err, `Could not unblock ${displayName}.`));
+      } finally {
+        setBlockingBusyPeerId(null);
+      }
+    },
+    [myId, userPrefs.blockedPeerIds, handleUpdateUserPrefs, onClientUpdated]
+  );
+
   const handleToggleBlockPeer = () => {
     if (!activePeer) return;
-    const already = userPrefs.blockedPeerIds.includes(activePeer.id);
-    const nextBlocked = already
-      ? userPrefs.blockedPeerIds.filter((id) => id !== activePeer.id)
-      : [...userPrefs.blockedPeerIds, activePeer.id];
-    handleUpdateUserPrefs({ blockedPeerIds: nextBlocked });
-    setChatToast(
-      already
-        ? `Unblocked ${activePeer.name}.`
-        : `Blocked ${activePeer.name}. Calls and alerts from this contact are muted.`
-    );
+    if (myBlockedIdsSet.has(activePeer.id)) {
+      void handleUnblockPeerById(activePeer.id, activePeer.name);
+    } else {
+      void handleBlockPeerById(activePeer.id, activePeer.name);
+    }
   };
 
   const handleClearActiveChat = () => {
@@ -4903,6 +5540,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   ) => {
     const presence = formatPeerLastSeen(peer, presenceNowMs);
     const primaryName = peer.savedContactName || peer.name;
+    const isSavedPhone = isMatchedSavedPhoneContact(peer);
     const secondaryDetails = [
       peer.savedContactName && peer.savedContactName !== peer.name
         ? peer.name
@@ -4910,7 +5548,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       peer.city && peer.state
         ? `${peer.city}, ${peer.state}`
         : peer.city || peer.state,
-      !userPrefs.hidePhoneTail && peer.phoneTail
+      isSavedPhone && !userPrefs.hidePhoneTail && peer.phoneTail
         ? `••••${peer.phoneTail}`
         : null,
     ]
@@ -4940,6 +5578,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               <span className="text-xs sm:text-sm font-bold text-[#111b21] truncate">
                 {primaryName}
               </span>
+              {peer.kycVerified && <GgVerifiedBlueTick size={14} />}
               {peer.savedContactName && peer.savedContactName !== peer.name && (
                 <span className="text-[10px] font-semibold text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] rounded-md px-1.5 py-0.5 truncate shrink-0">
                   Saved Contact
@@ -5001,7 +5640,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           ) : conn.status === 'accepted' ? (
             <button
               type="button"
-              onClick={() => setInspectedPeer(peer)}
+              onClick={() => setInspectedPeer(sanitizePeerForInspect(peer))}
               title="Friends · View profile"
               aria-label={`View ${primaryName} profile`}
               className="w-9 h-9 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] flex items-center justify-center cursor-pointer"
@@ -5084,10 +5723,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               const peer = exactPhoneMatchPeer;
               const matchedSaved = friendAndSyncedPeers.find((p) => p.id === peer.id);
               const resolvedPeer: CustomerChatPeer = matchedSaved
-                ? { ...peer, savedContactName: matchedSaved.savedContactName }
+                ? { ...peer, savedContactName: matchedSaved.savedContactName, isSavedContact: true }
                 : peer;
               const presence = formatPeerLastSeen(resolvedPeer, presenceNowMs);
               const primaryName = resolvedPeer.savedContactName || resolvedPeer.name;
+              const isSavedPhone = Boolean(matchedSaved) || isMatchedSavedPhoneContact(resolvedPeer);
               const conn = getConnectionForPeer(resolvedPeer.id);
               const isBusy = connectionBusyPeerId === resolvedPeer.id;
 
@@ -5096,7 +5736,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <div className="flex items-center justify-between gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setInspectedPeer(resolvedPeer)}
+                      onClick={() => setInspectedPeer(sanitizePeerForInspect(resolvedPeer))}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                     >
                       <CustomerAvatar
@@ -5106,11 +5746,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         showOnlineDot={presence.online}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-[#111b21] truncate">
-                          {primaryName}
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="text-sm font-bold text-[#111b21] truncate">
+                            {primaryName}
+                          </span>
+                          {resolvedPeer.kycVerified && (
+                            <GgVerifiedBlueTick size={14} />
+                          )}
                         </div>
                         <div className="text-[11px] font-mono-num text-[#0F4C5C] truncate">
-                          {resolvedPeer.fullPhone || parsedPhoneSearch.displayPhone}
+                          {isSavedPhone
+                            ? resolvedPeer.fullPhone || parsedPhoneSearch.displayPhone
+                            : formatGgHandle(
+                                resolvedPeer.ggHandle,
+                                resolvedPeer.name,
+                                resolvedPeer.id
+                              )}
                         </div>
                         <div className="text-[11px] truncate mt-0.5">
                           {presence.online ? (
@@ -5999,10 +6650,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-1.5 min-w-0">
+                                  <div className="flex items-center gap-1 min-w-0">
                                     <span className="text-sm font-bold text-[#111b21] truncate">
                                       {peer.savedContactName || peer.name}
                                     </span>
+                                    {peer.kycVerified && (
+                                      <GgVerifiedBlueTick size={13} />
+                                    )}
                                     {peerOnline && !peerTyping && (
                                       <span className="text-[10px] font-semibold text-[#16A34A] shrink-0">
                                         Active now
@@ -6136,11 +6790,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               />
                               <div className="min-w-0">
                                 <div
-                                  className={`text-sm font-bold truncate ${
+                                  className={`text-sm font-bold truncate flex items-center gap-1 ${
                                     isMissed ? 'text-[#BE123C]' : 'text-[#111b21]'
                                   }`}
                                 >
-                                  {peerObj.name}
+                                  <span className="truncate">{peerObj.name}</span>
+                                  {peerObj.kycVerified && (
+                                    <GgVerifiedBlueTick size={12} />
+                                  )}
                                 </div>
                                 <div className="text-xs text-[#667781] flex items-center gap-1 mt-0.5 truncate">
                                   {isMissed ? (
@@ -6201,9 +6858,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   name={peer.name}
                                   size={34}
                                 />
-                                <span className="text-xs font-bold text-[#111b21] truncate">
-                                  {peer.name}
-                                </span>
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <span className="text-xs font-bold text-[#111b21] truncate">
+                                    {peer.name}
+                                  </span>
+                                  {peer.kycVerified && (
+                                    <GgVerifiedBlueTick size={12} />
+                                  )}
+                                </div>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 <button
@@ -6244,6 +6906,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     matchedContactsList={feedMatchedPeersList}
                     connections={connections}
                     notifications={ggNotifications}
+                    blockedIds={twoWayBlockedIdSet}
+                    acceptedFriendIds={acceptedFriendIds}
                     busyPeerId={connectionBusyPeerId}
                     exactPhoneSearchStatus={exactPhoneSearchStatus}
                     exactPhoneMatchPeer={exactPhoneMatchPeer}
@@ -6257,7 +6921,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     onStartPeerCall={(peer, mode) =>
                       void startOutgoingCall(mode, peer)
                     }
-                    onInspectPeerProfile={(peer) => setInspectedPeer(peer)}
+                    onInspectPeerProfile={(peer) =>
+                      setInspectedPeer(sanitizePeerForInspect(peer))
+                    }
                     onSendFriendRequest={(peer) =>
                       void handleSendFriendRequest(peer)
                     }
@@ -6284,6 +6950,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       customer={loggedInCustomer}
                       posts={feedPosts}
                       friendsCount={connectedPeers.length}
+                      peersById={feedPeersById}
+                      connections={connections}
+                      acceptedFriendPeers={connectedPeers.map(sanitizePeerForInspect)}
+                      busyPeerId={connectionBusyPeerId}
+                      blockedIds={twoWayBlockedIdSet}
                       onClientUpdated={onClientUpdated}
                       onOpenQrCard={() => {
                         setQrModalTab('my-code');
@@ -6298,6 +6969,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         setBottomTab('feed');
                         setFeedSubTab('friends');
                       }}
+                      onInspectPeerProfile={(peer) =>
+                        setInspectedPeer(sanitizePeerForInspect(peer))
+                      }
+                      onRespondFriendRequest={(conn, decision, peer) =>
+                        void handleRespondConnection(conn, decision, peer)
+                      }
+                      onCancelOrRemoveFriend={(conn, label) =>
+                        void handleCancelOrRemoveConnection(conn, label || 'Friend')
+                      }
+                      onOpenPeerChat={(peer) => void handleOpenDirectChat(peer)}
+                      onOpenPrivacySettings={() => setFeaturePanelKey('privacy')}
                       onOpenMediaLightbox={(media) =>
                         setLightboxMedia({
                           url: media.url,
@@ -6433,7 +7115,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 </button>
               )}
 
-              {/* Screen 1 Bottom Navigation Bar: Chats, Calls, Feed, Tools */}
+              {/* Screen 1 Bottom Navigation Bar: Chats, Calls, Feed, Profile */}
               <nav
                 aria-label="GG MESSAGE sections"
                 className="shrink-0 grid grid-cols-4 h-16 border-t border-[#E5E7EB] bg-white"
@@ -6453,7 +7135,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       icon: Newspaper,
                       badge: feedUnreadBadge,
                     },
-                    { id: 'tools', label: 'Tools', icon: Wrench, badge: 0 },
+                    { id: 'tools', label: 'Profile', icon: User, badge: 0 },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;
@@ -6665,6 +7347,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               onOpenStoreOrders={onOpenProfile}
               onClientUpdated={onClientUpdated}
               onSignOut={handleGgSignOut}
+              blockedPeers={blockedPeersForModal}
+              blockedIds={twoWayBlockedIdsList}
+              onUnblockPeer={handleUnblockPeerById}
+              busyBlockPeerId={blockingBusyPeerId}
               batteryOptIgnored={batteryOptIgnored}
               onRequestBatteryOptimization={
                 isAndroidNativeBridgeAvailable()
@@ -6771,10 +7457,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1 min-w-0">
                             <span className="text-xs font-bold text-[#111b21] truncate">
                               {peer.savedContactName || peer.name}
                             </span>
+                            {peer.kycVerified && (
+                              <GgVerifiedBlueTick size={12} />
+                            )}
                             {peerOnline && !peerTyping && (
                               <span className="text-[10px] font-semibold text-[#16A34A] shrink-0">
                                 Online
@@ -6874,6 +7563,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             <span className="text-sm sm:text-[15px] font-bold text-white truncate leading-tight">
                               {activePeer.savedContactName || activePeer.name}
                             </span>
+                            {activePeer.kycVerified && (
+                              <GgVerifiedBlueTick size={14} />
+                            )}
                             {isPeerMuted && (
                               <BellOff className="w-3.5 h-3.5 text-teal-200 shrink-0" />
                             )}
@@ -6907,7 +7599,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   activePeer.name,
                                   activePeer.id
                                 )}
-                                {activePeer.city ? ` · ${activePeer.city}` : ''}
+                                {canViewPeerProfileInfo(activePeer) && activePeer.city
+                                  ? ` · ${activePeer.city}`
+                                  : ''}
                               </span>
                             )}
                           </div>
@@ -6922,8 +7616,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void startOutgoingCall('audio')}
-                    disabled={callPhase !== 'idle'}
-                    title="Audio Call"
+                    disabled={callPhase !== 'idle' || isPeerBlocked}
+                    title={isPeerBlocked ? 'Blocked' : 'Audio Call'}
                     aria-label="Audio Call"
                     className="inline-flex items-center justify-center w-10 h-10 rounded-full text-white hover:bg-white/15 active:bg-white/25 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
@@ -6932,8 +7626,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void startOutgoingCall('video')}
-                    disabled={callPhase !== 'idle'}
-                    title="Video Call"
+                    disabled={callPhase !== 'idle' || isPeerBlocked}
+                    title={isPeerBlocked ? 'Blocked' : 'Video Call'}
                     aria-label="Video Call"
                     className="inline-flex items-center justify-center w-10 h-10 rounded-full text-white hover:bg-white/15 active:bg-white/25 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
@@ -7092,7 +7786,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 className="w-full min-h-[38px] px-5 py-1.5 flex items-center gap-2.5 text-left text-xs font-medium hover:bg-[#F1F5F9] cursor-pointer"
                               >
                                 <Ban className="w-3.5 h-3.5 text-[#BE123C]" />
-                                <span>{isPeerBlocked ? 'Unblock' : 'Block'}</span>
+                                <span>{isPeerBlockedByMe ? 'Unblock' : 'Block'}</span>
                               </button>
                               <button
                                 type="button"
@@ -7508,15 +8202,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               {isPeerBlocked && (
                 <div className="relative shrink-0 z-10 px-4 py-2 bg-[#FFF1F2] border-t border-[#FECDD3] flex items-center justify-between gap-2 text-xs text-[#BE123C]">
                   <span className="truncate font-semibold">
-                    You blocked {activePeer.name}.
+                    {isPeerBlockedByMe
+                      ? `You blocked ${activePeer.savedContactName || activePeer.name}.`
+                      : 'Messaging and calling are unavailable for this account.'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleToggleBlockPeer}
-                    className="rounded-lg border border-[#BE123C] bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer shrink-0"
-                  >
-                    Unblock
-                  </button>
+                  {isPeerBlockedByMe && (
+                    <button
+                      type="button"
+                      disabled={blockingBusyPeerId === activePeer.id}
+                      onClick={handleToggleBlockPeer}
+                      className="rounded-lg border border-[#BE123C] bg-white px-2.5 py-1 text-[11px] font-bold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      {blockingBusyPeerId === activePeer.id ? 'Updating...' : 'Unblock'}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -7603,10 +8302,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <button
                     type="button"
                     onClick={() => photoInputRef.current?.click()}
-                    disabled={Boolean(uploadingMediaType)}
+                    disabled={Boolean(uploadingMediaType) || isPeerBlocked}
                     title="Send Photo"
                     aria-label="Send Photo"
-                    className="inline-flex items-center justify-center w-10 h-10 rounded-full text-[#54656f] hover:bg-black/5 active:bg-black/10 disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                    className="inline-flex items-center justify-center w-10 h-10 rounded-full text-[#54656f] hover:bg-black/5 active:bg-black/10 disabled:opacity-45 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
                     <ImageIcon className="w-5 h-5" />
                   </button>
@@ -7614,16 +8313,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   <button
                     type="button"
                     onClick={() => videoInputRef.current?.click()}
-                    disabled={Boolean(uploadingMediaType)}
+                    disabled={Boolean(uploadingMediaType) || isPeerBlocked}
                     title="Send Video"
                     aria-label="Send Video"
-                    className="inline-flex items-center justify-center w-10 h-10 rounded-full text-[#54656f] hover:bg-black/5 active:bg-black/10 disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                    className="inline-flex items-center justify-center w-10 h-10 rounded-full text-[#54656f] hover:bg-black/5 active:bg-black/10 disabled:opacity-45 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
                     <Camera className="w-5 h-5" />
                   </button>
 
                   <input
                     type="text"
+                    disabled={isPeerBlocked}
                     value={messageInput}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -7636,17 +8336,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         e.preventDefault();
                       }
                     }}
-                    placeholder={`Message ${activePeer.name}...`}
-                    className="flex-1 min-w-0 rounded-full border border-[#d1d7db] bg-white px-4 py-2.5 text-sm text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
+                    placeholder={
+                      isPeerBlocked
+                        ? 'Messaging disabled for blocked chat'
+                        : `Message ${activePeer.name}...`
+                    }
+                    className="flex-1 min-w-0 rounded-full border border-[#d1d7db] bg-white px-4 py-2.5 text-sm text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none disabled:bg-slate-100"
                   />
 
                   {messageInput.trim() ? (
                     <button
                       type="submit"
-                      disabled={sendingMessage}
+                      disabled={sendingMessage || isPeerBlocked}
                       aria-label="Send message"
                       title="Send"
-                      className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                      className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
                     >
                       {sendingMessage ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -7657,11 +8361,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                   ) : (
                     <button
                       type="button"
-                      disabled={Boolean(uploadingMediaType) || sendingMessage}
+                      disabled={
+                        Boolean(uploadingMediaType) || sendingMessage || isPeerBlocked
+                      }
                       onClick={() => void startVoiceRecording()}
                       aria-label="Record voice message"
                       title="Record voice message"
-                      className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer transition-colors"
+                      className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#0F4C5C] hover:bg-[#0c3e4b] text-white shadow-xs disabled:opacity-45 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
                     >
                       <Mic className="w-4 h-4" />
                     </button>
@@ -7703,12 +8409,23 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         );
                         const peerDisplayName =
                           activePeer.savedContactName || activePeer.name;
-                        const peerFullPhone =
-                          activePeer.fullPhone || activePeer.normalizedPhone;
+                        const isSavedPhone = isMatchedSavedPhoneContact(activePeer);
+                        const canViewInfo = canViewPeerProfileInfo(activePeer);
+                        const peerFullPhone = isSavedPhone
+                          ? activePeer.fullPhone || activePeer.normalizedPhone
+                          : undefined;
                         const conn = getConnectionForPeer(activePeer.id);
-                        const peerPosts = feedPosts.filter(
-                          (p) => p.authorId === activePeer.id
-                        );
+                        const peerPosts = isPeerBlocked
+                          ? []
+                          : feedPosts.filter((p) => {
+                              if (p.authorId !== activePeer.id) return false;
+                              const priv = p.privacy || 'contacts';
+                              if (priv === 'only_me') return false;
+                              if (priv === 'friends') {
+                                return acceptedFriendIds.has(activePeer.id);
+                              }
+                              return true;
+                            });
                         return (
                           <>
                             {activePeer.coverPhotoDataUrl && (
@@ -7760,10 +8477,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                     {peerDisplayName}
                                   </span>
                                   {activePeer.kycVerified && (
-                                    <span className="inline-flex items-center gap-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-bold text-[#047857]">
-                                      <ShieldCheck className="w-3 h-3" />
-                                      <span>KYC Verified</span>
-                                    </span>
+                                    <GgVerifiedBlueTick size={16} />
                                   )}
                                 </div>
                                 {modalPresence.online ? (
@@ -7801,6 +8515,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                     <span>{peerFullPhone}</span>
                                   </div>
                                 ) : (
+                                  isSavedPhone &&
                                   !userPrefs.hidePhoneTail &&
                                   activePeer.phoneTail && (
                                     <div className="font-mono-num">
@@ -7808,79 +8523,116 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                     </div>
                                   )
                                 )}
-                                {activePeer.workplace && (
-                                  <div>Works at {activePeer.workplace}</div>
-                                )}
-                                {activePeer.education && (
-                                  <div>Studied at {activePeer.education}</div>
-                                )}
-                                {(activePeer.city || activePeer.state) && (
-                                  <div>
-                                    {[activePeer.city, activePeer.state]
-                                      .filter(Boolean)
-                                      .join(', ')}
+
+                                {canViewInfo ? (
+                                  <>
+                                    {activePeer.age && (
+                                      <div>Age: {activePeer.age}</div>
+                                    )}
+                                    {activePeer.roleType === 'student' &&
+                                      (activePeer.schoolName || activePeer.education) && (
+                                        <div>
+                                          Student at{' '}
+                                          {activePeer.schoolName || activePeer.education}
+                                        </div>
+                                      )}
+                                    {activePeer.roleType === 'working' &&
+                                      (activePeer.workTitle || activePeer.workplace) && (
+                                        <div>
+                                          {activePeer.workTitle || activePeer.workplace}
+                                        </div>
+                                      )}
+                                    {!activePeer.roleType && activePeer.workplace && (
+                                      <div>Works at {activePeer.workplace}</div>
+                                    )}
+                                    {!activePeer.roleType && activePeer.education && (
+                                      <div>Studied at {activePeer.education}</div>
+                                    )}
+                                    {(activePeer.district ||
+                                      activePeer.country ||
+                                      activePeer.city ||
+                                      activePeer.state) && (
+                                      <div>
+                                        {[
+                                          activePeer.district || activePeer.city,
+                                          activePeer.state,
+                                          activePeer.country,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(', ')}
+                                      </div>
+                                    )}
+                                    {activePeer.hometown && (
+                                      <div>From {activePeer.hometown}</div>
+                                    )}
+                                    {activePeer.email && <div>{activePeer.email}</div>}
+                                  </>
+                                ) : (
+                                  <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#F8FAFC] border border-[#E5E7EB] px-2.5 py-1 text-[11px] text-[#64748B]">
+                                    <Lock className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      Personal info hidden by user&apos;s privacy setting
+                                    </span>
                                   </div>
                                 )}
-                                {activePeer.hometown && (
-                                  <div>From {activePeer.hometown}</div>
-                                )}
-                                {activePeer.email && <div>{activePeer.email}</div>}
                               </div>
 
                               {/* Friend Request Status Row inside Chat Contact Profile */}
-                              <div className="pt-1 flex items-center justify-center gap-2">
-                                {!conn ? (
-                                  <button
-                                    type="button"
-                                    disabled={connectionBusyPeerId === activePeer.id}
-                                    onClick={() =>
-                                      void handleSendFriendRequest(activePeer)
-                                    }
-                                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#0F4C5C]/30 bg-[#F0FDFA] px-3.5 text-xs font-bold text-[#0F4C5C] cursor-pointer"
-                                  >
-                                    <UserPlus className="w-3.5 h-3.5" />
-                                    <span>Add Friend</span>
-                                  </button>
-                                ) : conn.status === 'pending' &&
-                                  conn.requesterId === myId ? (
-                                  <button
-                                    type="button"
-                                    disabled={connectionBusyPeerId === activePeer.id}
-                                    onClick={() =>
-                                      void handleCancelOrRemoveConnection(
-                                        conn,
-                                        peerDisplayName
-                                      )
-                                    }
-                                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 text-xs font-semibold text-[#475569] cursor-pointer"
-                                  >
-                                    <Clock className="w-3.5 h-3.5" />
-                                    <span>Cancel Friend Request</span>
-                                  </button>
-                                ) : conn.status === 'pending' &&
-                                  conn.receiverId === myId ? (
-                                  <button
-                                    type="button"
-                                    disabled={connectionBusyPeerId === activePeer.id}
-                                    onClick={() =>
-                                      void handleRespondConnection(
-                                        conn,
-                                        'accepted',
-                                        activePeer
-                                      )
-                                    }
-                                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#047857] px-3.5 text-xs font-bold text-white cursor-pointer"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>Accept Friend Request</span>
-                                  </button>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-xs font-bold text-[#047857]">
-                                    <UserCheck className="w-3.5 h-3.5" />
-                                    <span>Friends</span>
-                                  </span>
-                                )}
-                              </div>
+                              {!isPeerBlocked && (
+                                <div className="pt-1 flex items-center justify-center gap-2">
+                                  {!conn ? (
+                                    <button
+                                      type="button"
+                                      disabled={connectionBusyPeerId === activePeer.id}
+                                      onClick={() =>
+                                        void handleSendFriendRequest(activePeer)
+                                      }
+                                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#0F4C5C]/30 bg-[#F0FDFA] px-3.5 text-xs font-bold text-[#0F4C5C] cursor-pointer"
+                                    >
+                                      <UserPlus className="w-3.5 h-3.5" />
+                                      <span>Add Friend</span>
+                                    </button>
+                                  ) : conn.status === 'pending' &&
+                                    conn.requesterId === myId ? (
+                                    <button
+                                      type="button"
+                                      disabled={connectionBusyPeerId === activePeer.id}
+                                      onClick={() =>
+                                        void handleCancelOrRemoveConnection(
+                                          conn,
+                                          peerDisplayName
+                                        )
+                                      }
+                                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 text-xs font-semibold text-[#475569] cursor-pointer"
+                                    >
+                                      <Clock className="w-3.5 h-3.5" />
+                                      <span>Cancel Friend Request</span>
+                                    </button>
+                                  ) : conn.status === 'pending' &&
+                                    conn.receiverId === myId ? (
+                                    <button
+                                      type="button"
+                                      disabled={connectionBusyPeerId === activePeer.id}
+                                      onClick={() =>
+                                        void handleRespondConnection(
+                                          conn,
+                                          'accepted',
+                                          activePeer
+                                        )
+                                      }
+                                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#047857] px-3.5 text-xs font-bold text-white cursor-pointer"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Accept Friend Request</span>
+                                    </button>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 text-xs font-bold text-[#047857]">
+                                      <UserCheck className="w-3.5 h-3.5" />
+                                      <span>Friends</span>
+                                    </span>
+                                  )}
+                                </div>
+                              )}
 
                               {peerPosts.length > 0 && (
                                 <div className="w-full pt-2 text-left">
@@ -7919,22 +8671,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <div className="grid grid-cols-2 gap-2.5">
                         <button
                           type="button"
+                          disabled={isPeerBlocked}
                           onClick={() => {
                             setContactProfileOpen(false);
                             void startOutgoingCall('audio');
                           }}
-                          className="min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#0c3e4b] cursor-pointer"
+                          className="min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <Phone className="w-4 h-4" />
                           <span>Audio Call</span>
                         </button>
                         <button
                           type="button"
+                          disabled={isPeerBlocked}
                           onClick={() => {
                             setContactProfileOpen(false);
                             void startOutgoingCall('video');
                           }}
-                          className="min-h-[44px] rounded-xl border border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#CCFBF1] cursor-pointer"
+                          className="min-h-[44px] rounded-xl border border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#CCFBF1] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <Video className="w-4 h-4" />
                           <span>Video Call</span>
@@ -7980,14 +8734,17 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={blockingBusyPeerId === activePeer.id}
                           onClick={handleToggleBlockPeer}
-                          className="w-full px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer"
+                          className="w-full px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFF1F2] cursor-pointer disabled:opacity-50"
                         >
                           <Ban className="w-4 h-4" />
                           <span>
-                            {isPeerBlocked
-                              ? `Unblock ${activePeer.name}`
-                              : `Block ${activePeer.name}`}
+                            {blockingBusyPeerId === activePeer.id
+                              ? 'Updating...'
+                              : isPeerBlockedByMe
+                                ? `Unblock ${activePeer.name}`
+                                : `Block ${activePeer.name}`}
                           </span>
                         </button>
                         <button
@@ -8470,15 +9227,30 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold truncate">
-                      {peerDisplayName}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold truncate">
+                        {peerDisplayName}
+                      </span>
+                      {isCallReconnecting && (
+                        <span className="inline-flex items-center rounded-full bg-amber-500/20 border border-amber-400/50 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 animate-pulse shrink-0">
+                          Reconnecting...
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[11px] text-emerald-300 font-mono-num">
-                      {callPhase === 'connected'
-                        ? `Connected · ${formatDurationClock(callElapsedSec)}`
-                        : callPhase === 'ringing_outgoing'
-                          ? 'Ringing...'
-                          : 'Connecting...'}
+                    <div
+                      className={`text-[11px] font-mono-num ${
+                        isCallReconnecting
+                          ? 'text-amber-300 font-semibold'
+                          : 'text-emerald-300'
+                      }`}
+                    >
+                      {isCallReconnecting
+                        ? 'Reconnecting...'
+                        : callPhase === 'connected'
+                          ? `Connected · ${formatDurationClock(callElapsedSec)}`
+                          : callPhase === 'ringing_outgoing'
+                            ? 'Ringing...'
+                            : 'Connecting...'}
                     </div>
                   </div>
                   <button
@@ -8578,23 +9350,38 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       <div className="text-sm font-bold truncate">
                         {peerDisplayName}
                       </div>
-                      <div className="text-xs text-slate-300 font-mono-num">
-                        {callPhase === 'starting'
-                          ? 'Preparing microphone & camera...'
-                          : callPhase === 'ringing_outgoing'
-                            ? 'Ringing...'
-                            : callPhase === 'connecting'
-                              ? 'Connecting call...'
-                              : `Connected · ${formatDurationClock(callElapsedSec)}`}
+                      <div
+                        className={`text-xs font-mono-num ${
+                          isCallReconnecting
+                            ? 'text-amber-300 font-semibold animate-pulse'
+                            : 'text-slate-300'
+                        }`}
+                      >
+                        {isCallReconnecting
+                          ? 'Reconnecting...'
+                          : callPhase === 'starting'
+                            ? 'Preparing microphone & camera...'
+                            : callPhase === 'ringing_outgoing'
+                              ? 'Ringing...'
+                              : callPhase === 'connecting'
+                                ? 'Connecting call...'
+                                : `Connected · ${formatDurationClock(callElapsedSec)}`}
                       </div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    {isCallReconnecting && (
+                      <span className="inline-flex items-center rounded-full bg-amber-500/20 border border-amber-400/50 px-2.5 py-0.5 text-[10px] font-bold text-amber-300 animate-pulse">
+                        Reconnecting...
+                      </span>
+                    )}
                     <span className="text-[11px] font-semibold text-teal-300">
                       {activeCall?.mode === 'video' ? 'Video' : 'Audio'} ·{' '}
                       {audioRouteNote}
-                      {callPhase === 'connected' ? ` · ${callQualityLabel}` : ''}
+                      {callPhase === 'connected' && !isCallReconnecting
+                        ? ` · ${callQualityLabel}`
+                        : ''}
                     </span>
                     <button
                       type="button"
@@ -8624,6 +9411,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             : 'opacity-0'
                         }`}
                       />
+                      {isCallReconnecting && (
+                        <div className="absolute top-4 left-4 z-[10006] inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-lg animate-pulse">
+                          <span>Reconnecting...</span>
+                        </div>
+                      )}
                       {(!hasRemoteVideo || callPhase !== 'connected') && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0B1120] px-6 text-center">
                           <CustomerAvatar
@@ -8632,9 +9424,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             size={104}
                           />
                           <div className="text-sm text-slate-300">
-                            {callPhase === 'ringing_outgoing'
-                              ? 'Waiting for answer...'
-                              : 'Connecting video stream...'}
+                            {isCallReconnecting
+                              ? 'Reconnecting call...'
+                              : callPhase === 'ringing_outgoing'
+                                ? 'Waiting for answer...'
+                                : 'Connecting video stream...'}
                           </div>
                         </div>
                       )}
@@ -8668,12 +9462,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         <div className="text-xl sm:text-2xl font-bold">
                           {peerDisplayName}
                         </div>
-                        <div className="text-sm text-teal-300 font-mono-num">
-                          {callPhase === 'connected'
-                            ? formatDurationClock(callElapsedSec)
-                            : callPhase === 'ringing_outgoing'
-                              ? 'Ringing...'
-                              : 'Connecting...'}
+                        <div
+                          className={`text-sm font-mono-num ${
+                            isCallReconnecting
+                              ? 'text-amber-300 font-semibold animate-pulse'
+                              : 'text-teal-300'
+                          }`}
+                        >
+                          {isCallReconnecting
+                            ? 'Reconnecting...'
+                            : callPhase === 'connected'
+                              ? formatDurationClock(callElapsedSec)
+                              : callPhase === 'ringing_outgoing'
+                                ? 'Ringing...'
+                                : 'Connecting...'}
                         </div>
                       </div>
                     </div>
@@ -8960,6 +9762,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             onClick={() => {
               setInspectedPeer(null);
               setConfirmRemoveInspectedConnId(null);
+              setConfirmBlockInspectedPeer(false);
             }}
             className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           >
@@ -8976,25 +9779,51 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     inspectedPeer.savedContactName || live?.savedContactName,
                 };
                 const displayName = peer.savedContactName || peer.name;
-                const peerFullPhone = peer.fullPhone || peer.normalizedPhone;
+                const isSavedContact = isMatchedSavedPhoneContact(peer);
+                const canViewInfo = canViewPeerProfileInfo(peer);
+                const peerFullPhone = isSavedContact
+                  ? peer.fullPhone || peer.normalizedPhone
+                  : undefined;
+                const isBlockedByMe = myBlockedIdsSet.has(peer.id);
+                const isBlockedAny = twoWayBlockedIdSet.has(peer.id);
                 const presence = formatPeerLastSeen(peer, presenceNowMs);
                 const conn = getConnectionForPeer(peer.id);
                 const isBusy = connectionBusyPeerId === peer.id;
-                const peerPosts = feedPosts.filter((p) => p.authorId === peer.id);
+                const visiblePeerFriends = isBlockedAny
+                  ? []
+                  : inspectedPeerFriends.filter(
+                      (f) => f.id !== myId && !twoWayBlockedIdSet.has(f.id)
+                    );
+                const mutualFriends = visiblePeerFriends.filter((f) =>
+                  acceptedFriendIds.has(f.id)
+                );
+                const peerPosts = isBlockedAny
+                  ? []
+                  : feedPosts.filter((p) => {
+                      if (p.authorId !== peer.id) return false;
+                      const priv = p.privacy || 'contacts';
+                      if (priv === 'only_me') return false;
+                      if (priv === 'friends') return acceptedFriendIds.has(peer.id);
+                      return true;
+                    });
 
                 return (
                   <>
-                    <div className="shrink-0 px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-[#111b21] truncate">
-                        {displayName}
-                      </h3>
+                    <div className="shrink-0 px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h3 className="text-sm font-bold text-[#111b21] truncate">
+                          {displayName}
+                        </h3>
+                        {peer.kycVerified && <GgVerifiedBlueTick size={14} />}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
                           setInspectedPeer(null);
                           setConfirmRemoveInspectedConnId(null);
+                          setConfirmBlockInspectedPeer(false);
                         }}
-                        className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                        className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer shrink-0"
                       >
                         <X className="w-5 h-5" />
                       </button>
@@ -9052,97 +9881,149 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             />
                           </div>
 
-                          {/* Friend Request Control */}
-                          <div className="pt-11 flex items-center gap-1.5">
-                            {!conn ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleSendFriendRequest(peer)}
-                                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
-                              >
-                                <UserPlus className="w-3.5 h-3.5" />
-                                <span>Add Friend</span>
-                              </button>
-                            ) : conn.status === 'pending' &&
-                              conn.requesterId === myId ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleCancelOrRemoveConnection(
-                                    conn,
-                                    displayName
-                                  )
-                                }
-                                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#475569] cursor-pointer"
-                              >
-                                <Clock className="w-3.5 h-3.5" />
-                                <span>Cancel Request</span>
-                              </button>
-                            ) : conn.status === 'pending' &&
-                              conn.receiverId === myId ? (
-                              <div className="flex items-center gap-1.5">
+                          {/* Friend Request + Block Controls */}
+                          <div className="pt-11 flex items-center gap-1.5 flex-wrap justify-end">
+                            {!isBlockedAny &&
+                              (!conn ? (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() =>
-                                    void handleRespondConnection(
-                                      conn,
-                                      'accepted',
-                                      peer
-                                    )
-                                  }
-                                  className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 text-xs font-bold text-white cursor-pointer"
+                                  onClick={() => void handleSendFriendRequest(peer)}
+                                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#0F4C5C] px-3.5 text-xs font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
                                 >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>Accept</span>
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                  <span>Add Friend</span>
                                 </button>
+                              ) : conn.status === 'pending' &&
+                                conn.requesterId === myId ? (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() =>
-                                    void handleRespondConnection(
-                                      conn,
-                                      'rejected',
-                                      peer
-                                    )
-                                  }
-                                  className="min-h-[38px] rounded-xl border border-[#D1D5DB] px-2.5 text-xs font-semibold text-[#54656f] cursor-pointer"
-                                >
-                                  Decline
-                                </button>
-                              </div>
-                            ) : confirmRemoveInspectedConnId === conn.id ? (
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
                                   onClick={() =>
                                     void handleCancelOrRemoveConnection(
                                       conn,
                                       displayName
                                     )
                                   }
-                                  className="min-h-[36px] rounded-xl bg-rose-600 px-3 text-xs font-bold text-white cursor-pointer"
+                                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#475569] cursor-pointer"
                                 >
-                                  Remove Friend
+                                  <Clock className="w-3.5 h-3.5" />
+                                  <span>Cancel Request</span>
+                                </button>
+                              ) : conn.status === 'pending' &&
+                                conn.receiverId === myId ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleRespondConnection(
+                                        conn,
+                                        'accepted',
+                                        peer
+                                      )
+                                    }
+                                    className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#0F4C5C] px-3 text-xs font-bold text-white cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Accept</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleRespondConnection(
+                                        conn,
+                                        'rejected',
+                                        peer
+                                      )
+                                    }
+                                    className="min-h-[38px] rounded-xl border border-[#D1D5DB] px-2.5 text-xs font-semibold text-[#54656f] cursor-pointer"
+                                  >
+                                    Decline
+                                  </button>
+                                </div>
+                              ) : confirmRemoveInspectedConnId === conn.id ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleCancelOrRemoveConnection(
+                                        conn,
+                                        displayName
+                                      )
+                                    }
+                                    className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 text-xs font-bold text-white cursor-pointer"
+                                  >
+                                    <UserMinus className="w-3.5 h-3.5" />
+                                    <span>Unfriend</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRemoveInspectedConnId(null)}
+                                    className="min-h-[36px] rounded-xl border border-[#E5E7EB] px-2.5 text-xs font-semibold text-[#54656f] cursor-pointer"
+                                  >
+                                    Keep
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveInspectedConnId(conn.id)}
+                                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 text-xs font-bold text-[#047857] cursor-pointer"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  <span>Friends</span>
+                                </button>
+                              ))}
+
+                            {isBlockedByMe ? (
+                              <button
+                                type="button"
+                                disabled={blockingBusyPeerId === peer.id}
+                                onClick={() =>
+                                  void handleUnblockPeerById(peer.id, displayName)
+                                }
+                                className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#BE123C] bg-[#FFF1F2] px-3 text-xs font-bold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer disabled:opacity-50"
+                              >
+                                <Ban className="w-3.5 h-3.5" />
+                                <span>
+                                  {blockingBusyPeerId === peer.id
+                                    ? 'Updating...'
+                                    : 'Unblock'}
+                                </span>
+                              </button>
+                            ) : confirmBlockInspectedPeer ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={blockingBusyPeerId === peer.id}
+                                  onClick={() => {
+                                    setConfirmBlockInspectedPeer(false);
+                                    void handleBlockPeerById(peer.id, displayName);
+                                  }}
+                                  className="min-h-[36px] rounded-xl bg-[#BE123C] px-2.5 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  Confirm Block
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmRemoveInspectedConnId(null)}
-                                  className="min-h-[36px] rounded-xl border border-[#E5E7EB] px-2.5 text-xs font-semibold text-[#54656f] cursor-pointer"
+                                  onClick={() => setConfirmBlockInspectedPeer(false)}
+                                  className="min-h-[36px] rounded-xl border border-[#E5E7EB] px-2 text-xs font-semibold text-[#54656f] cursor-pointer"
                                 >
-                                  Keep
+                                  Cancel
                                 </button>
                               </div>
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => setConfirmRemoveInspectedConnId(conn.id)}
-                                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 text-xs font-bold text-[#047857] cursor-pointer"
+                                onClick={() => setConfirmBlockInspectedPeer(true)}
+                                title="Block user"
+                                aria-label={`Block ${displayName}`}
+                                className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2.5 text-xs font-semibold text-[#BE123C] hover:bg-[#FFE4E6] cursor-pointer"
                               >
-                                <UserCheck className="w-3.5 h-3.5" />
-                                <span>Friends</span>
+                                <Ban className="w-3.5 h-3.5" />
+                                <span>Block</span>
                               </button>
                             )}
                           </div>
@@ -9153,10 +10034,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                             <h4 className="text-lg font-bold text-[#111b21]">
                               {displayName}
                             </h4>
-                            {peer.kycVerified && (
-                              <span className="inline-flex items-center gap-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-bold text-[#047857]">
-                                <ShieldCheck className="w-3 h-3" />
-                                <span>KYC Verified</span>
+                            {peer.kycVerified && <GgVerifiedBlueTick size={16} />}
+                            {mutualFriends.length > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#F0FDFA] border border-[#99F6E4] px-2 py-0.5 text-[10px] font-bold text-[#0F4C5C]">
+                                <Users className="w-3 h-3" />
+                                <span>{mutualFriends.length} mutual</span>
                               </span>
                             )}
                           </div>
@@ -9178,138 +10060,332 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           )}
                         </div>
 
-                        {(peer.workplace ||
-                          peer.education ||
-                          peer.city ||
-                          peer.hometown) && (
-                          <div className="space-y-1 text-xs text-[#54656f] pt-1">
-                            {peer.workplace && (
-                              <div className="flex items-center gap-2">
-                                <Briefcase className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                                <span>Works at {peer.workplace}</span>
-                              </div>
-                            )}
-                            {peer.education && (
-                              <div className="flex items-center gap-2">
-                                <GraduationCap className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                                <span>Studied at {peer.education}</span>
-                              </div>
-                            )}
-                            {(peer.city || peer.state) && (
-                              <div className="flex items-center gap-2">
-                                <MapPin className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                                <span>
-                                  Lives in{' '}
-                                  {[peer.city, peer.state].filter(Boolean).join(', ')}
+                        {canViewInfo ? (
+                          (peer.age ||
+                            peer.country ||
+                            peer.district ||
+                            peer.roleType ||
+                            peer.schoolName ||
+                            peer.workTitle ||
+                            peer.workplace ||
+                            peer.education ||
+                            peer.city ||
+                            peer.hometown) && (
+                            <div className="space-y-1 text-xs text-[#54656f] pt-1">
+                              {peer.age && (
+                                <div className="flex items-center gap-2">
+                                  <User className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                  <span>{peer.age} years old</span>
+                                </div>
+                              )}
+                              {peer.roleType === 'student' &&
+                                (peer.schoolName || peer.education) && (
+                                  <div className="flex items-center gap-2">
+                                    <GraduationCap className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                    <span>
+                                      Student at {peer.schoolName || peer.education}
+                                    </span>
+                                  </div>
+                                )}
+                              {peer.roleType === 'working' &&
+                                (peer.workTitle || peer.workplace) && (
+                                  <div className="flex items-center gap-2">
+                                    <Briefcase className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                    <span>
+                                      {peer.workTitle || peer.workplace}
+                                    </span>
+                                  </div>
+                                )}
+                              {!peer.roleType && peer.workplace && (
+                                <div className="flex items-center gap-2">
+                                  <Briefcase className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                  <span>Works at {peer.workplace}</span>
+                                </div>
+                              )}
+                              {!peer.roleType && peer.education && (
+                                <div className="flex items-center gap-2">
+                                  <GraduationCap className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                  <span>Studied at {peer.education}</span>
+                                </div>
+                              )}
+                              {(peer.district ||
+                                peer.country ||
+                                peer.city ||
+                                peer.state) && (
+                                <div className="flex items-center gap-2">
+                                  <MapPin className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                  <span>
+                                    Lives in{' '}
+                                    {[
+                                      peer.district || peer.city,
+                                      peer.state,
+                                      peer.country,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(', ')}
+                                  </span>
+                                </div>
+                              )}
+                              {peer.hometown && (
+                                <div className="flex items-center gap-2">
+                                  <Home className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
+                                  <span>From {peer.hometown}</span>
+                                </div>
+                              )}
+                            </div>
+                          )
+                        ) : (
+                          <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-3 py-2 flex items-center gap-2 text-xs text-[#64748B]">
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Personal profile details hidden by user&apos;s privacy setting
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Message / Audio / Video Action Row */}
+                        {isBlockedAny ? (
+                          <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2.5 text-xs font-semibold text-[#BE123C] text-center">
+                            {isBlockedByMe
+                              ? `You blocked ${displayName}. Unblock to message, call, or view posts.`
+                              : 'Messaging, calls, and social updates are unavailable for this account.'}
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedPeer(null);
+                                void handleOpenDirectChat(peer);
+                              }}
+                              className="min-h-[42px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <MessageSquare className="w-4 h-4" />
+                              <span>Message</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedPeer(null);
+                                void startOutgoingCall('audio', peer);
+                              }}
+                              className="min-h-[42px] rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] text-[#0F4C5C] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Phone className="w-4 h-4" />
+                              <span>Audio</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedPeer(null);
+                                void startOutgoingCall('video', peer);
+                              }}
+                              className="min-h-[42px] rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] text-[#0F4C5C] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Video className="w-4 h-4" />
+                              <span>Video</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Mutual Friends & Peer's Friends List */}
+                        {!isBlockedAny && (
+                          <div className="pt-2 border-t border-[#F1F5F9] space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-[#111b21]">
+                                Friends ({visiblePeerFriends.length})
+                              </span>
+                              {mutualFriends.length > 0 && (
+                                <span className="text-[11px] font-semibold text-[#0F4C5C]">
+                                  {mutualFriends.length} mutual friend
+                                  {mutualFriends.length > 1 ? 's' : ''}
                                 </span>
+                              )}
+                            </div>
+
+                            {inspectedPeerFriendsLoading &&
+                            visiblePeerFriends.length === 0 ? (
+                              <div className="flex items-center gap-2 text-xs text-[#667781] py-2">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F4C5C]" />
+                                <span>Loading friends...</span>
                               </div>
-                            )}
-                            {peer.hometown && (
-                              <div className="flex items-center gap-2">
-                                <Home className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                                <span>From {peer.hometown}</span>
+                            ) : visiblePeerFriends.length === 0 ? (
+                              <div className="rounded-xl border border-dashed border-[#E5E7EB] bg-[#F8FAFC] p-3 text-center text-[11px] text-[#667781]">
+                                No friends listed yet.
+                              </div>
+                            ) : (
+                              <div className="space-y-2">
+                                {mutualFriends.length > 0 && (
+                                  <div className="rounded-xl border border-[#CCFBF1] bg-[#F0FDFA]/70 p-2.5 space-y-1.5">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#0F4C5C]">
+                                      Mutual Friends ({mutualFriends.length})
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {mutualFriends.slice(0, 8).map((mf) => (
+                                        <button
+                                          key={`mutual-${mf.id}`}
+                                          type="button"
+                                          onClick={() => {
+                                            setConfirmRemoveInspectedConnId(null);
+                                            setConfirmBlockInspectedPeer(false);
+                                            setInspectedPeer(
+                                              sanitizePeerForInspect(mf)
+                                            );
+                                          }}
+                                          className="inline-flex items-center gap-1.5 rounded-full border border-[#99F6E4] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111b21] hover:bg-[#CCFBF1] cursor-pointer"
+                                        >
+                                          <CustomerAvatar
+                                            photoDataUrl={mf.profilePhotoDataUrl}
+                                            name={mf.savedContactName || mf.name}
+                                            size={20}
+                                          />
+                                          <span className="truncate max-w-[110px]">
+                                            {mf.savedContactName || mf.name}
+                                          </span>
+                                          {mf.kycVerified && (
+                                            <GgVerifiedBlueTick size={11} />
+                                          )}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div className="grid grid-cols-2 gap-2">
+                                  {visiblePeerFriends.slice(0, 12).map((fp) => {
+                                    const fpConn = getConnectionForPeer(fp.id);
+                                    return (
+                                      <div
+                                        key={`peer-fr-${fp.id}`}
+                                        className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-2 flex items-center justify-between gap-2"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setConfirmRemoveInspectedConnId(null);
+                                            setConfirmBlockInspectedPeer(false);
+                                            setInspectedPeer(
+                                              sanitizePeerForInspect(fp)
+                                            );
+                                          }}
+                                          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                                        >
+                                          <CustomerAvatar
+                                            photoDataUrl={fp.profilePhotoDataUrl}
+                                            name={fp.savedContactName || fp.name}
+                                            size={32}
+                                          />
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1 min-w-0">
+                                              <span className="text-[11px] font-bold text-[#111b21] truncate">
+                                                {fp.savedContactName || fp.name}
+                                              </span>
+                                              {fp.kycVerified && (
+                                                <GgVerifiedBlueTick size={11} />
+                                              )}
+                                            </div>
+                                            <div className="text-[10px] text-[#667781] truncate">
+                                              {acceptedFriendIds.has(fp.id)
+                                                ? 'Mutual friend'
+                                                : fpConn?.status === 'pending'
+                                                  ? 'Pending'
+                                                  : 'Tap to view'}
+                                            </div>
+                                          </div>
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
                               </div>
                             )}
                           </div>
                         )}
 
-                        {/* Message / Audio / Video Action Row */}
-                        <div className="grid grid-cols-3 gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInspectedPeer(null);
-                              void handleOpenDirectChat(peer);
-                            }}
-                            className="min-h-[42px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <MessageSquare className="w-4 h-4" />
-                            <span>Message</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInspectedPeer(null);
-                              void startOutgoingCall('audio', peer);
-                            }}
-                            className="min-h-[42px] rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] text-[#0F4C5C] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Phone className="w-4 h-4" />
-                            <span>Audio</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInspectedPeer(null);
-                              void startOutgoingCall('video', peer);
-                            }}
-                            className="min-h-[42px] rounded-xl border border-[#0F4C5C]/25 bg-[#F0FDFA] text-[#0F4C5C] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Video className="w-4 h-4" />
-                            <span>Video</span>
-                          </button>
-                        </div>
-
                         {/* Peer's Posts & Reels */}
-                        <div className="pt-2 border-t border-[#F1F5F9] space-y-2.5">
-                          <div className="text-xs font-bold text-[#111b21]">
-                            Posts &amp; Reels ({peerPosts.length})
-                          </div>
-                          {peerPosts.length === 0 ? (
-                            <div className="rounded-xl border border-dashed border-[#E5E7EB] bg-[#F8FAFC] p-4 text-center text-xs text-[#667781]">
-                              No posts shared yet.
+                        {!isBlockedAny && (
+                          <div className="pt-2 border-t border-[#F1F5F9] space-y-2.5">
+                            <div className="text-xs font-bold text-[#111b21]">
+                              Posts &amp; Reels ({peerPosts.length})
                             </div>
-                          ) : (
-                            peerPosts.map((post) => (
-                              <div
-                                key={`peer-prof-post-${post.id}`}
-                                className="rounded-xl border border-[#E5E7EB] bg-white overflow-hidden"
-                              >
-                                {post.text && (
-                                  <p className="p-3 text-xs text-[#111b21] whitespace-pre-wrap">
-                                    {post.text}
-                                  </p>
-                                )}
-                                {post.mediaUrl && post.kind === 'photo' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setLightboxMedia({
-                                        url: post.mediaUrl!,
-                                        type: 'image',
-                                      })
-                                    }
-                                    className="block w-full cursor-pointer"
-                                  >
-                                    <img
-                                      src={getOptimizedMediaUrl(
-                                        post.mediaUrl,
-                                        'image'
-                                      )}
-                                      alt={displayName}
-                                      referrerPolicy="no-referrer"
-                                      className="w-full max-h-60 object-cover"
-                                    />
-                                  </button>
-                                )}
-                                {post.mediaUrl &&
-                                  (post.kind === 'reel' ||
-                                    post.mediaType === 'video') && (
-                                    <video
-                                      src={getOptimizedMediaUrl(
-                                        post.mediaUrl,
-                                        'video'
-                                      )}
-                                      controls
-                                      playsInline
-                                      preload="metadata"
-                                      className="w-full max-h-72 bg-slate-950 object-contain"
-                                    />
-                                  )}
+                            {peerPosts.length === 0 ? (
+                              <div className="rounded-xl border border-dashed border-[#E5E7EB] bg-[#F8FAFC] p-4 text-center text-xs text-[#667781]">
+                                No posts visible right now.
                               </div>
-                            ))
-                          )}
-                        </div>
+                            ) : (
+                              peerPosts.map((post) => {
+                                const rxCount = Object.keys(
+                                  post.reactionsByUser || {}
+                                ).length || (post.likedByIds || []).length;
+                                const cmCount = Number(post.commentsCount) || 0;
+                                return (
+                                  <div
+                                    key={`peer-prof-post-${post.id}`}
+                                    className="rounded-xl border border-[#E5E7EB] bg-white overflow-hidden"
+                                  >
+                                    {post.text && (
+                                      <p className="p-3 text-xs text-[#111b21] whitespace-pre-wrap">
+                                        {post.text}
+                                      </p>
+                                    )}
+                                    {post.mediaUrl && post.kind === 'photo' && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setLightboxMedia({
+                                            url: post.mediaUrl!,
+                                            type: 'image',
+                                          })
+                                        }
+                                        className="block w-full cursor-pointer"
+                                      >
+                                        <img
+                                          src={getOptimizedMediaUrl(
+                                            post.mediaUrl,
+                                            'image'
+                                          )}
+                                          alt={displayName}
+                                          referrerPolicy="no-referrer"
+                                          className="w-full max-h-60 object-cover"
+                                        />
+                                      </button>
+                                    )}
+                                    {post.mediaUrl &&
+                                      (post.kind === 'reel' ||
+                                        post.mediaType === 'video') && (
+                                        <video
+                                          src={getOptimizedMediaUrl(
+                                            post.mediaUrl,
+                                            'video'
+                                          )}
+                                          controls
+                                          playsInline
+                                          preload="metadata"
+                                          className="w-full max-h-72 bg-slate-950 object-contain"
+                                        />
+                                      )}
+                                    {(rxCount > 0 || cmCount > 0) && (
+                                      <div className="px-3 py-2 border-t border-[#F1F5F9] flex items-center gap-4 text-[11px] font-semibold text-[#64748B]">
+                                        {rxCount > 0 && (
+                                          <span className="inline-flex items-center gap-1">
+                                            <Heart className="w-3.5 h-3.5 text-rose-500" />
+                                            <span>{rxCount}</span>
+                                          </span>
+                                        )}
+                                        {cmCount > 0 && (
+                                          <span className="inline-flex items-center gap-1">
+                                            <MessageCircle className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                                            <span>{cmCount}</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </>

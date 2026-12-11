@@ -49,8 +49,12 @@ import {
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
+  GgFeedPostPrivacy,
   GgNotification,
   GgNotificationType,
+  GgProfileInfoVisibility,
+  GgProfileRoleType,
+  GgReactionType,
   GgStory,
   GgStoryMediaType,
   HighlightRequest,
@@ -296,15 +300,45 @@ function resolveClientFullPhone(data: Partial<Client>): string | undefined {
 function clientToCustomerChatPeer(
   docId: string,
   data: Client,
-  savedContactName?: string
+  savedContactName?: string,
+  options?: { includePhone?: boolean; isSavedContact?: boolean }
 ): CustomerChatPeer {
   const cid = String(data.id || docId || '').trim();
   const name = String(data.name || 'Customer').trim();
-  const phoneList = collectClientPhoneDigitsList(data);
+  const includePhone = options?.includePhone !== false;
+  const phoneList = includePhone ? collectClientPhoneDigitsList(data) : [];
   const primaryDigits = phoneList[0] || '';
   const phoneTail =
-    primaryDigits.length >= 4 ? primaryDigits.slice(-4) : undefined;
-  const fullPhone = resolveClientFullPhone(data);
+    includePhone && primaryDigits.length >= 4
+      ? primaryDigits.slice(-4)
+      : undefined;
+  const fullPhone = includePhone ? resolveClientFullPhone(data) : undefined;
+  const mergedBlockedIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(data.blockedUserIds) ? data.blockedUserIds : []),
+        ...(Array.isArray(data.ggBlockedPeerIds) ? data.ggBlockedPeerIds : []),
+      ]
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const rawAge = Number(data.age);
+  const validAge =
+    Number.isFinite(rawAge) && rawAge >= 1 && rawAge <= 130
+      ? Math.round(rawAge)
+      : undefined;
+  const roleType: GgProfileRoleType | undefined =
+    data.roleType === 'student' || data.roleType === 'working'
+      ? data.roleType
+      : undefined;
+  const infoVisibility: GgProfileInfoVisibility | undefined =
+    data.infoVisibility === 'everyone' ||
+    data.infoVisibility === 'friends' ||
+    data.infoVisibility === 'only_me'
+      ? data.infoVisibility
+      : undefined;
+
   return {
     id: cid,
     name,
@@ -326,15 +360,25 @@ function clientToCustomerChatPeer(
       safeHttpsAvatarUrl(data.coverPhotoDataUrl) ||
       (String(data.coverPhotoDataUrl || '').trim() || undefined),
     bio: String(data.bio || '').trim() || undefined,
+    age: validAge,
+    country: String(data.country || '').trim() || undefined,
+    district: String(data.district || '').trim() || undefined,
+    roleType,
+    schoolName: String(data.schoolName || '').trim() || undefined,
+    workTitle: String(data.workTitle || '').trim() || undefined,
+    infoVisibility,
+    blockedUserIds: mergedBlockedIds.length > 0 ? mergedBlockedIds : undefined,
     workplace: String(data.workplace || '').trim() || undefined,
     education: String(data.education || '').trim() || undefined,
     hometown: String(data.hometown || '').trim() || undefined,
     savedContactName,
+    isSavedContact: options?.isSavedContact ?? Boolean(savedContactName),
     isOnline: Boolean(data.isOnline),
     lastSeen: String(data.lastSeen || '').trim() || undefined,
-    normalizedPhone:
-      String(data.normalizedPhone || fullPhone || '').trim() || undefined,
-    phoneDigitsList: phoneList,
+    normalizedPhone: includePhone
+      ? String(data.normalizedPhone || fullPhone || '').trim() || undefined
+      : undefined,
+    phoneDigitsList: includePhone ? phoneList : undefined,
   };
 }
 
@@ -3228,6 +3272,13 @@ export const firestoreService = {
       state?: string;
       pinCode?: string;
       bio?: string;
+      age?: number | '';
+      country?: string;
+      district?: string;
+      roleType?: GgProfileRoleType | '';
+      schoolName?: string;
+      workTitle?: string;
+      infoVisibility?: GgProfileInfoVisibility;
       workplace?: string;
       education?: string;
       hometown?: string;
@@ -3263,6 +3314,41 @@ export const firestoreService = {
               name: nameCheck.cleaned,
               ggHandle: existing.ggHandle,
             });
+      let nextAge = existing.age;
+      if (payload.age !== undefined) {
+        if (payload.age === '' || payload.age === null) {
+          nextAge = undefined;
+        } else {
+          const parsedAge = Number(payload.age);
+          if (!Number.isFinite(parsedAge) || parsedAge < 1 || parsedAge > 130) {
+            throw new Error('Please enter a valid age between 1 and 130.');
+          }
+          nextAge = Math.round(parsedAge);
+        }
+      }
+      const nextRoleType: GgProfileRoleType | undefined =
+        payload.roleType !== undefined
+          ? payload.roleType === 'student' || payload.roleType === 'working'
+            ? payload.roleType
+            : undefined
+          : existing.roleType;
+      const nextSchoolName =
+        payload.schoolName !== undefined
+          ? String(payload.schoolName).trim().slice(0, 140)
+          : existing.schoolName;
+      const nextWorkTitle =
+        payload.workTitle !== undefined
+          ? String(payload.workTitle).trim().slice(0, 140)
+          : existing.workTitle;
+      const nextInfoVisibility: GgProfileInfoVisibility | undefined =
+        payload.infoVisibility !== undefined
+          ? payload.infoVisibility === 'everyone' ||
+            payload.infoVisibility === 'friends' ||
+            payload.infoVisibility === 'only_me'
+            ? payload.infoVisibility
+            : 'everyone'
+          : existing.infoVisibility;
+
       const now = new Date().toISOString();
       const updated: Client = stripUndefinedDeep({
         ...existing,
@@ -3289,14 +3375,31 @@ export const firestoreService = {
           payload.bio !== undefined
             ? String(payload.bio).trim().slice(0, 400)
             : existing.bio || '',
+        age: nextAge,
+        country:
+          payload.country !== undefined
+            ? String(payload.country).trim().slice(0, 80)
+            : existing.country,
+        district:
+          payload.district !== undefined
+            ? String(payload.district).trim().slice(0, 80)
+            : existing.district,
+        roleType: nextRoleType,
+        schoolName: nextSchoolName,
+        workTitle: nextWorkTitle,
+        infoVisibility: nextInfoVisibility,
         workplace:
           payload.workplace !== undefined
             ? String(payload.workplace).trim().slice(0, 120)
-            : existing.workplace || '',
+            : nextRoleType === 'working' && nextWorkTitle
+              ? nextWorkTitle.slice(0, 120)
+              : existing.workplace || '',
         education:
           payload.education !== undefined
             ? String(payload.education).trim().slice(0, 120)
-            : existing.education || '',
+            : nextRoleType === 'student' && nextSchoolName
+              ? nextSchoolName.slice(0, 120)
+              : existing.education || '',
         hometown:
           payload.hometown !== undefined
             ? String(payload.hometown).trim().slice(0, 120)
@@ -3320,7 +3423,8 @@ export const firestoreService = {
       if (
         error instanceof Error &&
         (error.message === 'Customer account not found.' ||
-          error.message.includes('Name'))
+          error.message.includes('Name') ||
+          error.message.includes('age'))
       ) {
         throw error;
       }
@@ -9530,7 +9634,10 @@ export const firestoreService = {
     });
 
     const winner = sorted[0];
-    return clientToCustomerChatPeer(winner.id, winner);
+    return clientToCustomerChatPeer(winner.id, winner, undefined, {
+      includePhone: true,
+      isSavedContact: false,
+    });
   },
 
   async searchGgMessagePeers(
@@ -9602,7 +9709,13 @@ export const firestoreService = {
         }
 
         if (!hasMatch || matchedMap.has(cid)) return;
-        matchedMap.set(cid, clientToCustomerChatPeer(docId, data, matchedSavedName));
+        matchedMap.set(
+          cid,
+          clientToCustomerChatPeer(docId, data, matchedSavedName, {
+            includePhone: true,
+            isSavedContact: true,
+          })
+        );
       };
 
       for (const docSnap of snap.docs) {
@@ -9718,7 +9831,10 @@ export const firestoreService = {
     }
 
     const toPeer = (d: Client, docId: string): CustomerChatPeer =>
-      clientToCustomerChatPeer(docId, d);
+      clientToCustomerChatPeer(docId, d, undefined, {
+        includePhone: false,
+        isSavedContact: false,
+      });
 
     if (candidateId && candidateId !== cleanExclude) {
       try {
@@ -9839,7 +9955,12 @@ export const firestoreService = {
           }
 
           seen.add(cid);
-          list.push(clientToCustomerChatPeer(d.id, data, matchedSavedName));
+          list.push(
+            clientToCustomerChatPeer(d.id, data, matchedSavedName, {
+              includePhone: matchesSavedPhone,
+              isSavedContact: matchesSavedPhone,
+            })
+          );
         }
         list.sort((a, b) =>
           (a.savedContactName || a.name).localeCompare(
@@ -9877,10 +9998,159 @@ export const firestoreService = {
           return;
         }
         const data = snap.data() as Client;
-        onUpdate(clientToCustomerChatPeer(snap.id, data));
+        onUpdate(
+          clientToCustomerChatPeer(snap.id, data, undefined, {
+            includePhone: false,
+            isSavedContact: false,
+          })
+        );
       },
       () => undefined
     );
+  },
+
+  async fetchGgPeersPublicByIds(ids: string[]): Promise<CustomerChatPeer[]> {
+    const cleanIds = Array.from(
+      new Set(ids.map((id) => String(id || '').trim()).filter(Boolean))
+    ).slice(0, 60);
+    if (cleanIds.length === 0) return [];
+    const results: CustomerChatPeer[] = [];
+    const chunks: string[][] = [];
+    for (let i = 0; i < cleanIds.length; i += 30) {
+      chunks.push(cleanIds.slice(i, i + 30));
+    }
+    try {
+      await Promise.all(
+        chunks.map(async (chunk) => {
+          const snap = await getDocs(
+            query(collection(db, CLIENTS_COL), where('id', 'in', chunk), limit(30))
+          );
+          for (const d of snap.docs) {
+            const data = d.data() as Client;
+            results.push(
+              clientToCustomerChatPeer(d.id, data, undefined, {
+                includePhone: false,
+                isSavedContact: false,
+              })
+            );
+          }
+        })
+      );
+      const foundIds = new Set(results.map((r) => r.id));
+      const missingIds = cleanIds.filter((id) => !foundIds.has(id)).slice(0, 15);
+      if (missingIds.length > 0) {
+        await Promise.all(
+          missingIds.map(async (mid) => {
+            const docSnap = await getDoc(doc(db, CLIENTS_COL, mid)).catch(() => null);
+            if (docSnap && docSnap.exists()) {
+              results.push(
+                clientToCustomerChatPeer(docSnap.id, docSnap.data() as Client, undefined, {
+                  includePhone: false,
+                  isSavedContact: false,
+                })
+              );
+            }
+          })
+        );
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+    return results;
+  },
+
+  async fetchAcceptedFriendsForPeer(targetUserId: string): Promise<CustomerChatPeer[]> {
+    const cleanTarget = String(targetUserId || '').trim();
+    if (!cleanTarget) return [];
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, GG_CONNECTIONS_COL),
+          where('participantIds', 'array-contains', cleanTarget),
+          limit(150)
+        )
+      );
+      const friendIds: string[] = [];
+      for (const d of snap.docs) {
+        const conn = d.data() as GgConnectionRecord;
+        if (conn.status !== 'accepted') continue;
+        const friendId =
+          conn.requesterId === cleanTarget ? conn.receiverId : conn.requesterId;
+        if (friendId && friendId !== cleanTarget) {
+          friendIds.push(friendId);
+        }
+      }
+      if (friendIds.length === 0) return [];
+      const peers = await this.fetchGgPeersPublicByIds(friendIds);
+      const byId = new Map(peers.map((p) => [p.id, p]));
+      return Array.from(new Set(friendIds))
+        .map((fid) => byId.get(fid))
+        .filter((p): p is CustomerChatPeer => Boolean(p))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return [];
+    }
+  },
+
+  async blockGgUser(myId: string, targetUserId: string): Promise<Client> {
+    const cleanMyId = String(myId || '').trim();
+    const cleanTarget = String(targetUserId || '').trim();
+    if (!cleanMyId || !cleanTarget || cleanMyId === cleanTarget) {
+      throw new Error('Invalid account to block.');
+    }
+    const ref = doc(db, CLIENTS_COL, cleanMyId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Customer account not found.');
+      const existing = snap.data() as Client;
+      const merged = Array.from(
+        new Set([
+          ...(Array.isArray(existing.blockedUserIds) ? existing.blockedUserIds : []),
+          ...(Array.isArray(existing.ggBlockedPeerIds) ? existing.ggBlockedPeerIds : []),
+          cleanTarget,
+        ].filter((id) => id && id !== cleanMyId))
+      ).slice(0, 300);
+      const updated: Client = stripUndefinedDeep({
+        ...existing,
+        blockedUserIds: merged,
+        ggBlockedPeerIds: merged,
+        updatedAt: new Date().toISOString(),
+      });
+      await setDoc(ref, updated);
+      return sanitizePublicClient(updated);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${cleanMyId}`);
+    }
+  },
+
+  async unblockGgUser(myId: string, targetUserId: string): Promise<Client> {
+    const cleanMyId = String(myId || '').trim();
+    const cleanTarget = String(targetUserId || '').trim();
+    if (!cleanMyId || !cleanTarget) {
+      throw new Error('Invalid account to unblock.');
+    }
+    const ref = doc(db, CLIENTS_COL, cleanMyId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Customer account not found.');
+      const existing = snap.data() as Client;
+      const merged = Array.from(
+        new Set([
+          ...(Array.isArray(existing.blockedUserIds) ? existing.blockedUserIds : []),
+          ...(Array.isArray(existing.ggBlockedPeerIds) ? existing.ggBlockedPeerIds : []),
+        ])
+      ).filter((id) => Boolean(id) && id !== cleanTarget && id !== cleanMyId);
+      const updated: Client = stripUndefinedDeep({
+        ...existing,
+        blockedUserIds: merged,
+        ggBlockedPeerIds: merged,
+        updatedAt: new Date().toISOString(),
+      });
+      await setDoc(ref, updated);
+      return sanitizePublicClient(updated);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${CLIENTS_COL}/${cleanMyId}`);
+    }
   },
 
   async fetchBoostedProducts(): Promise<Product[]> {
@@ -10790,6 +11060,7 @@ export const firestoreService = {
     callId: string,
     patch: {
       status?: GgCallStatus;
+      offer?: GgCallSdpPayload;
       answer?: GgCallSdpPayload;
       answeredAt?: string;
       endedAt?: string;
@@ -10810,6 +11081,12 @@ export const firestoreService = {
       const updated: GgCallSession = stripUndefinedDeep({
         ...existing,
         status: patch.status ?? existing.status,
+        offer: patch.offer
+          ? {
+              type: String(patch.offer.type || 'offer'),
+              sdp: String(patch.offer.sdp || ''),
+            }
+          : existing.offer,
         answer: patch.answer
           ? {
               type: String(patch.answer.type || 'answer'),
@@ -11257,6 +11534,7 @@ export const firestoreService = {
     author: { id: string; name: string; profilePhotoDataUrl?: string };
     kind: GgFeedPostKind;
     text?: string;
+    privacy?: GgFeedPostPrivacy;
     mediaUrl?: string;
     mediaType?: 'image' | 'video';
     cloudinaryPublicId?: string;
@@ -11271,6 +11549,12 @@ export const firestoreService = {
     }
     const cleanText = String(payload.text || '').trim().slice(0, 3000);
     const cleanMediaUrl = payload.mediaUrl ? String(payload.mediaUrl).trim() : '';
+    const cleanPrivacy: GgFeedPostPrivacy =
+      payload.privacy === 'friends' ||
+      payload.privacy === 'only_me' ||
+      payload.privacy === 'contacts'
+        ? payload.privacy
+        : 'contacts';
 
     if (payload.kind === 'text' && !cleanText) {
       throw new Error("Write something before posting to your Feed.");
@@ -11287,6 +11571,7 @@ export const firestoreService = {
       authorAvatar: safeHttpsAvatarUrl(payload.author.profilePhotoDataUrl),
       kind: payload.kind,
       text: cleanText,
+      privacy: cleanPrivacy,
       mediaUrl: cleanMediaUrl ? cleanMediaUrl.slice(0, 1000) : undefined,
       mediaType: payload.mediaType,
       cloudinaryPublicId: payload.cloudinaryPublicId
@@ -11309,6 +11594,7 @@ export const firestoreService = {
           ? Math.max(0, Math.round(payload.mediaDurationSec * 10) / 10)
           : undefined,
       likedByIds: [],
+      reactionsByUser: {},
       likesCount: 0,
       commentsCount: 0,
       sharesCount: 0,
@@ -11321,6 +11607,62 @@ export const firestoreService = {
       return post;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `${GG_FEED_POSTS_COL}/${post.id}`);
+    }
+  },
+
+  async updateGgFeedPost(
+    postId: string,
+    requesterId: string,
+    payload: { text?: string; privacy?: GgFeedPostPrivacy }
+  ): Promise<GgFeedPost> {
+    const cleanPostId = String(postId || '').trim();
+    const cleanReq = String(requesterId || '').trim();
+    if (!cleanPostId || !cleanReq) {
+      throw new Error('Post identifier is missing.');
+    }
+    const ref = doc(db, GG_FEED_POSTS_COL, cleanPostId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Post no longer exists.');
+      const existing = snap.data() as GgFeedPost;
+      if (existing.authorId !== cleanReq) {
+        throw new Error('You can only edit your own posts.');
+      }
+      const nextText =
+        payload.text !== undefined
+          ? String(payload.text).trim().slice(0, 3000)
+          : existing.text || '';
+      if (existing.kind === 'text' && !nextText) {
+        throw new Error('Text post cannot be empty.');
+      }
+      const nextPrivacy: GgFeedPostPrivacy | undefined =
+        payload.privacy !== undefined
+          ? payload.privacy === 'friends' ||
+            payload.privacy === 'only_me' ||
+            payload.privacy === 'contacts'
+            ? payload.privacy
+            : 'contacts'
+          : existing.privacy;
+      const nowIso = new Date().toISOString();
+      const updated: GgFeedPost = stripUndefinedDeep({
+        ...existing,
+        text: nextText,
+        privacy: nextPrivacy,
+        editedAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await setDoc(ref, updated);
+      return updated;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('edit') ||
+          error.message.includes('empty') ||
+          error.message.includes('exists'))
+      ) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, `${GG_FEED_POSTS_COL}/${cleanPostId}`);
     }
   },
 
@@ -11395,6 +11737,61 @@ export const firestoreService = {
     };
   },
 
+  async setGgFeedPostReaction(
+    postId: string,
+    userId: string,
+    reaction: GgReactionType | null,
+    actor?: { id: string; name: string; profilePhotoDataUrl?: string }
+  ): Promise<void> {
+    const cleanPostId = String(postId || '').trim();
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanPostId || !cleanUserId) return;
+    const ref = doc(db, GG_FEED_POSTS_COL, cleanPostId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const post = snap.data() as GgFeedPost;
+      const existingLiked = Array.isArray(post.likedByIds) ? post.likedByIds : [];
+      const wasReacted =
+        existingLiked.includes(cleanUserId) ||
+        Boolean(post.reactionsByUser && post.reactionsByUser[cleanUserId]);
+
+      const nextReactions: Record<string, GgReactionType> = {
+        ...(post.reactionsByUser || {}),
+      };
+      let nextLiked: string[];
+      if (reaction === null) {
+        delete nextReactions[cleanUserId];
+        nextLiked = existingLiked.filter((id) => id !== cleanUserId);
+      } else {
+        nextReactions[cleanUserId] = reaction;
+        nextLiked = Array.from(new Set([...existingLiked, cleanUserId])).slice(0, 500);
+      }
+
+      await updateDoc(ref, {
+        likedByIds: nextLiked,
+        reactionsByUser: nextReactions,
+        likesCount: nextLiked.length,
+        updatedAt: new Date().toISOString(),
+      });
+
+      if (!wasReacted && reaction !== null && post.authorId !== cleanUserId && actor?.id) {
+        void this.createGgNotification({
+          recipientId: post.authorId,
+          actor,
+          type: 'post_like',
+          postId: cleanPostId,
+          postKind: post.kind,
+          previewText:
+            String(post.text || '').trim().slice(0, 140) ||
+            (post.kind === 'reel' ? 'Reacted to your Reel' : 'Reacted to your post'),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${GG_FEED_POSTS_COL}/${cleanPostId}`);
+    }
+  },
+
   async toggleGgFeedPostLike(
     postId: string,
     userId: string,
@@ -11413,8 +11810,17 @@ export const firestoreService = {
       const nextLiked = alreadyLiked
         ? existing.filter((id) => id !== cleanUserId)
         : Array.from(new Set([...existing, cleanUserId])).slice(0, 500);
+      const nextReactions: Record<string, GgReactionType> = {
+        ...(post.reactionsByUser || {}),
+      };
+      if (alreadyLiked) {
+        delete nextReactions[cleanUserId];
+      } else {
+        nextReactions[cleanUserId] = 'like';
+      }
       await updateDoc(ref, {
         likedByIds: nextLiked,
+        reactionsByUser: nextReactions,
         likesCount: nextLiked.length,
         updatedAt: new Date().toISOString(),
       });
@@ -11508,8 +11914,14 @@ export const firestoreService = {
 
   async addGgFeedComment(
     postId: string,
-    author: { id: string; name: string; profilePhotoDataUrl?: string },
-    text: string
+    author: {
+      id: string;
+      name: string;
+      profilePhotoDataUrl?: string;
+      kycVerified?: boolean;
+    },
+    text: string,
+    replyTo?: { parentCommentId: string; replyToAuthorName: string }
   ): Promise<GgFeedComment> {
     const cleanPostId = String(postId || '').trim();
     const cleanAuthorId = sanitizeGgDocIdSegment(author.id);
@@ -11518,6 +11930,13 @@ export const firestoreService = {
       throw new Error('Comment text cannot be empty.');
     }
 
+    const cleanParentId = replyTo?.parentCommentId
+      ? sanitizeGgDocIdSegment(replyTo.parentCommentId)
+      : undefined;
+    const cleanReplyName = replyTo?.replyToAuthorName
+      ? String(replyTo.replyToAuthorName).trim().slice(0, 160)
+      : undefined;
+
     const now = new Date().toISOString();
     const comment: GgFeedComment = stripUndefinedDeep({
       id: `cmt-${crypto.randomUUID()}`,
@@ -11525,6 +11944,9 @@ export const firestoreService = {
       authorId: cleanAuthorId,
       authorName: String(author.name || '').trim().slice(0, 160) || 'Customer',
       authorAvatar: safeHttpsAvatarUrl(author.profilePhotoDataUrl),
+      kycVerified: Boolean(author.kycVerified),
+      parentCommentId: cleanParentId,
+      replyToAuthorName: cleanReplyName,
       text: cleanText,
       createdAt: now,
     });
@@ -11569,6 +11991,55 @@ export const firestoreService = {
         error,
         OperationType.CREATE,
         `${GG_FEED_POSTS_COL}/${cleanPostId}/${GG_FEED_COMMENTS_SUBCOL}/${comment.id}`
+      );
+    }
+  },
+
+  async deleteGgFeedComment(
+    postId: string,
+    commentId: string,
+    requesterId: string
+  ): Promise<void> {
+    const cleanPostId = String(postId || '').trim();
+    const cleanCommentId = String(commentId || '').trim();
+    const cleanReq = String(requesterId || '').trim();
+    if (!cleanPostId || !cleanCommentId || !cleanReq) return;
+
+    const postRef = doc(db, GG_FEED_POSTS_COL, cleanPostId);
+    const commentRef = doc(
+      db,
+      GG_FEED_POSTS_COL,
+      cleanPostId,
+      GG_FEED_COMMENTS_SUBCOL,
+      cleanCommentId
+    );
+    try {
+      const commentSnap = await getDoc(commentRef);
+      if (!commentSnap.exists()) return;
+      const commentData = commentSnap.data() as GgFeedComment;
+      if (commentData.authorId !== cleanReq) {
+        throw new Error('You can only delete your own comments.');
+      }
+      const postSnap = await getDoc(postRef);
+      const batch = writeBatch(db);
+      batch.delete(commentRef);
+      if (postSnap.exists()) {
+        const postData = postSnap.data() as GgFeedPost;
+        const nextCount = Math.max(0, Number(postData.commentsCount || 1) - 1);
+        batch.update(postRef, {
+          commentsCount: nextCount,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('only delete')) {
+        throw error;
+      }
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `${GG_FEED_POSTS_COL}/${cleanPostId}/${GG_FEED_COMMENTS_SUBCOL}/${cleanCommentId}`
       );
     }
   },

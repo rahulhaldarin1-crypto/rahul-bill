@@ -28,8 +28,12 @@ import {
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
+  GgFeedPostPrivacy,
   GgNotification,
   GgNotificationType,
+  GgProfileInfoVisibility,
+  GgProfileRoleType,
+  GgReactionType,
   GgStory,
   GgStoryMediaType,
   HighlightRequest,
@@ -176,6 +180,13 @@ export const api = {
       state?: string;
       pinCode?: string;
       bio?: string;
+      age?: number | '';
+      country?: string;
+      district?: string;
+      roleType?: GgProfileRoleType | '';
+      schoolName?: string;
+      workTitle?: string;
+      infoVisibility?: GgProfileInfoVisibility;
       workplace?: string;
       education?: string;
       hometown?: string;
@@ -1185,6 +1196,22 @@ export const api = {
     return firestoreService.subscribeGgPeerPresence(peerId, onUpdate);
   },
 
+  fetchGgPeersPublicByIds(ids: string[]) {
+    return firestoreService.fetchGgPeersPublicByIds(ids);
+  },
+
+  fetchAcceptedFriendsForPeer(targetUserId: string) {
+    return firestoreService.fetchAcceptedFriendsForPeer(targetUserId);
+  },
+
+  blockGgUser(myId: string, targetUserId: string) {
+    return firestoreService.blockGgUser(myId, targetUserId);
+  },
+
+  unblockGgUser(myId: string, targetUserId: string) {
+    return firestoreService.unblockGgUser(myId, targetUserId);
+  },
+
   subscribeGgConnections(
     clientId: string,
     onConnections: (connections: GgConnectionRecord[]) => void,
@@ -1277,6 +1304,7 @@ export const api = {
     callId: string,
     patch: {
       status?: GgCallStatus;
+      offer?: GgCallSdpPayload;
       answer?: GgCallSdpPayload;
       answeredAt?: string;
       endedAt?: string;
@@ -1387,6 +1415,7 @@ export const api = {
     author: { id: string; name: string; profilePhotoDataUrl?: string };
     kind: GgFeedPostKind;
     text?: string;
+    privacy?: GgFeedPostPrivacy;
     mediaUrl?: string;
     mediaType?: 'image' | 'video';
     cloudinaryPublicId?: string;
@@ -1398,12 +1427,29 @@ export const api = {
     return firestoreService.createGgFeedPost(payload);
   },
 
+  updateGgFeedPost(
+    postId: string,
+    requesterId: string,
+    payload: { text?: string; privacy?: GgFeedPostPrivacy }
+  ) {
+    return firestoreService.updateGgFeedPost(postId, requesterId, payload);
+  },
+
   subscribeGgFeedPosts(
     allowedAuthorIds: string[],
     onPosts: (posts: GgFeedPost[]) => void,
     onError: (err: Error) => void
   ) {
     return firestoreService.subscribeGgFeedPosts(allowedAuthorIds, onPosts, onError);
+  },
+
+  setGgFeedPostReaction(
+    postId: string,
+    userId: string,
+    reaction: GgReactionType | null,
+    actor?: { id: string; name: string; profilePhotoDataUrl?: string }
+  ) {
+    return firestoreService.setGgFeedPostReaction(postId, userId, reaction, actor);
   },
 
   toggleGgFeedPostLike(
@@ -1432,10 +1478,20 @@ export const api = {
 
   addGgFeedComment(
     postId: string,
-    author: { id: string; name: string; profilePhotoDataUrl?: string },
-    text: string
+    author: {
+      id: string;
+      name: string;
+      profilePhotoDataUrl?: string;
+      kycVerified?: boolean;
+    },
+    text: string,
+    replyTo?: { parentCommentId: string; replyToAuthorName: string }
   ) {
-    return firestoreService.addGgFeedComment(postId, author, text);
+    return firestoreService.addGgFeedComment(postId, author, text, replyTo);
+  },
+
+  deleteGgFeedComment(postId: string, commentId: string, requesterId: string) {
+    return firestoreService.deleteGgFeedComment(postId, commentId, requesterId);
   },
 
   createGgNotification(payload: {

@@ -5,31 +5,45 @@ import {
   Camera,
   Check,
   Clapperboard,
+  Clock,
   Copy,
+  Globe,
   GraduationCap,
   Heart,
   Home,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MapPin,
   MessageCircle,
   MoreVertical,
+  Pencil,
   Phone,
   QrCode,
+  Reply,
   ScanLine,
   Send,
   Share2,
-  ShieldCheck,
+  Shield,
+  Smile,
   Trash2,
+  UserCheck,
   UserCog,
+  UserMinus,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import {
   Client,
+  CustomerChatPeer,
+  GgConnectionRecord,
   GgFeedComment,
   GgFeedPost,
   GgFeedPostKind,
+  GgFeedPostPrivacy,
+  GgProfileRoleType,
+  GgReactionType,
 } from '../types/business';
 import { api, formatApiError } from '../utils/api';
 import {
@@ -47,18 +61,76 @@ import {
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
 import { compressVideoFile } from '../utils/videoCompressor';
-import { CustomerAvatar, ProfilePhotoLightbox } from './CustomerAvatar';
+import {
+  CustomerAvatar,
+  GgVerifiedBlueTick,
+  ProfilePhotoLightbox,
+} from './CustomerAvatar';
 import { GgEmailKycCard } from './GgMessageSettingsAndProfile';
+
+const REACTION_CHOICES: Array<{
+  id: GgReactionType;
+  emoji: string;
+  label: string;
+  colorClass: string;
+}> = [
+  { id: 'like', emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  { id: 'love', emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
+  { id: 'haha', emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
+  { id: 'wow', emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
+  { id: 'sad', emoji: '😢', label: 'Sad', colorClass: 'text-sky-600' },
+];
+
+const REACTION_BY_ID: Record<
+  GgReactionType,
+  { emoji: string; label: string; colorClass: string }
+> = {
+  like: { emoji: '👍', label: 'Like', colorClass: 'text-[#0F4C5C]' },
+  love: { emoji: '❤️', label: 'Love', colorClass: 'text-rose-600' },
+  haha: { emoji: '😂', label: 'Haha', colorClass: 'text-amber-600' },
+  wow: { emoji: '😮', label: 'Wow', colorClass: 'text-amber-600' },
+  sad: { emoji: '😢', label: 'Sad', colorClass: 'text-sky-600' },
+};
+
+const PRIVACY_LABEL: Record<GgFeedPostPrivacy, string> = {
+  friends: 'Friends',
+  contacts: 'Contacts',
+  only_me: 'Only Me',
+};
+
+function stripPhoneFieldsForPublic(peer: CustomerChatPeer): CustomerChatPeer {
+  return {
+    ...peer,
+    fullPhone: undefined,
+    normalizedPhone: undefined,
+    phoneTail: undefined,
+    isSavedContact: false,
+  };
+}
 
 interface GgToolsProfileHubProps {
   customer: Client;
   posts: GgFeedPost[];
   friendsCount: number;
+  peersById?: Map<string, CustomerChatPeer>;
+  connections?: GgConnectionRecord[];
+  acceptedFriendPeers?: CustomerChatPeer[];
+  busyPeerId?: string | null;
+  blockedIds?: Set<string>;
   onClientUpdated?: (updated: Client) => void;
   onOpenQrCard: () => void;
   onOpenQrScanner?: () => void;
   onOpenStoreOrders?: () => void;
   onOpenFriendsTab: () => void;
+  onInspectPeerProfile?: (peer: CustomerChatPeer) => void;
+  onRespondFriendRequest?: (
+    conn: GgConnectionRecord,
+    decision: 'accepted' | 'rejected',
+    peer?: CustomerChatPeer
+  ) => void;
+  onCancelOrRemoveFriend?: (conn: GgConnectionRecord, label?: string) => void;
+  onOpenPeerChat?: (peer: CustomerChatPeer) => void;
+  onOpenPrivacySettings?: () => void;
   onOpenMediaLightbox: (media: {
     url: string;
     type: 'image' | 'video';
@@ -91,15 +163,26 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   customer,
   posts,
   friendsCount,
+  peersById,
+  connections = [],
+  acceptedFriendPeers = [],
+  busyPeerId = null,
+  blockedIds,
   onClientUpdated,
   onOpenQrCard,
   onOpenQrScanner,
   onOpenStoreOrders,
   onOpenFriendsTab,
+  onInspectPeerProfile,
+  onRespondFriendRequest,
+  onCancelOrRemoveFriend,
+  onOpenPeerChat,
+  onOpenPrivacySettings,
   onOpenMediaLightbox,
   onToast,
 }) => {
   const myId = customer.id;
+  const isMyKycVerified = Boolean(customer.kycVerified && customer.kycEmail);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const postPhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -109,6 +192,10 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const [personalInfoModalOpen, setPersonalInfoModalOpen] = useState(false);
   const [profileDetailsModalOpen, setProfileDetailsModalOpen] = useState(false);
   const [avatarLightboxOpen, setAvatarLightboxOpen] = useState(false);
+  const [friendsSubTab, setFriendsSubTab] = useState<'friends' | 'received' | 'sent'>(
+    'friends'
+  );
+  const [confirmUnfriendId, setConfirmUnfriendId] = useState<string | null>(null);
 
   const [coverUploading, setCoverUploading] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
@@ -125,12 +212,22 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const [cityDraft, setCityDraft] = useState(customer.city || '');
   const [stateDraft, setStateDraft] = useState(customer.state || '');
   const [pinDraft, setPinDraft] = useState(customer.pinCode || '');
+  const [ageDraft, setAgeDraft] = useState(
+    typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
+  );
+  const [countryDraft, setCountryDraft] = useState(customer.country || '');
+  const [districtDraft, setDistrictDraft] = useState(customer.district || '');
 
   // Profile Details drafts
   const [handleDraft, setHandleDraft] = useState(() =>
     deriveDefaultGgHandle(customer)
   );
   const [bioDraft, setBioDraft] = useState(customer.bio || '');
+  const [roleTypeDraft, setRoleTypeDraft] = useState<GgProfileRoleType | ''>(
+    customer.roleType || ''
+  );
+  const [schoolNameDraft, setSchoolNameDraft] = useState(customer.schoolName || '');
+  const [workTitleDraft, setWorkTitleDraft] = useState(customer.workTitle || '');
   const [workplaceDraft, setWorkplaceDraft] = useState(customer.workplace || '');
   const [educationDraft, setEducationDraft] = useState(customer.education || '');
   const [hometownDraft, setHometownDraft] = useState(customer.hometown || '');
@@ -142,6 +239,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   );
   const [composerOpen, setComposerOpen] = useState(false);
   const [draftKind, setDraftKind] = useState<GgFeedPostKind>('text');
+  const [draftPrivacy, setDraftPrivacy] = useState<GgFeedPostPrivacy>('friends');
   const [draftText, setDraftText] = useState('');
   const [draftFile, setDraftFile] = useState<File | null>(null);
   const [draftPreviewUrl, setDraftPreviewUrl] = useState('');
@@ -156,8 +254,20 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const [postBusyPct, setPostBusyPct] = useState(0);
   const [postError, setPostError] = useState('');
 
+  // Edit Post state
+  const [editingPost, setEditingPost] = useState<GgFeedPost | null>(null);
+  const [editPostText, setEditPostText] = useState('');
+  const [editPostPrivacy, setEditPostPrivacy] =
+    useState<GgFeedPostPrivacy>('friends');
+  const [savingEditPost, setSavingEditPost] = useState(false);
+
   // Interactions on user's posts
   const [likingIds, setLikingIds] = useState<Record<string, boolean>>({});
+  const [reactionTrayPostId, setReactionTrayPostId] = useState<string | null>(null);
+  const [likesModalPost, setLikesModalPost] = useState<GgFeedPost | null>(null);
+  const [hydratedReactorPeers, setHydratedReactorPeers] = useState<
+    Record<string, CustomerChatPeer>
+  >({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [commentsPost, setCommentsPost] = useState<GgFeedPost | null>(null);
@@ -165,6 +275,14 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentInput, setCommentInput] = useState('');
   const [commentSending, setCommentSending] = useState(false);
+  const [replyToComment, setReplyToComment] = useState<{
+    id: string;
+    authorName: string;
+  } | null>(null);
+  const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(
+    null
+  );
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
 
   useEffect(() => {
     setNameDraft(customer.name || '');
@@ -173,8 +291,16 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     setCityDraft(customer.city || '');
     setStateDraft(customer.state || '');
     setPinDraft(customer.pinCode || '');
+    setAgeDraft(
+      typeof customer.age === 'number' && customer.age > 0 ? String(customer.age) : ''
+    );
+    setCountryDraft(customer.country || '');
+    setDistrictDraft(customer.district || '');
     setHandleDraft(deriveDefaultGgHandle(customer));
     setBioDraft(customer.bio || '');
+    setRoleTypeDraft(customer.roleType || '');
+    setSchoolNameDraft(customer.schoolName || '');
+    setWorkTitleDraft(customer.workTitle || '');
     setWorkplaceDraft(customer.workplace || '');
     setEducationDraft(customer.education || '');
     setHometownDraft(customer.hometown || '');
@@ -190,6 +316,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   useEffect(() => {
     if (!commentsPost) {
       setCommentsList([]);
+      setReplyToComment(null);
+      setConfirmDeleteCommentId(null);
       return undefined;
     }
     setCommentsLoading(true);
@@ -203,6 +331,103 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     );
     return () => unsub();
   }, [commentsPost]);
+
+  useEffect(() => {
+    if (!likesModalPost) return;
+    const reactorIds = Array.from(
+      new Set([
+        ...Object.keys(likesModalPost.reactionsByUser || {}),
+        ...(likesModalPost.likedByIds || []),
+      ])
+    ).filter(
+      (id) =>
+        id &&
+        id !== myId &&
+        !blockedIds?.has(id) &&
+        !peersById?.has(id) &&
+        !hydratedReactorPeers[id]
+    );
+    if (reactorIds.length === 0) return;
+    let cancelled = false;
+    void api
+      .fetchGgPeersPublicByIds(reactorIds)
+      .then((rows) => {
+        if (cancelled || rows.length === 0) return;
+        setHydratedReactorPeers((prev) => {
+          const next = { ...prev };
+          for (const row of rows) {
+            next[row.id] = stripPhoneFieldsForPublic(row);
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [likesModalPost, myId, blockedIds, peersById, hydratedReactorPeers]);
+
+  const incomingFriendRequests = useMemo(
+    () =>
+      connections.filter(
+        (c) =>
+          c.receiverId === myId &&
+          c.status === 'pending' &&
+          !blockedIds?.has(c.requesterId)
+      ),
+    [connections, myId, blockedIds]
+  );
+
+  const sentFriendRequests = useMemo(
+    () =>
+      connections.filter(
+        (c) =>
+          c.requesterId === myId &&
+          c.status === 'pending' &&
+          !blockedIds?.has(c.receiverId)
+      ),
+    [connections, myId, blockedIds]
+  );
+
+  const acceptedConnectionByPeerId = useMemo(() => {
+    const map = new Map<string, GgConnectionRecord>();
+    for (const c of connections) {
+      if (c.status !== 'accepted') continue;
+      const otherId = c.requesterId === myId ? c.receiverId : c.requesterId;
+      if (!blockedIds?.has(otherId)) {
+        map.set(otherId, c);
+      }
+    }
+    return map;
+  }, [connections, myId, blockedIds]);
+
+  const visibleFriendsList = useMemo(() => {
+    const out: Array<{ peer: CustomerChatPeer; conn?: GgConnectionRecord }> = [];
+    const seen = new Set<string>();
+    for (const peer of acceptedFriendPeers) {
+      if (peer.id === myId || blockedIds?.has(peer.id) || seen.has(peer.id)) continue;
+      seen.add(peer.id);
+      out.push({ peer, conn: acceptedConnectionByPeerId.get(peer.id) });
+    }
+    for (const [peerId, conn] of acceptedConnectionByPeerId.entries()) {
+      if (seen.has(peerId) || blockedIds?.has(peerId)) continue;
+      seen.add(peerId);
+      const fromMap = peersById?.get(peerId);
+      const fallbackName =
+        conn.requesterId === myId ? conn.receiverName : conn.requesterName;
+      const fallbackAvatar =
+        conn.requesterId === myId ? conn.receiverAvatar : conn.requesterAvatar;
+      out.push({
+        peer: fromMap || {
+          id: peerId,
+          name: fallbackName || 'Friend',
+          profilePhotoDataUrl: fallbackAvatar,
+        },
+        conn,
+      });
+    }
+    return out;
+  }, [acceptedFriendPeers, acceptedConnectionByPeerId, peersById, myId, blockedIds]);
 
   const fullPhoneDisplay = useMemo(() => {
     const candidates = [
@@ -334,6 +559,15 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const handleSavePersonalInfo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingPersonalInfo) return;
+    let parsedAge: number | null = null;
+    if (ageDraft.trim()) {
+      const n = Number(ageDraft.trim());
+      if (!Number.isInteger(n) || n < 1 || n > 130) {
+        onToast('Age must be a whole number between 1 and 130.');
+        return;
+      }
+      parsedAge = n;
+    }
     setSavingPersonalInfo(true);
     try {
       const updated = await api.updateCustomerDisplayProfile(myId, {
@@ -343,6 +577,9 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         city: cityDraft,
         state: stateDraft,
         pinCode: pinDraft,
+        age: parsedAge,
+        country: countryDraft,
+        district: districtDraft,
       });
       onClientUpdated?.(updated);
       setPersonalInfoModalOpen(false);
@@ -357,6 +594,15 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const handleSaveProfileDetails = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingProfileDetails) return;
+    let parsedAge: number | null = null;
+    if (ageDraft.trim()) {
+      const n = Number(ageDraft.trim());
+      if (!Number.isInteger(n) || n < 1 || n > 130) {
+        onToast('Age must be a whole number between 1 and 130.');
+        return;
+      }
+      parsedAge = n;
+    }
     setSavingProfileDetails(true);
     try {
       const formattedHandle = formatGgHandle(handleDraft, customer.name, myId);
@@ -364,8 +610,20 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         name: customer.name,
         ggHandle: formattedHandle,
         bio: bioDraft,
-        workplace: workplaceDraft,
-        education: educationDraft,
+        age: parsedAge,
+        country: countryDraft,
+        district: districtDraft,
+        roleType: roleTypeDraft,
+        schoolName: roleTypeDraft === 'student' ? schoolNameDraft : '',
+        workTitle: roleTypeDraft === 'working' ? workTitleDraft : '',
+        workplace:
+          roleTypeDraft === 'working' && workTitleDraft.trim()
+            ? workTitleDraft
+            : workplaceDraft,
+        education:
+          roleTypeDraft === 'student' && schoolNameDraft.trim()
+            ? schoolNameDraft
+            : educationDraft,
         hometown: hometownDraft,
         city: detailsCityDraft,
       });
@@ -396,6 +654,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     setDraftFile(null);
     setDraftText('');
     setDraftKind('text');
+    setDraftPrivacy('friends');
     setMediaStats(null);
     setPostBusyStage('');
     setPostBusyPct(0);
@@ -531,6 +790,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           profilePhotoDataUrl: customer.profilePhotoDataUrl,
         },
         kind: draftKind,
+        privacy: draftPrivacy,
         text: draftText.trim(),
         mediaUrl,
         mediaType,
@@ -554,17 +814,48 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     }
   };
 
-  const handleToggleLike = async (post: GgFeedPost) => {
+  const handleSaveEditedPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPost || savingEditPost) return;
+    if (editingPost.kind === 'text' && !editPostText.trim()) {
+      onToast('Text posts cannot be empty.');
+      return;
+    }
+    setSavingEditPost(true);
+    try {
+      await api.updateGgFeedPost(editingPost.id, myId, {
+        text: editPostText,
+        privacy: editPostPrivacy,
+      });
+      setEditingPost(null);
+      onToast('Post updated.');
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not update post.'));
+    } finally {
+      setSavingEditPost(false);
+    }
+  };
+
+  const handleSelectReaction = async (
+    post: GgFeedPost,
+    reaction: GgReactionType | null
+  ) => {
     if (likingIds[post.id]) return;
+    setReactionTrayPostId(null);
     setLikingIds((prev) => ({ ...prev, [post.id]: true }));
     try {
-      await api.toggleGgFeedPostLike(post.id, myId, {
-        id: customer.id,
-        name: customer.name,
-        profilePhotoDataUrl: customer.profilePhotoDataUrl,
-      });
+      await api.setGgFeedPostReaction(
+        post.id,
+        myId,
+        reaction,
+        {
+          id: customer.id,
+          name: customer.name,
+          profilePhotoDataUrl: customer.profilePhotoDataUrl,
+        }
+      );
     } catch (err) {
-      onToast(formatApiError(err, 'Could not update like.'));
+      onToast(formatApiError(err, 'Could not update reaction.'));
     } finally {
       setLikingIds((prev) => {
         const next = { ...prev };
@@ -601,14 +892,36 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           id: customer.id,
           name: customer.name,
           profilePhotoDataUrl: customer.profilePhotoDataUrl,
+          kycVerified: isMyKycVerified,
         },
-        clean
+        clean,
+        replyToComment
+          ? {
+              parentCommentId: replyToComment.id,
+              replyToAuthorName: replyToComment.authorName,
+            }
+          : undefined
       );
       setCommentInput('');
+      setReplyToComment(null);
     } catch (err) {
       onToast(formatApiError(err, 'Could not send comment.'));
     } finally {
       setCommentSending(false);
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    if (!commentsPost || deletingCommentId) return;
+    setDeletingCommentId(commentId);
+    try {
+      await api.deleteGgFeedComment(commentsPost.id, commentId, myId);
+      setConfirmDeleteCommentId(null);
+      onToast('Comment deleted.');
+    } catch (err) {
+      onToast(formatApiError(err, 'Could not delete comment.'));
+    } finally {
+      setDeletingCommentId(null);
     }
   };
 
@@ -855,12 +1168,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 flex-wrap">
               <h2 className="text-lg font-bold text-[#111b21]">{customer.name}</h2>
-              {customer.kycVerified && customer.kycEmail && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-bold text-[#047857]">
-                  <ShieldCheck className="w-3 h-3" />
-                  <span>KYC Verified</span>
-                </span>
-              )}
+              {isMyKycVerified && <GgVerifiedBlueTick size={17} />}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
@@ -869,6 +1177,11 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 <span className="inline-flex items-center gap-1 font-mono-num font-semibold text-[#334155]">
                   <Phone className="w-3 h-3 text-[#0F4C5C]" />
                   <span>{fullPhoneDisplay}</span>
+                </span>
+              )}
+              {typeof customer.age === 'number' && customer.age > 0 && (
+                <span className="rounded-md bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-semibold text-[#334155]">
+                  Age {customer.age}
                 </span>
               )}
             </div>
@@ -880,25 +1193,47 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
             )}
 
             {/* Intro Metadata */}
-            {(customer.workplace || customer.education || customer.city || customer.hometown) && (
+            {(customer.roleType === 'student' ||
+              customer.roleType === 'working' ||
+              customer.schoolName ||
+              customer.workTitle ||
+              customer.workplace ||
+              customer.education ||
+              customer.district ||
+              customer.city ||
+              customer.state ||
+              customer.country ||
+              customer.hometown) && (
               <div className="pt-1.5 space-y-1 text-xs text-[#54656f]">
-                {customer.workplace && (
+                {(customer.roleType === 'working' || customer.workTitle || customer.workplace) && (
                   <div className="flex items-center gap-2">
                     <Briefcase className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                    <span>Works at {customer.workplace}</span>
+                    <span>
+                      Works{' '}
+                      {customer.workTitle
+                        ? `as ${customer.workTitle}`
+                        : customer.workplace
+                          ? `at ${customer.workplace}`
+                          : ''}
+                    </span>
                   </div>
                 )}
-                {customer.education && (
+                {(customer.roleType === 'student' || customer.schoolName || customer.education) && (
                   <div className="flex items-center gap-2">
                     <GraduationCap className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
-                    <span>Studied at {customer.education}</span>
+                    <span>
+                      Studies at {customer.schoolName || customer.education || 'School / College'}
+                    </span>
                   </div>
                 )}
-                {(customer.city || customer.state) && (
+                {(customer.district || customer.city || customer.state || customer.country) && (
                   <div className="flex items-center gap-2">
                     <MapPin className="w-3.5 h-3.5 text-[#0F4C5C] shrink-0" />
                     <span>
-                      Lives in {[customer.city, customer.state].filter(Boolean).join(', ')}
+                      Lives in{' '}
+                      {[customer.district, customer.city, customer.state, customer.country]
+                        .filter(Boolean)
+                        .join(', ')}
                     </span>
                   </div>
                 )}
@@ -919,8 +1254,14 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 className="inline-flex items-center gap-1.5 font-bold text-[#0F4C5C] hover:underline cursor-pointer"
               >
                 <Users className="w-3.5 h-3.5" />
-                <span className="font-mono-num">{friendsCount}</span>
-                <span>{friendsCount === 1 ? 'Friend' : 'Friends'}</span>
+                <span className="font-mono-num">
+                  {Math.max(friendsCount, visibleFriendsList.length)}
+                </span>
+                <span>
+                  {Math.max(friendsCount, visibleFriendsList.length) === 1
+                    ? 'Friend'
+                    : 'Friends'}
+                </span>
               </button>
               <span aria-hidden="true" className="text-[#CBD5E1]">
                 ·
@@ -940,13 +1281,326 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                   </span>
                 </>
               )}
+              {onOpenPrivacySettings && (
+                <>
+                  <span aria-hidden="true" className="text-[#CBD5E1]">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenPrivacySettings}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F4C5C] hover:underline cursor-pointer"
+                  >
+                    <Shield className="w-3 h-3" />
+                    <span>
+                      Info:{' '}
+                      {customer.infoVisibility === 'only_me'
+                        ? 'Only Me'
+                        : customer.infoVisibility === 'friends'
+                          ? 'Friends'
+                          : 'Everyone'}
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. KYC EMAIL + OTP VERIFICATION CARD (Direct Tools Access) */}
+      {/* 2. KYC EMAIL + OTP VERIFICATION CARD */}
       <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
+
+      {/* 2B. FRIENDS LIST & FRIEND REQUEST MANAGEMENT */}
+      <section className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 space-y-3 shadow-2xs">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#111b21]">
+              Friends &amp; Friend Requests
+            </h3>
+            <p className="text-[11px] text-[#667781]">
+              Manage accepted friends, incoming requests, and sent requests
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenFriendsTab}
+            className="min-h-[34px] rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] hover:bg-[#F0FDFA] px-2.5 text-[11px] font-bold text-[#0F4C5C] cursor-pointer shrink-0"
+          >
+            Find Friends
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F3F4F6]">
+          {(
+            [
+              {
+                id: 'friends',
+                label: `Friends (${visibleFriendsList.length})`,
+              },
+              {
+                id: 'received',
+                label: `Received (${incomingFriendRequests.length})`,
+              },
+              {
+                id: 'sent',
+                label: `Sent (${sentFriendRequests.length})`,
+              },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setFriendsSubTab(t.id);
+                setConfirmUnfriendId(null);
+              }}
+              className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer truncate ${
+                friendsSubTab === t.id
+                  ? 'bg-white text-[#0F4C5C] shadow-2xs'
+                  : 'text-[#54656f] hover:text-[#111b21]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {friendsSubTab === 'friends' && (
+          visibleFriendsList.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-5 text-center space-y-1.5">
+              <Users className="w-7 h-7 text-[#94A3B8] mx-auto" />
+              <div className="text-xs font-bold text-[#111b21]">No friends yet</div>
+              <p className="text-[11px] text-[#667781]">
+                Send or accept Friend Requests from Feed or search to see friends here.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E5E7EB] overflow-hidden">
+              {visibleFriendsList.map(({ peer, conn }) => {
+                const publicPeer = stripPhoneFieldsForPublic(peer);
+                const busy = busyPeerId === peer.id;
+                const confirming = confirmUnfriendId === peer.id;
+                return (
+                  <div
+                    key={`profile-friend-${peer.id}`}
+                    className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onInspectPeerProfile?.(publicPeer)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <CustomerAvatar
+                        photoDataUrl={peer.profilePhotoDataUrl}
+                        name={peer.name}
+                        size={40}
+                        showOnlineDot={Boolean(peer.isOnline)}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                          <span className="truncate">{peer.name}</span>
+                          {peer.kycVerified && <GgVerifiedBlueTick size={13} />}
+                        </div>
+                        <div className="text-[11px] text-[#667781] truncate">
+                          {[
+                            peer.ggHandle || deriveDefaultGgHandle({ id: peer.id, name: peer.name }),
+                            peer.city,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!confirming ? (
+                        <>
+                          {onOpenPeerChat && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenPeerChat(peer)}
+                              className="min-h-[36px] rounded-xl bg-[#0F4C5C] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#0c3e4b] cursor-pointer"
+                            >
+                              Chat
+                            </button>
+                          )}
+                          {conn && onCancelOrRemoveFriend && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmUnfriendId(peer.id)}
+                              aria-label={`Unfriend ${peer.name}`}
+                              className="min-h-[36px] rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] font-semibold text-[#54656f] hover:text-[#BE123C] hover:border-[#FECDD3] cursor-pointer disabled:opacity-50"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              if (conn && onCancelOrRemoveFriend) {
+                                onCancelOrRemoveFriend(conn, peer.name);
+                              }
+                              setConfirmUnfriendId(null);
+                            }}
+                            className="min-h-[34px] rounded-lg bg-rose-600 px-2.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                          >
+                            Unfriend
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmUnfriendId(null)}
+                            className="min-h-[34px] rounded-lg border border-[#E5E7EB] px-2 text-[11px] font-semibold text-[#54656f] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+
+        {friendsSubTab === 'received' && (
+          incomingFriendRequests.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-5 text-center space-y-1">
+              <UserPlus className="w-6 h-6 text-[#94A3B8] mx-auto" />
+              <div className="text-xs font-bold text-[#111b21]">
+                No pending received requests
+              </div>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E5E7EB] overflow-hidden">
+              {incomingFriendRequests.map((req) => {
+                const knownPeer = peersById?.get(req.requesterId);
+                const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
+                  knownPeer || {
+                    id: req.requesterId,
+                    name: req.requesterName,
+                    profilePhotoDataUrl: req.requesterAvatar,
+                  }
+                );
+                const busy = busyPeerId === req.requesterId;
+                return (
+                  <div
+                    key={`recv-${req.id}`}
+                    className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onInspectPeerProfile?.(peer)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <CustomerAvatar
+                        photoDataUrl={peer.profilePhotoDataUrl}
+                        name={peer.name}
+                        size={38}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                          <span className="truncate">{peer.name}</span>
+                          {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
+                        </div>
+                        <div className="text-[11px] text-[#667781] truncate">
+                          Sent you a friend request
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          onRespondFriendRequest?.(req, 'accepted', knownPeer || peer)
+                        }
+                        className="min-h-[36px] rounded-xl bg-[#0F4C5C] px-3 text-[11px] font-bold text-white hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onRespondFriendRequest?.(req, 'rejected')}
+                        className="min-h-[36px] rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2.5 text-[11px] font-bold text-[#BE123C] cursor-pointer disabled:opacity-50"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+
+        {friendsSubTab === 'sent' && (
+          sentFriendRequests.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-5 text-center space-y-1">
+              <Clock className="w-6 h-6 text-[#94A3B8] mx-auto" />
+              <div className="text-xs font-bold text-[#111b21]">
+                No sent requests waiting
+              </div>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E5E7EB] overflow-hidden">
+              {sentFriendRequests.map((req) => {
+                const knownPeer = peersById?.get(req.receiverId);
+                const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
+                  knownPeer || {
+                    id: req.receiverId,
+                    name: req.receiverName,
+                    profilePhotoDataUrl: req.receiverAvatar,
+                  }
+                );
+                const busy = busyPeerId === req.receiverId;
+                return (
+                  <div
+                    key={`sent-${req.id}`}
+                    className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onInspectPeerProfile?.(peer)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <CustomerAvatar
+                        photoDataUrl={peer.profilePhotoDataUrl}
+                        name={peer.name}
+                        size={38}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                          <span className="truncate">{peer.name}</span>
+                          {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
+                        </div>
+                        <div className="text-[11px] text-[#667781] truncate">
+                          Request pending
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onCancelOrRemoveFriend?.(req, peer.name)}
+                      className="min-h-[36px] rounded-xl border border-[#D1D5DB] bg-[#F8FAFC] px-3 text-[11px] font-bold text-[#54656f] hover:text-[#BE123C] cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      Cancel Request
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+      </section>
 
       {/* 3. YOUR POSTS & REELS HUB INSIDE TOOLS */}
       <section className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 space-y-3 shadow-2xs">
@@ -1039,17 +1693,34 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         ) : (
           <div className="space-y-3">
             {ownPosts.map((post) => {
-              const likedByMe = Array.isArray(post.likedByIds)
-                ? post.likedByIds.includes(myId)
-                : false;
-              const likesCount = Number(post.likesCount ?? post.likedByIds?.length) || 0;
+              const myReaction = post.reactionsByUser?.[myId];
+              const likedByMe =
+                Boolean(myReaction) ||
+                (Array.isArray(post.likedByIds) ? post.likedByIds.includes(myId) : false);
+              const reactionCount = Math.max(
+                Number(post.likesCount ?? post.likedByIds?.length) || 0,
+                Object.keys(post.reactionsByUser || {}).length
+              );
               const commentsCount = Number(post.commentsCount) || 0;
               const sharesCount = Number(post.sharesCount) || 0;
+              const postPrivacy: GgFeedPostPrivacy = post.privacy || 'contacts';
+              const activeReactionMeta = myReaction
+                ? REACTION_BY_ID[myReaction]
+                : likedByMe
+                  ? REACTION_BY_ID.like
+                  : null;
+              const uniqueEmojis = Array.from(
+                new Set(
+                  Object.values(post.reactionsByUser || {}).map(
+                    (r) => REACTION_BY_ID[r]?.emoji || '👍'
+                  )
+                )
+              ).slice(0, 3);
 
               return (
                 <article
                   key={`own-post-${post.id}`}
-                  className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden"
+                  className="rounded-2xl border border-[#E5E7EB] bg-white overflow-visible"
                 >
                   <div className="px-3.5 pt-3 pb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1059,16 +1730,34 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         size={36}
                       />
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#111b21] truncate">
-                          {customer.name}
+                        <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                          <span className="truncate">{customer.name}</span>
+                          {isMyKycVerified && <GgVerifiedBlueTick size={12} />}
                         </div>
-                        <div className="text-[11px] text-[#667781]">
-                          {formatRelativeTime(post.createdAt)} ·{' '}
-                          {post.kind === 'reel'
-                            ? 'Reel'
-                            : post.kind === 'photo'
-                              ? 'Photo'
-                              : 'Post'}
+                        <div className="text-[11px] text-[#667781] flex items-center gap-1 flex-wrap">
+                          <span>{formatRelativeTime(post.createdAt)}</span>
+                          <span>·</span>
+                          <span>
+                            {post.kind === 'reel'
+                              ? 'Reel'
+                              : post.kind === 'photo'
+                                ? 'Photo'
+                                : 'Post'}
+                          </span>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-0.5 text-[#0F4C5C] font-semibold">
+                            {postPrivacy === 'only_me' ? (
+                              <Lock className="w-2.5 h-2.5" />
+                            ) : postPrivacy === 'friends' ? (
+                              <Users className="w-2.5 h-2.5" />
+                            ) : (
+                              <Globe className="w-2.5 h-2.5" />
+                            )}
+                            <span>{PRIVACY_LABEL[postPrivacy]}</span>
+                          </span>
+                          {post.editedAt && (
+                            <span className="text-[10px] text-[#94A3B8]">· Edited</span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1092,14 +1781,28 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(post.id)}
-                        aria-label="Delete post"
-                        className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPost(post);
+                            setEditPostText(post.text || '');
+                            setEditPostPrivacy(post.privacy || 'contacts');
+                          }}
+                          aria-label="Edit post"
+                          className="w-8 h-8 rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(post.id)}
+                          aria-label="Delete post"
+                          className="w-8 h-8 rounded-full hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
 
@@ -1143,35 +1846,87 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       </div>
                     )}
 
-                  {(likesCount > 0 || commentsCount > 0 || sharesCount > 0) && (
+                  {(reactionCount > 0 || commentsCount > 0 || sharesCount > 0) && (
                     <div className="px-3.5 py-1.5 flex items-center justify-between text-[11px] font-mono-num text-[#667781] border-t border-[#F1F5F9]">
-                      <span>
-                        {likesCount > 0
-                          ? `${likesCount} ${likesCount === 1 ? 'like' : 'likes'}`
-                          : ''}
-                      </span>
-                      <span>
+                      {reactionCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setLikesModalPost(post)}
+                          className="inline-flex items-center gap-1 hover:underline text-[#111b21] font-semibold cursor-pointer"
+                        >
+                          <span>
+                            {uniqueEmojis.length > 0 ? uniqueEmojis.join('') : '👍'}
+                          </span>
+                          <span>
+                            {reactionCount}{' '}
+                            {reactionCount === 1 ? 'reaction' : 'reactions'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setCommentsPost(post)}
+                        className="hover:underline cursor-pointer"
+                      >
                         {commentsCount > 0
                           ? `${commentsCount} ${commentsCount === 1 ? 'comment' : 'comments'}`
                           : ''}
-                      </span>
+                      </button>
                     </div>
                   )}
 
-                  <div className="grid grid-cols-3 border-t border-[#F1F5F9] px-1 py-0.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(likingIds[post.id])}
-                      onClick={() => void handleToggleLike(post)}
-                      className={`min-h-[40px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer ${
-                        likedByMe ? 'text-rose-600' : 'text-[#54656f]'
-                      }`}
-                    >
-                      <Heart
-                        className={`w-4 h-4 ${likedByMe ? 'fill-rose-600 text-rose-600' : ''}`}
-                      />
-                      <span>{likedByMe ? 'Liked' : 'Like'}</span>
-                    </button>
+                  <div className="relative grid grid-cols-3 border-t border-[#F1F5F9] px-1 py-0.5">
+                    {reactionTrayPostId === post.id && (
+                      <div className="absolute -top-11 left-2 z-20 rounded-full border border-[#E5E7EB] bg-white px-2 py-1 shadow-lg flex items-center gap-1">
+                        {REACTION_CHOICES.map((r) => (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => void handleSelectReaction(post, r.id)}
+                            title={r.label}
+                            className="w-8 h-8 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-base transition-transform hover:scale-125 cursor-pointer"
+                          >
+                            {r.emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(likingIds[post.id])}
+                        onClick={() =>
+                          void handleSelectReaction(post, likedByMe ? null : 'like')
+                        }
+                        className={`flex-1 min-h-[40px] rounded-xl hover:bg-[#F8FAFC] flex items-center justify-center gap-1 text-xs font-semibold cursor-pointer ${
+                          activeReactionMeta
+                            ? activeReactionMeta.colorClass
+                            : 'text-[#54656f]'
+                        }`}
+                      >
+                        {activeReactionMeta ? (
+                          <span>{activeReactionMeta.emoji}</span>
+                        ) : (
+                          <Heart className="w-4 h-4" />
+                        )}
+                        <span>{activeReactionMeta ? activeReactionMeta.label : 'Like'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Choose reaction"
+                        onClick={() =>
+                          setReactionTrayPostId((prev) =>
+                            prev === post.id ? null : post.id
+                          )
+                        }
+                        className="w-7 h-9 rounded-lg hover:bg-[#F3F4F6] text-[#667781] flex items-center justify-center cursor-pointer"
+                      >
+                        <Smile className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
 
                     <button
                       type="button"
@@ -1371,6 +2126,44 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
                       />
                     </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#374151] mb-1">
+                        Age (Optional)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={130}
+                        value={ageDraft}
+                        onChange={(e) => setAgeDraft(e.target.value)}
+                        placeholder="e.g. 24"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#374151] mb-1">
+                        Country
+                      </label>
+                      <input
+                        type="text"
+                        value={countryDraft}
+                        onChange={(e) => setCountryDraft(e.target.value)}
+                        placeholder="e.g. India"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#374151] mb-1">
+                        District
+                      </label>
+                      <input
+                        type="text"
+                        value={districtDraft}
+                        onChange={(e) => setDistrictDraft(e.target.value)}
+                        placeholder="e.g. Kolkata"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      />
+                    </div>
                   </div>
 
                   <button
@@ -1508,31 +2301,43 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#374151] mb-1">
-                      Workplace / Profession
+                      Age (Optional)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={130}
+                      value={ageDraft}
+                      onChange={(e) => setAgeDraft(e.target.value)}
+                      placeholder="e.g. 24"
+                      className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-mono-num text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#374151] mb-1">
+                      Country
                     </label>
                     <input
                       type="text"
-                      maxLength={120}
-                      value={workplaceDraft}
-                      onChange={(e) => setWorkplaceDraft(e.target.value)}
-                      placeholder="Where you work"
+                      value={countryDraft}
+                      onChange={(e) => setCountryDraft(e.target.value)}
+                      placeholder="e.g. India"
                       className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-[#374151] mb-1">
-                      Education
+                      District
                     </label>
                     <input
                       type="text"
-                      maxLength={120}
-                      value={educationDraft}
-                      onChange={(e) => setEducationDraft(e.target.value)}
-                      placeholder="School or college"
+                      value={districtDraft}
+                      onChange={(e) => setDistrictDraft(e.target.value)}
+                      placeholder="e.g. Kolkata"
                       className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
                     />
                   </div>
-                  <div className="sm:col-span-2">
+                  <div>
                     <label className="block text-xs font-semibold text-[#374151] mb-1">
                       Hometown
                     </label>
@@ -1545,6 +2350,63 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
                     />
                   </div>
+                  <div className="sm:col-span-2 space-y-2">
+                    <label className="block text-xs font-semibold text-[#374151]">
+                      Student or Working
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: '', label: 'Not Specified' },
+                          { id: 'student', label: 'Student' },
+                          { id: 'working', label: 'Working / Job' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id || 'none'}
+                          type="button"
+                          onClick={() => setRoleTypeDraft(opt.id)}
+                          className={`min-h-[38px] rounded-xl border px-2 text-xs font-bold cursor-pointer ${
+                            roleTypeDraft === opt.id
+                              ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                              : 'border-[#E5E7EB] bg-white text-[#54656f]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {roleTypeDraft === 'student' && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[#374151] mb-1">
+                        School / College Name
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={schoolNameDraft}
+                        onChange={(e) => setSchoolNameDraft(e.target.value)}
+                        placeholder="School, college, or university"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      />
+                    </div>
+                  )}
+                  {roleTypeDraft === 'working' && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[#374151] mb-1">
+                        Job Title / Workplace
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={workTitleDraft}
+                        onChange={(e) => setWorkTitleDraft(e.target.value)}
+                        placeholder="Job title or company"
+                        className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -1635,6 +2497,37 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                       {m.label}
                     </button>
                   ))}
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'friends', label: 'Friends Only', icon: Users },
+                        { id: 'contacts', label: 'Contacts', icon: UserCheck },
+                        { id: 'only_me', label: 'Only Me', icon: Lock },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      return (
+                        <button
+                          key={`tools-priv-${opt.id}`}
+                          type="button"
+                          disabled={Boolean(postBusyStage)}
+                          onClick={() => setDraftPrivacy(opt.id)}
+                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                            draftPrivacy === opt.id
+                              ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                              : 'border-[#E5E7EB] bg-white text-[#54656f]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <textarea
@@ -1756,7 +2649,216 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           document.body
         )}
 
-      {/* Own Post Comments Modal */}
+      {/* Edit Post Modal */}
+      {canPortal &&
+        editingPost &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit post"
+            onClick={() => !savingEditPost && setEditingPost(null)}
+            className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => void handleSaveEditedPost(e)}
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl overflow-hidden flex flex-col max-h-[85dvh]"
+            >
+              <div className="px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#111b21]">Edit Post</h3>
+                <button
+                  type="button"
+                  disabled={savingEditPost}
+                  onClick={() => setEditingPost(null)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-4 space-y-3 overflow-y-auto">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'friends', label: 'Friends Only', icon: Users },
+                        { id: 'contacts', label: 'Contacts', icon: UserCheck },
+                        { id: 'only_me', label: 'Only Me', icon: Lock },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      return (
+                        <button
+                          key={`edit-priv-${opt.id}`}
+                          type="button"
+                          onClick={() => setEditPostPrivacy(opt.id)}
+                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                            editPostPrivacy === opt.id
+                              ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
+                              : 'border-[#E5E7EB] bg-white text-[#54656f]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={3000}
+                  value={editPostText}
+                  onChange={(e) => setEditPostText(e.target.value)}
+                  placeholder="Edit caption or post text..."
+                  className="w-full rounded-2xl border border-[#D1D5DB] p-3 text-sm text-[#111b21] focus:border-[#0F4C5C] focus:outline-none resize-none"
+                />
+                <button
+                  type="submit"
+                  disabled={savingEditPost}
+                  className="w-full min-h-[44px] rounded-xl bg-[#0F4C5C] text-white text-xs font-bold hover:bg-[#0c3e4b] cursor-pointer disabled:opacity-50"
+                >
+                  {savingEditPost ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {/* Liked By Modal */}
+      {canPortal &&
+        likesModalPost &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Liked by"
+            onClick={() => setLikesModalPost(null)}
+            className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[75dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-4 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#111b21]">
+                  Liked &amp; Reacted by
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setLikesModalPost(null)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
+                {(() => {
+                  const seen = new Set<string>();
+                  const entries: Array<{
+                    userId: string;
+                    name: string;
+                    avatar?: string;
+                    kycVerified?: boolean;
+                    reaction: GgReactionType;
+                  }> = [];
+                  for (const [uid, rx] of Object.entries(
+                    likesModalPost.reactionsByUser || {}
+                  )) {
+                    if (!uid || blockedIds?.has(uid) || seen.has(uid)) continue;
+                    seen.add(uid);
+                    const p = peersById?.get(uid) || hydratedReactorPeers[uid];
+                    entries.push({
+                      userId: uid,
+                      name: uid === myId ? customer.name : p?.name || 'Customer',
+                      avatar:
+                        uid === myId
+                          ? customer.profilePhotoDataUrl
+                          : p?.profilePhotoDataUrl,
+                      kycVerified:
+                        uid === myId ? isMyKycVerified : Boolean(p?.kycVerified),
+                      reaction: rx || 'like',
+                    });
+                  }
+                  for (const uid of likesModalPost.likedByIds || []) {
+                    if (!uid || blockedIds?.has(uid) || seen.has(uid)) continue;
+                    seen.add(uid);
+                    const p = peersById?.get(uid) || hydratedReactorPeers[uid];
+                    entries.push({
+                      userId: uid,
+                      name: uid === myId ? customer.name : p?.name || 'Customer',
+                      avatar:
+                        uid === myId ? customer.profilePhotoDataUrl : p?.profilePhotoDataUrl,
+                      kycVerified: uid === myId ? isMyKycVerified : Boolean(p?.kycVerified),
+                      reaction: 'like',
+                    });
+                  }
+                  if (entries.length === 0) {
+                    return (
+                      <div className="p-8 text-center text-xs text-[#667781]">
+                        No likes or reactions yet.
+                      </div>
+                    );
+                  }
+                  return entries.map((item) => {
+                    const peerObj =
+                      item.userId !== myId
+                        ? stripPhoneFieldsForPublic(
+                            peersById?.get(item.userId) ||
+                              hydratedReactorPeers[item.userId] || {
+                                id: item.userId,
+                                name: item.name,
+                                profilePhotoDataUrl: item.avatar,
+                                kycVerified: item.kycVerified,
+                              }
+                          )
+                        : null;
+                    return (
+                      <button
+                        key={`tools-like-${item.userId}`}
+                        type="button"
+                        disabled={!peerObj}
+                        onClick={() => {
+                          if (!peerObj) return;
+                          setLikesModalPost(null);
+                          onInspectPeerProfile?.(peerObj);
+                        }}
+                        className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] disabled:cursor-default cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative shrink-0">
+                            <CustomerAvatar
+                              photoDataUrl={item.avatar}
+                              name={item.name}
+                              size={38}
+                            />
+                            <span className="absolute -bottom-1 -right-1 text-sm leading-none">
+                              {REACTION_BY_ID[item.reaction]?.emoji || '👍'}
+                            </span>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                              <span className="truncate">{item.name}</span>
+                              {item.kycVerified && <GgVerifiedBlueTick size={12} />}
+                            </div>
+                            <div className="text-[11px] text-[#667781]">
+                              {REACTION_BY_ID[item.reaction]?.label || 'Liked'}
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Own Post Comments Modal (Replies + Delete) */}
       {canPortal &&
         commentsPost &&
         createPortal(
@@ -1799,30 +2901,111 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                     No comments yet.
                   </div>
                 ) : (
-                  commentsList.map((cmt) => (
-                    <div key={`own-cmt-${cmt.id}`} className="flex items-start gap-2.5">
-                      <CustomerAvatar
-                        photoDataUrl={cmt.authorAvatar}
-                        name={cmt.authorName}
-                        size={32}
-                      />
-                      <div className="flex-1 min-w-0 rounded-2xl bg-[#F3F4F6] px-3 py-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#111b21] truncate">
-                            {cmt.authorName}
-                          </span>
-                          <span className="text-[10px] text-[#667781] shrink-0">
-                            {formatRelativeTime(cmt.createdAt)}
-                          </span>
+                  commentsList
+                    .filter((c) => !blockedIds?.has(c.authorId))
+                    .map((cmt) => {
+                      const isReply = Boolean(cmt.parentCommentId);
+                      const canDelete = cmt.authorId === myId || commentsPost.authorId === myId;
+                      const showBlueTick =
+                        Boolean(cmt.kycVerified) ||
+                        (cmt.authorId === myId && isMyKycVerified) ||
+                        Boolean(peersById?.get(cmt.authorId)?.kycVerified);
+                      return (
+                        <div
+                          key={`own-cmt-${cmt.id}`}
+                          className={`flex items-start gap-2.5 ${isReply ? 'pl-8' : ''}`}
+                        >
+                          <CustomerAvatar
+                            photoDataUrl={cmt.authorAvatar}
+                            name={cmt.authorName}
+                            size={isReply ? 26 : 32}
+                          />
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="rounded-2xl bg-[#F3F4F6] px-3 py-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                                  <span className="truncate">{cmt.authorName}</span>
+                                  {showBlueTick && <GgVerifiedBlueTick size={11} />}
+                                </span>
+                                <span className="text-[10px] text-[#667781] shrink-0">
+                                  {formatRelativeTime(cmt.createdAt)}
+                                </span>
+                              </div>
+                              {cmt.replyToAuthorName && (
+                                <div className="text-[10px] font-semibold text-[#0F4C5C] mt-0.5">
+                                  Replying to {cmt.replyToAuthorName}
+                                </div>
+                              )}
+                              <p className="text-xs text-[#111b21] mt-0.5 whitespace-pre-wrap break-words">
+                                {cmt.text}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-3 px-2 text-[11px] font-semibold text-[#667781]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReplyToComment({
+                                    id: cmt.parentCommentId || cmt.id,
+                                    authorName: cmt.authorName,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 hover:text-[#0F4C5C] cursor-pointer"
+                              >
+                                <Reply className="w-3 h-3" />
+                                <span>Reply</span>
+                              </button>
+                              {canDelete &&
+                                (confirmDeleteCommentId === cmt.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={deletingCommentId === cmt.id}
+                                      onClick={() => void handleDeleteComment(cmt.id)}
+                                      className="text-rose-600 font-bold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {deletingCommentId === cmt.id
+                                        ? 'Deleting...'
+                                        : 'Confirm Delete'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteCommentId(null)}
+                                      className="cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteCommentId(cmt.id)}
+                                    className="hover:text-rose-600 cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
                         </div>
-                        <p className="text-xs text-[#111b21] mt-0.5 whitespace-pre-wrap break-words">
-                          {cmt.text}
-                        </p>
-                      </div>
-                    </div>
-                  ))
+                      );
+                    })
                 )}
               </div>
+
+              {replyToComment && (
+                <div className="px-4 py-1.5 bg-[#F0FDFA] border-t border-[#CCFBF1] flex items-center justify-between text-[11px] text-[#0F4C5C]">
+                  <span className="truncate font-semibold">
+                    Replying to {replyToComment.authorName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReplyToComment(null)}
+                    className="font-bold cursor-pointer ml-2"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
 
               <form
                 onSubmit={(e) => void handleSendComment(e)}
@@ -1838,7 +3021,11 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                   value={commentInput}
                   onChange={(e) => setCommentInput(e.target.value)}
                   maxLength={1000}
-                  placeholder="Write a comment..."
+                  placeholder={
+                    replyToComment
+                      ? `Reply to ${replyToComment.authorName}...`
+                      : 'Write a comment...'
+                  }
                   className="flex-1 min-h-[40px] rounded-full border border-[#D1D5DB] bg-[#F8FAFC] px-3.5 text-xs text-[#111b21] focus:border-[#0F4C5C] focus:bg-white focus:outline-none"
                 />
                 <button

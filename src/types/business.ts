@@ -319,6 +319,9 @@ export interface CustomerEngagementProfile {
   updatedAt: string;
 }
 
+export type GgProfileRoleType = 'student' | 'working';
+export type GgProfileInfoVisibility = 'everyone' | 'friends' | 'only_me';
+
 export interface Client {
   id: string;
   name: string;
@@ -342,11 +345,19 @@ export interface Client {
   profilePhotoDataUrl?: string;
   coverPhotoDataUrl?: string;
   bio?: string;
+  age?: number;
+  country?: string;
+  district?: string;
+  roleType?: GgProfileRoleType;
+  schoolName?: string;
+  workTitle?: string;
+  infoVisibility?: GgProfileInfoVisibility;
   workplace?: string;
   education?: string;
   hometown?: string;
   ggHandle?: string;
   ggBlockedPeerIds?: string[];
+  blockedUserIds?: string[];
   ggMutedPeerIds?: string[];
   isOnline?: boolean;
   lastSeen?: string;
@@ -975,6 +986,7 @@ export interface CustomerChatPeer {
   phoneTail?: string;
   email?: string;
   savedContactName?: string;
+  isSavedContact?: boolean;
   isOnline?: boolean;
   lastSeen?: string;
   normalizedPhone?: string;
@@ -983,6 +995,14 @@ export interface CustomerChatPeer {
   kycVerified?: boolean;
   coverPhotoDataUrl?: string;
   bio?: string;
+  age?: number;
+  country?: string;
+  district?: string;
+  roleType?: GgProfileRoleType;
+  schoolName?: string;
+  workTitle?: string;
+  infoVisibility?: GgProfileInfoVisibility;
+  blockedUserIds?: string[];
   workplace?: string;
   education?: string;
   hometown?: string;
@@ -1112,6 +1132,8 @@ export interface GgStory {
 }
 
 export type GgFeedPostKind = 'text' | 'photo' | 'reel';
+export type GgFeedPostPrivacy = 'friends' | 'contacts' | 'only_me';
+export type GgReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad';
 
 export interface GgFeedPost {
   id: string;
@@ -1120,6 +1142,7 @@ export interface GgFeedPost {
   authorAvatar?: string;
   kind: GgFeedPostKind;
   text: string;
+  privacy?: GgFeedPostPrivacy;
   mediaUrl?: string;
   mediaType?: 'image' | 'video';
   cloudinaryPublicId?: string;
@@ -1128,9 +1151,11 @@ export interface GgFeedPost {
   mediaBytes?: number;
   mediaDurationSec?: number;
   likedByIds?: string[];
+  reactionsByUser?: Record<string, GgReactionType>;
   likesCount?: number;
   commentsCount?: number;
   sharesCount?: number;
+  editedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1141,6 +1166,9 @@ export interface GgFeedComment {
   authorId: string;
   authorName: string;
   authorAvatar?: string;
+  kycVerified?: boolean;
+  parentCommentId?: string;
+  replyToAuthorName?: string;
   text: string;
   createdAt: string;
 }
