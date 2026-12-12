@@ -104,7 +104,12 @@ import {
   isPeerCurrentlyOnline,
   normalizeContactDigitsKey,
 } from '../utils/ggPresence';
-import { isDemoEntityId } from '../utils/ggDemoPool';
+import {
+  getDemoFriendsPreviewForProfile,
+  getDemoPostForProfile,
+  getDemoProfileById,
+  isDemoEntityId,
+} from '../utils/ggDemoPool';
 import {
   closeGgIncomingCallNotification,
   closeGgIncomingMessageNotification,
@@ -663,7 +668,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [feedSubTab, setFeedSubTab] = useState<GgFeedSubTab>('feed');
   const [inspectedPeer, setInspectedPeer] = useState<CustomerChatPeer | null>(null);
   const [inspectedPeerFriends, setInspectedPeerFriends] = useState<CustomerChatPeer[]>([]);
+  const [inspectedPeerAuthorPosts, setInspectedPeerAuthorPosts] = useState<GgFeedPost[]>([]);
   const [inspectedPeerFriendsLoading, setInspectedPeerFriendsLoading] = useState(false);
+  const visitedPeerFriendsCacheRef = useRef<Map<string, CustomerChatPeer[]>>(new Map());
+  const visitedPeerPostsCacheRef = useRef<Map<string, GgFeedPost[]>>(new Map());
   const [confirmRemoveInspectedConnId, setConfirmRemoveInspectedConnId] = useState<string | null>(null);
   const [confirmBlockInspectedPeer, setConfirmBlockInspectedPeer] = useState(false);
   const [blockingBusyPeerId, setBlockingBusyPeerId] = useState<string | null>(null);
@@ -1202,36 +1210,93 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     );
   }, [incomingCalls, activeCall, callPhase, dismissedCallIds, twoWayBlockedIdSet]);
 
+  const connectedPeersRef = useRef(connectedPeers);
+  connectedPeersRef.current = connectedPeers;
+  const acceptedFriendIdsRef = useRef(acceptedFriendIds);
+  acceptedFriendIdsRef.current = acceptedFriendIds;
+  const loggedInCustomerRef = useRef(loggedInCustomer);
+  loggedInCustomerRef.current = loggedInCustomer;
+
   useEffect(() => {
-    if (!inspectedPeer?.id) {
+    const targetId = inspectedPeer?.id ? String(inspectedPeer.id).trim() : '';
+    if (!targetId) {
       setInspectedPeerFriends([]);
+      setInspectedPeerAuthorPosts([]);
       setInspectedPeerFriendsLoading(false);
       setConfirmBlockInspectedPeer(false);
       return undefined;
     }
-    let cancelled = false;
-    setInspectedPeerFriendsLoading(true);
+
     setConfirmBlockInspectedPeer(false);
-    void api
-      .fetchAcceptedFriendsForPeer(inspectedPeer.id)
-      .then((friends) => {
+
+    if (isDemoEntityId(targetId)) {
+      if (!demoModeEnabled) {
+        setInspectedPeerFriends([]);
+        setInspectedPeerAuthorPosts([]);
+        setInspectedPeerFriendsLoading(false);
+        return undefined;
+      }
+      const demoFriends = getDemoFriendsPreviewForProfile(targetId, 8);
+      const demoPost = getDemoPostForProfile(targetId);
+      setInspectedPeerFriends(demoFriends);
+      setInspectedPeerAuthorPosts(demoPost ? [demoPost] : []);
+      setInspectedPeerFriendsLoading(false);
+      return undefined;
+    }
+
+    if (targetId === myId) {
+      setInspectedPeerFriends(connectedPeersRef.current);
+      setInspectedPeerAuthorPosts([]);
+      setInspectedPeerFriendsLoading(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const cachedFriends = visitedPeerFriendsCacheRef.current.get(targetId);
+    const cachedPosts = visitedPeerPostsCacheRef.current.get(targetId);
+    if (cachedFriends) {
+      setInspectedPeerFriends(cachedFriends);
+      setInspectedPeerFriendsLoading(false);
+    } else {
+      setInspectedPeerFriends([]);
+      setInspectedPeerFriendsLoading(true);
+    }
+    setInspectedPeerAuthorPosts(cachedPosts || []);
+
+    void Promise.all([
+      api.fetchAcceptedFriendsForPeer(targetId, demoModeEnabled).catch(() => [] as CustomerChatPeer[]),
+      api.fetchGgFeedPostsByAuthor(targetId, 12).catch(() => [] as GgFeedPost[]),
+    ])
+      .then(([friends, authorPosts]) => {
         if (cancelled) return;
-        setInspectedPeerFriends(
-          friends
-            .filter((f) => !twoWayBlockedIdSet.has(f.id))
-            .map((f) => sanitizePeerForInspect(f))
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setInspectedPeerFriends([]);
+        const mergedFriends = [...friends];
+        const me = loggedInCustomerRef.current;
+        if (
+          me &&
+          acceptedFriendIdsRef.current.has(targetId) &&
+          !mergedFriends.some((f) => f.id === me.id)
+        ) {
+          mergedFriends.push({
+            id: me.id,
+            name: me.name || 'You',
+            profilePhotoDataUrl: me.profilePhotoDataUrl,
+            kycVerified: Boolean(me.kycVerified && me.kycEmail),
+          });
+          mergedFriends.sort((a, b) => a.name.localeCompare(b.name));
+        }
+        visitedPeerFriendsCacheRef.current.set(targetId, mergedFriends);
+        visitedPeerPostsCacheRef.current.set(targetId, authorPosts);
+        setInspectedPeerFriends(mergedFriends);
+        setInspectedPeerAuthorPosts(authorPosts);
       })
       .finally(() => {
         if (!cancelled) setInspectedPeerFriendsLoading(false);
       });
+
     return () => {
       cancelled = true;
     };
-  }, [inspectedPeer?.id, twoWayBlockedIdSet, sanitizePeerForInspect]);
+  }, [inspectedPeer?.id, demoModeEnabled, myId]);
 
   // Audible incoming call ringtone coordination
   useEffect(() => {
@@ -6923,15 +6988,27 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           const isVideoCallLast =
                             isCallLast && /video/i.test(rawLastText);
                           const isOutLast = thread.lastSenderId === myId;
+                          const openThread = () => {
+                            void unlockGgAudio();
+                            playGgMessageTapSound();
+                            setActiveThreadId(thread.id);
+                            setActivePeerOverride(peer);
+                          };
+                          const openPeerFullProfile = (e: React.SyntheticEvent) => {
+                            e.stopPropagation();
+                            setInspectedPeer(sanitizePeerForInspect(peer));
+                          };
                           return (
-                            <button
+                            <div
                               key={thread.id}
-                              type="button"
-                              onClick={() => {
-                                void unlockGgAudio();
-                                playGgMessageTapSound();
-                                setActiveThreadId(thread.id);
-                                setActivePeerOverride(peer);
+                              role="button"
+                              tabIndex={0}
+                              onClick={openThread}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  openThread();
+                                }
                               }}
                               className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
                                 isSelected
@@ -6939,22 +7016,34 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   : 'hover:bg-[#FFF8FA]'
                               }`}
                             >
-                              <CustomerAvatar
-                                photoDataUrl={peer.profilePhotoDataUrl}
-                                name={peer.savedContactName || peer.name}
-                                size={48}
-                                showOnlineDot={peerOnline}
-                              />
+                              <button
+                                type="button"
+                                onClick={openPeerFullProfile}
+                                aria-label={`View ${peer.savedContactName || peer.name} profile`}
+                                title={`View ${peer.savedContactName || peer.name} profile`}
+                                className="shrink-0 rounded-full cursor-pointer"
+                              >
+                                <CustomerAvatar
+                                  photoDataUrl={peer.profilePhotoDataUrl}
+                                  name={peer.savedContactName || peer.name}
+                                  size={48}
+                                  showOnlineDot={peerOnline}
+                                />
+                              </button>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-1 min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={openPeerFullProfile}
+                                    className="flex items-center gap-1 min-w-0 text-left hover:underline cursor-pointer"
+                                  >
                                     <span className="text-[14px] font-bold text-[#111827] truncate">
                                       {peer.savedContactName || peer.name}
                                     </span>
                                     {peer.kycVerified && (
                                       <GgVerifiedBlueTick size={13} />
                                     )}
-                                  </div>
+                                  </button>
                                   <span
                                     className={`text-[11px] font-mono-num shrink-0 ${
                                       unread > 0
@@ -7002,7 +7091,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                   )}
                                 </div>
                               </div>
-                            </button>
+                            </div>
                           );
                         })}
 
@@ -7890,7 +7979,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     return (
                       <button
                         type="button"
-                        onClick={() => setContactProfileOpen(true)}
+                        onClick={() => setInspectedPeer(sanitizePeerForInspect(activePeer))}
                         className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-xl py-0.5 px-1 hover:bg-white/10 transition-colors cursor-pointer"
                         title={`View ${activePeer.name} profile`}
                       >
@@ -8752,7 +8841,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         const peerDisplayName =
                           activePeer.savedContactName || activePeer.name;
                         const isSavedPhone = isMatchedSavedPhoneContact(activePeer);
-                        const canViewInfo = canViewPeerProfileInfo(activePeer);
+                        const isLockedContact = Boolean(
+                          activePeer.profileLocked &&
+                            activePeer.id !== myId &&
+                            !acceptedFriendIds.has(activePeer.id)
+                        );
+                        const canViewInfo =
+                          !isLockedContact && canViewPeerProfileInfo(activePeer);
                         const peerFullPhone = isSavedPhone
                           ? activePeer.fullPhone || activePeer.normalizedPhone
                           : undefined;
@@ -8762,6 +8857,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           : feedPosts.filter((p) => {
                               if (p.authorId !== activePeer.id) return false;
                               const priv = p.privacy || 'contacts';
+                              if (isLockedContact) {
+                                return !p.isDemo && priv === 'public';
+                              }
                               if (priv === 'only_me') return false;
                               if (priv === 'public') return true;
                               if (priv === 'friends') {
@@ -8995,6 +9093,19 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                       <span>Friends</span>
                                     </span>
                                   )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setContactProfileOpen(false);
+                                      setInspectedPeer(
+                                        sanitizePeerForInspect(activePeer)
+                                      );
+                                    }}
+                                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#111b21] hover:bg-[#F8FAFC] cursor-pointer"
+                                  >
+                                    <User className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                                    <span>View Profile</span>
+                                  </button>
                                 </div>
                               )}
 
@@ -10136,7 +10247,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             >
               {(() => {
                 const live = directoryById.get(inspectedPeer.id);
+                const demoResolved =
+                  demoModeEnabled && isDemoEntityId(inspectedPeer.id)
+                    ? getDemoProfileById(inspectedPeer.id)
+                    : null;
                 const peer: CustomerChatPeer = {
+                  ...(demoResolved || {}),
                   ...inspectedPeer,
                   ...(live || {}),
                   savedContactName:
@@ -10144,7 +10260,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 };
                 const displayName = peer.savedContactName || peer.name;
                 const isSavedContact = isMatchedSavedPhoneContact(peer);
-                const canViewInfo = canViewPeerProfileInfo(peer);
+                const isLockedFromViewer = Boolean(
+                  peer.profileLocked &&
+                    peer.id !== myId &&
+                    !acceptedFriendIds.has(peer.id)
+                );
+                const canViewInfo = !isLockedFromViewer && canViewPeerProfileInfo(peer);
                 const peerFullPhone = isSavedContact
                   ? peer.fullPhone || peer.normalizedPhone
                   : undefined;
@@ -10153,28 +10274,56 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 const presence = formatPeerLastSeen(peer, presenceNowMs);
                 const conn = getConnectionForPeer(peer.id);
                 const isBusy = connectionBusyPeerId === peer.id;
-                const visiblePeerFriends = isBlockedAny
+                const visiblePeerFriends = isBlockedAny || isLockedFromViewer
                   ? []
-                  : inspectedPeerFriends.filter(
-                      (f) => f.id !== myId && !twoWayBlockedIdSet.has(f.id)
-                    );
-                const mutualFriends = visiblePeerFriends.filter((f) =>
-                  acceptedFriendIds.has(f.id)
+                  : inspectedPeerFriends
+                      .filter((f) => !twoWayBlockedIdSet.has(f.id))
+                      .map((f) => sanitizePeerForInspect(f));
+                const mutualFriends = visiblePeerFriends.filter(
+                  (f) => f.id !== myId && acceptedFriendIds.has(f.id)
                 );
+                const baseMergedPostsForPeer = mergedFeedPosts.filter(
+                  (p) => p.authorId === peer.id
+                );
+                const combinedPostsMap = new Map<string, GgFeedPost>();
+                for (const p of baseMergedPostsForPeer) {
+                  combinedPostsMap.set(p.id, p);
+                }
+                if (
+                  !isDemoEntityId(peer.id) ||
+                  baseMergedPostsForPeer.length === 0
+                ) {
+                  for (const p of inspectedPeerAuthorPosts) {
+                    if (p.authorId === peer.id && !combinedPostsMap.has(p.id)) {
+                      combinedPostsMap.set(p.id, p);
+                    }
+                  }
+                }
                 const peerPosts = isBlockedAny
                   ? []
-                  : mergedFeedPosts.filter((p) => {
-                      if (p.authorId !== peer.id) return false;
-                      const priv = p.privacy || 'contacts';
-                      if (priv === 'only_me') return false;
-                      if (priv === 'public') return true;
-                      if (priv === 'friends') return acceptedFriendIds.has(peer.id);
-                      return (
-                        Boolean(p.isDemo) ||
-                        isSavedContact ||
-                        acceptedFriendIds.has(peer.id)
+                  : Array.from(combinedPostsMap.values())
+                      .filter((p) => {
+                        const priv = p.privacy || 'contacts';
+                        if (isLockedFromViewer) {
+                          return !p.isDemo && priv === 'public';
+                        }
+                        if (priv === 'only_me') return peer.id === myId;
+                        if (priv === 'public') return true;
+                        if (priv === 'friends') {
+                          return peer.id === myId || acceptedFriendIds.has(peer.id);
+                        }
+                        return (
+                          peer.id === myId ||
+                          Boolean(p.isDemo) ||
+                          isSavedContact ||
+                          acceptedFriendIds.has(peer.id)
+                        );
+                      })
+                      .sort(
+                        (a, b) =>
+                          Date.parse(b.createdAt || '') -
+                          Date.parse(a.createdAt || '')
                       );
-                    });
 
                 return (
                   <>
@@ -10597,7 +10746,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                           <div className="pt-2 border-t border-[#F1F5F9] space-y-2">
                             <div className="flex items-center justify-between">
                               <span className="text-xs font-bold text-[#111b21]">
-                                Friends ({visiblePeerFriends.length})
+                                {isLockedFromViewer
+                                  ? 'Friends'
+                                  : `Friends (${visiblePeerFriends.length})`}
                               </span>
                               {mutualFriends.length > 0 && (
                                 <span className="text-[11px] font-semibold text-[#0F4C5C]">
@@ -10607,8 +10758,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               )}
                             </div>
 
-                            {inspectedPeerFriendsLoading &&
-                            visiblePeerFriends.length === 0 ? (
+                            {isLockedFromViewer ? (
+                              <div className="rounded-xl border border-[#F4D8E3] bg-[#FFF8FA] p-3 flex items-center gap-2 text-[11px] text-[#54656f]">
+                                <Lock className="w-3.5 h-3.5 text-[#E14D7C] shrink-0" />
+                                <span>
+                                  {displayName} locked their profile. Only accepted friends can see their friends list.
+                                </span>
+                              </div>
+                            ) : inspectedPeerFriendsLoading &&
+                              visiblePeerFriends.length === 0 ? (
                               <div className="flex items-center gap-2 text-xs text-[#667781] py-2">
                                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F4C5C]" />
                                 <span>Loading friends...</span>
@@ -10656,8 +10814,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                 )}
 
                                 <div className="grid grid-cols-2 gap-2">
-                                  {visiblePeerFriends.slice(0, 12).map((fp) => {
-                                    const fpConn = getConnectionForPeer(fp.id);
+                                  {visiblePeerFriends.slice(0, 16).map((fp) => {
+                                    const isSelfItem = fp.id === myId;
+                                    const fpConn = isSelfItem ? undefined : getConnectionForPeer(fp.id);
+                                    const fpLabel = isSelfItem
+                                      ? `${fp.name} (You)`
+                                      : fp.savedContactName || fp.name;
                                     return (
                                       <div
                                         key={`peer-fr-${fp.id}`}
@@ -10668,6 +10830,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                           onClick={() => {
                                             setConfirmRemoveInspectedConnId(null);
                                             setConfirmBlockInspectedPeer(false);
+                                            if (isSelfItem) {
+                                              setInspectedPeer(null);
+                                              setBottomTab('tools');
+                                              return;
+                                            }
                                             setInspectedPeer(
                                               sanitizePeerForInspect(fp)
                                             );
@@ -10682,18 +10849,20 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                                           <div className="min-w-0">
                                             <div className="flex items-center gap-1 min-w-0">
                                               <span className="text-[11px] font-bold text-[#111b21] truncate">
-                                                {fp.savedContactName || fp.name}
+                                                {fpLabel}
                                               </span>
                                               {fp.kycVerified && (
                                                 <GgVerifiedBlueTick size={11} />
                                               )}
                                             </div>
                                             <div className="text-[10px] text-[#667781] truncate">
-                                              {acceptedFriendIds.has(fp.id)
-                                                ? 'Mutual friend'
-                                                : fpConn?.status === 'pending'
-                                                  ? 'Pending'
-                                                  : 'Tap to view'}
+                                              {isSelfItem
+                                                ? 'Your profile'
+                                                : acceptedFriendIds.has(fp.id)
+                                                  ? 'Mutual friend'
+                                                  : fpConn?.status === 'pending'
+                                                    ? 'Pending'
+                                                    : 'Tap to view'}
                                             </div>
                                           </div>
                                         </button>

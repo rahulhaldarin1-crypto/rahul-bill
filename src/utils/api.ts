@@ -1203,8 +1203,8 @@ export const api = {
     return firestoreService.fetchGgPeersPublicByIds(ids);
   },
 
-  fetchAcceptedFriendsForPeer(targetUserId: string) {
-    return firestoreService.fetchAcceptedFriendsForPeer(targetUserId);
+  fetchAcceptedFriendsForPeer(targetUserId: string, demoEnabled = true) {
+    return firestoreService.fetchAcceptedFriendsForPeer(targetUserId, demoEnabled);
   },
 
   blockGgUser(myId: string, targetUserId: string) {
@@ -1444,6 +1444,10 @@ export const api = {
     onError: (err: Error) => void
   ) {
     return firestoreService.subscribeGgFeedPosts(allowedAuthorIds, onPosts, onError);
+  },
+
+  fetchGgFeedPostsByAuthor(authorId: string, limitCount = 12) {
+    return firestoreService.fetchGgFeedPostsByAuthor(authorId, limitCount);
   },
 
   setGgFeedPostReaction(

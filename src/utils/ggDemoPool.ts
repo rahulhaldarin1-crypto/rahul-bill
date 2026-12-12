@@ -1,6 +1,7 @@
 import {
   CustomerChatPeer,
   GgDemoGender,
+  GgFeedComment,
   GgFeedPost,
   GgReactionType,
   GgStory,
@@ -698,24 +699,132 @@ export function getDemoFeedPostsPage(params: {
   };
 }
 
+export function demoIdToGlobalIndex(profileId: string): number | null {
+  const match = /^demo-(m|f)-(\d{4})$/.exec(String(profileId || '').trim());
+  if (!match) return null;
+  const gender: GgDemoGender = match[1] === 'm' ? 'male' : 'female';
+  const num = Number(match[2]);
+  const max = gender === 'male' ? DEMO_MALE_COUNT : DEMO_FEMALE_COUNT;
+  if (!Number.isInteger(num) || num < 1 || num > max) return null;
+  const slot = num - 1;
+  return gender === 'male'
+    ? slot * 3 + 2
+    : Math.floor(slot / 2) * 3 + (slot % 2);
+}
+
 /**
- * Generates a small deterministic friends preview list (`<= 8`) for an inspected demo profile
- * so browsing their Profile modal looks rich and realistic without extra Firestore reads.
+ * Generates a deterministic set of linked demo friends (`<= 12`) for any of the 3,000 demo profiles
+ * so visiting any demo profile shows realistic friends and enables multi-hop friend-of-friend browsing.
  */
 export function getDemoFriendsPreviewForProfile(
   profileId: string,
-  limit = 6
+  limit = 8
 ): CustomerChatPeer[] {
-  const match = /^demo-(m|f)-(\d{4})$/.exec(String(profileId || '').trim());
-  if (!match) return [];
-  const seed = (match[1] === 'm' ? 2000 : 0) + Number(match[2]);
+  const globalIdx = demoIdToGlobalIndex(profileId);
+  if (globalIdx === null) return [];
   const safeLimit = Math.min(12, Math.max(1, limit));
   const out: CustomerChatPeer[] = [];
-  for (let i = 1; i <= safeLimit; i += 1) {
-    const peer = buildDemoProfileByGlobalIndex((seed + i * 37) % DEMO_TOTAL_COUNT);
-    if (peer.id !== profileId) {
+  const seen = new Set<string>([profileId]);
+  let step = 1;
+  while (out.length < safeLimit && step <= safeLimit * 3) {
+    const peer = buildDemoProfileByGlobalIndex((globalIdx + step * 37) % DEMO_TOTAL_COUNT);
+    step += 1;
+    if (!seen.has(peer.id)) {
+      seen.add(peer.id);
       out.push(peer);
     }
   }
   return out;
+}
+
+/**
+ * Returns the 1 distinct realistic Feed post belonging to any of the 3,000 demo profiles
+ * so visiting any demo profile directly (via Friends, Stories, Likes, Comments, or Friend-of-Friend)
+ * displays its own post cleanly without extra Firestore reads.
+ */
+export function getDemoPostForProfile(profileId: string): GgFeedPost | null {
+  const globalIdx = demoIdToGlobalIndex(profileId);
+  if (globalIdx === null) return null;
+  const author = buildDemoProfileByGlobalIndex(globalIdx);
+  const nowMs = Date.now();
+  const seq = globalIdx;
+  const minutesAgo = 40 + ((seq * 17) % 1440);
+  const createdAt = new Date(nowMs - minutesAgo * 60_000).toISOString();
+  const isTextOnly = seq % 5 === 3;
+  const kind: GgFeedPost['kind'] = isTextOnly ? 'text' : 'photo';
+  const mediaUrl = isTextOnly
+    ? undefined
+    : seq % 2 === 0
+      ? EVERYDAY_SCENES[seq % EVERYDAY_SCENES.length]
+      : author.profilePhotoDataUrl;
+
+  const likerA = buildDemoProfileByGlobalIndex((globalIdx + 37) % DEMO_TOTAL_COUNT);
+  const likerB = buildDemoProfileByGlobalIndex((globalIdx + 74) % DEMO_TOTAL_COUNT);
+  const reactionsByUser: Record<string, GgReactionType> = {
+    [likerA.id]: DEMO_REACTIONS_SAMPLE[seq % DEMO_REACTIONS_SAMPLE.length],
+    [likerB.id]: DEMO_REACTIONS_SAMPLE[(seq + 1) % DEMO_REACTIONS_SAMPLE.length],
+  };
+
+  return {
+    id: `demo-fdp-${author.id}-p1`,
+    authorId: author.id,
+    authorName: author.name,
+    authorAvatar: author.profilePhotoDataUrl,
+    isDemo: true,
+    demoGender: author.demoGender,
+    kind,
+    text: DEMO_POST_CAPTIONS[(seq + 2) % DEMO_POST_CAPTIONS.length],
+    privacy: 'public',
+    mediaUrl,
+    mediaType: mediaUrl ? 'image' : undefined,
+    likedByIds: [likerA.id, likerB.id],
+    reactionsByUser,
+    likesCount: 14 + ((seq * 13) % 120),
+    commentsCount: 2,
+    sharesCount: (seq * 2) % 6,
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+const DEMO_SAMPLE_COMMENT_LINES = [
+  'Looking great! Wishing you an awesome day ahead ✨',
+  'So nice! Stay blessed and happy always 😊',
+  'Love this update! Catch up soon 🙌',
+  'Amazing vibe! Hope everything is going well.',
+  'Always good seeing your updates on GG MESSAGE ❤️',
+] as const;
+
+/**
+ * Generates deterministic sample comments for a demo Feed post so users can tap
+ * any demo commenter to visit their profile too.
+ */
+export function getDemoPostSampleComments(post: GgFeedPost): GgFeedComment[] {
+  const globalIdx = demoIdToGlobalIndex(post.authorId);
+  if (globalIdx === null) return [];
+  const friendA = buildDemoProfileByGlobalIndex((globalIdx + 37) % DEMO_TOTAL_COUNT);
+  const friendB = buildDemoProfileByGlobalIndex((globalIdx + 74) % DEMO_TOTAL_COUNT);
+  const baseMs = Date.parse(post.createdAt) || Date.now() - 3600_000;
+  return [
+    {
+      id: `demo-cmt-${post.id}-1`,
+      postId: post.id,
+      authorId: friendA.id,
+      authorName: friendA.name,
+      authorAvatar: friendA.profilePhotoDataUrl,
+      kycVerified: friendA.kycVerified,
+      text: DEMO_SAMPLE_COMMENT_LINES[globalIdx % DEMO_SAMPLE_COMMENT_LINES.length],
+      createdAt: new Date(baseMs + 7 * 60_000).toISOString(),
+    },
+    {
+      id: `demo-cmt-${post.id}-2`,
+      postId: post.id,
+      authorId: friendB.id,
+      authorName: friendB.name,
+      authorAvatar: friendB.profilePhotoDataUrl,
+      kycVerified: friendB.kycVerified,
+      text: DEMO_SAMPLE_COMMENT_LINES[(globalIdx + 2) % DEMO_SAMPLE_COMMENT_LINES.length],
+      createdAt: new Date(baseMs + 19 * 60_000).toISOString(),
+    },
+  ];
 }

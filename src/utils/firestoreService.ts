@@ -10122,7 +10122,7 @@ export const firestoreService = {
         })
       );
       const foundIds = new Set(results.map((r) => r.id));
-      const missingIds = realIds.filter((id) => !foundIds.has(id)).slice(0, 15);
+      const missingIds = realIds.filter((id) => !foundIds.has(id)).slice(0, 30);
       if (missingIds.length > 0) {
         await Promise.all(
           missingIds.map(async (mid) => {
@@ -10144,11 +10144,14 @@ export const firestoreService = {
     return results;
   },
 
-  async fetchAcceptedFriendsForPeer(targetUserId: string): Promise<CustomerChatPeer[]> {
+  async fetchAcceptedFriendsForPeer(
+    targetUserId: string,
+    demoEnabled = true
+  ): Promise<CustomerChatPeer[]> {
     const cleanTarget = String(targetUserId || '').trim();
     if (!cleanTarget) return [];
     if (isDemoEntityId(cleanTarget)) {
-      return getDemoFriendsPreviewForProfile(cleanTarget, 6);
+      return demoEnabled ? getDemoFriendsPreviewForProfile(cleanTarget, 8) : [];
     }
     try {
       const snap = await getDocs(
@@ -10159,20 +10162,28 @@ export const firestoreService = {
         )
       );
       const friendIds: string[] = [];
+      const fallbackById = new Map<string, CustomerChatPeer>();
       for (const d of snap.docs) {
         const conn = d.data() as GgConnectionRecord;
         if (conn.status !== 'accepted') continue;
-        const friendId =
-          conn.requesterId === cleanTarget ? conn.receiverId : conn.requesterId;
+        const targetIsReq = conn.requesterId === cleanTarget;
+        const friendId = targetIsReq ? conn.receiverId : conn.requesterId;
         if (friendId && friendId !== cleanTarget) {
           friendIds.push(friendId);
+          if (!fallbackById.has(friendId)) {
+            fallbackById.set(friendId, {
+              id: friendId,
+              name: (targetIsReq ? conn.receiverName : conn.requesterName) || 'GG User',
+              profilePhotoDataUrl: targetIsReq ? conn.receiverAvatar : conn.requesterAvatar,
+            });
+          }
         }
       }
       if (friendIds.length === 0) return [];
       const peers = await this.fetchGgPeersPublicByIds(friendIds);
       const byId = new Map(peers.map((p) => [p.id, p]));
       return Array.from(new Set(friendIds))
-        .map((fid) => byId.get(fid))
+        .map((fid) => byId.get(fid) || fallbackById.get(fid))
         .filter((p): p is CustomerChatPeer => Boolean(p))
         .sort((a, b) => a.name.localeCompare(b.name));
     } catch {
@@ -11851,6 +11862,27 @@ export const firestoreService = {
       for (const unsub of unsubs) unsub();
       unsubPublic();
     };
+  },
+
+  async fetchGgFeedPostsByAuthor(
+    authorId: string,
+    limitCount = 12
+  ): Promise<GgFeedPost[]> {
+    const cleanAuthor = String(authorId || '').trim();
+    if (!cleanAuthor || isDemoEntityId(cleanAuthor)) return [];
+    const safeLimit = Math.min(20, Math.max(1, Math.floor(limitCount)));
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, GG_FEED_POSTS_COL),
+          where('authorId', '==', cleanAuthor),
+          limit(safeLimit)
+        )
+      );
+      return sortDescByCreated(snap.docs.map((d) => d.data() as GgFeedPost));
+    } catch {
+      return [];
+    }
   },
 
   async setGgFeedPostReaction(

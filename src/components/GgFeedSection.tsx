@@ -79,7 +79,7 @@ import {
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
 import { formatPeerLastSeen } from '../utils/ggPresence';
-import { isDemoEntityId } from '../utils/ggDemoPool';
+import { getDemoPostSampleComments, isDemoEntityId } from '../utils/ggDemoPool';
 import { compressVideoFile } from '../utils/videoCompressor';
 import { CustomerAvatar, GgVerifiedBlueTick } from './CustomerAvatar';
 
@@ -1209,7 +1209,14 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       commentsPost.id.startsWith('demo-') ||
       isDemoEntityId(commentsPost.authorId);
     if (isDemo) {
-      setCommentsList(demoPostCommentsMap[commentsPost.id] || []);
+      const seeded = getDemoPostSampleComments(commentsPost);
+      const userAdded = demoPostCommentsMap[commentsPost.id] || [];
+      const seenIds = new Set(seeded.map((c) => c.id));
+      const combined = [
+        ...seeded,
+        ...userAdded.filter((c) => !seenIds.has(c.id)),
+      ];
+      setCommentsList(combined);
       setCommentsLoading(false);
       return undefined;
     }
@@ -3847,6 +3854,18 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                           >
                             Decline
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!notif.read && !notif.id.startsWith('pending-req-')) {
+                                void api.markGgNotificationRead(notif.id);
+                              }
+                              onInspectPeerProfile(toPublicSafePeer(actorPeer));
+                            }}
+                            className="min-h-[36px] rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] px-3 text-xs font-semibold text-[#C23262] hover:bg-[#FFE5EF] cursor-pointer"
+                          >
+                            View Profile
+                          </button>
                         </div>
                       )}
                     </div>
@@ -3896,22 +3915,59 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <CustomerAvatar
-                    photoDataUrl={currentViewerGroup.avatarUrl}
-                    name={currentViewerGroup.displayName}
-                    size={36}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate flex items-center gap-1">
-                      <span className="truncate">{currentViewerGroup.displayName}</span>
-                      {currentViewerGroup.kycVerified && <GgVerifiedBlueTick size={12} />}
-                    </div>
-                    <div className="text-[11px] text-white/75">
-                      {formatRelativeTime(currentViewedStory.createdAt, nowMs)}
-                    </div>
-                  </div>
-                </div>
+                {(() => {
+                  const isOwnStory = currentViewerGroup.authorId === myId;
+                  const storyInspectPeer = !isOwnStory
+                    ? toPublicSafePeer(
+                        peersById.get(currentViewerGroup.authorId) || {
+                          id: currentViewerGroup.authorId,
+                          name: currentViewerGroup.displayName,
+                          profilePhotoDataUrl: currentViewerGroup.avatarUrl,
+                          kycVerified: currentViewerGroup.kycVerified,
+                        }
+                      )
+                    : null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={!storyInspectPeer}
+                      onClick={() => {
+                        if (!storyInspectPeer) return;
+                        const aud = storyAudioRef.current;
+                        if (aud) {
+                          aud.pause();
+                          try {
+                            aud.currentTime = 0;
+                          } catch {
+                            // Ignore
+                          }
+                        }
+                        setViewerAuthorId(null);
+                        setViewersListOpen(false);
+                        setConfirmDeleteStoryId(null);
+                        onInspectPeerProfile(storyInspectPeer);
+                      }}
+                      className={`flex items-center gap-2.5 min-w-0 text-left ${
+                        storyInspectPeer ? 'cursor-pointer hover:opacity-90' : 'cursor-default'
+                      }`}
+                    >
+                      <CustomerAvatar
+                        photoDataUrl={currentViewerGroup.avatarUrl}
+                        name={currentViewerGroup.displayName}
+                        size={36}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate flex items-center gap-1">
+                          <span className="truncate">{currentViewerGroup.displayName}</span>
+                          {currentViewerGroup.kycVerified && <GgVerifiedBlueTick size={12} />}
+                        </div>
+                        <div className="text-[11px] text-white/75">
+                          {formatRelativeTime(currentViewedStory.createdAt, nowMs)}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })()}
 
                 <div className="flex items-center gap-1 shrink-0">
                   {(currentViewedStory.mediaType === 'video' ||
@@ -4227,10 +4283,38 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     ) : (
                       (currentViewedStory.viewedByIds || []).map((vid) => {
                         const meta = resolveAuthorMeta(vid, 'Contact');
+                        const viewerInspectPeer =
+                          vid !== myId
+                            ? toPublicSafePeer(
+                                peersById.get(vid) || {
+                                  id: vid,
+                                  name: meta.name,
+                                  profilePhotoDataUrl: meta.avatar,
+                                  kycVerified: meta.kycVerified,
+                                }
+                              )
+                            : null;
                         return (
-                          <div
+                          <button
                             key={`viewer-${vid}`}
-                            className="px-4 py-2.5 flex items-center gap-2.5"
+                            type="button"
+                            disabled={!viewerInspectPeer}
+                            onClick={() => {
+                              if (!viewerInspectPeer) return;
+                              const aud = storyAudioRef.current;
+                              if (aud) {
+                                aud.pause();
+                                try {
+                                  aud.currentTime = 0;
+                                } catch {
+                                  // Ignore
+                                }
+                              }
+                              setViewersListOpen(false);
+                              setViewerAuthorId(null);
+                              onInspectPeerProfile(viewerInspectPeer);
+                            }}
+                            className="w-full px-4 py-2.5 flex items-center gap-2.5 text-left hover:bg-[#F8FAFC] cursor-pointer disabled:cursor-default"
                           >
                             <CustomerAvatar
                               photoDataUrl={meta.avatar}
@@ -4241,7 +4325,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                               <span className="truncate">{meta.name}</span>
                               {meta.kycVerified && <GgVerifiedBlueTick size={11} />}
                             </span>
-                          </div>
+                          </button>
                         );
                       })
                     )}

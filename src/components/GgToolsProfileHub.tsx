@@ -3145,23 +3145,54 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         Boolean(cmt.kycVerified) ||
                         (cmt.authorId === myId && isMyKycVerified) ||
                         Boolean(peersById?.get(cmt.authorId)?.kycVerified);
+                      const inspectObj =
+                        cmt.authorId !== myId
+                          ? stripPhoneFieldsForPublic(
+                              peersById?.get(cmt.authorId) || {
+                                id: cmt.authorId,
+                                name: cmt.authorName,
+                                profilePhotoDataUrl: cmt.authorAvatar,
+                                kycVerified: showBlueTick,
+                              }
+                            )
+                          : null;
                       return (
                         <div
                           key={`own-cmt-${cmt.id}`}
                           className={`flex items-start gap-2.5 ${isReply ? 'pl-8' : ''}`}
                         >
-                          <CustomerAvatar
-                            photoDataUrl={cmt.authorAvatar}
-                            name={cmt.authorName}
-                            size={isReply ? 26 : 32}
-                          />
+                          <button
+                            type="button"
+                            disabled={!inspectObj}
+                            onClick={() => {
+                              if (!inspectObj) return;
+                              setCommentsPost(null);
+                              onInspectPeerProfile?.(inspectObj);
+                            }}
+                            className="shrink-0 cursor-pointer disabled:cursor-default"
+                          >
+                            <CustomerAvatar
+                              photoDataUrl={cmt.authorAvatar}
+                              name={cmt.authorName}
+                              size={isReply ? 26 : 32}
+                            />
+                          </button>
                           <div className="flex-1 min-w-0 space-y-1">
                             <div className="rounded-2xl bg-[#F3F4F6] px-3 py-2">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!inspectObj}
+                                  onClick={() => {
+                                    if (!inspectObj) return;
+                                    setCommentsPost(null);
+                                    onInspectPeerProfile?.(inspectObj);
+                                  }}
+                                  className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1 cursor-pointer disabled:cursor-default text-left"
+                                >
                                   <span className="truncate">{cmt.authorName}</span>
                                   {showBlueTick && <GgVerifiedBlueTick size={11} />}
-                                </span>
+                                </button>
                                 <span className="text-[10px] text-[#667781] shrink-0">
                                   {formatRelativeTime(cmt.createdAt)}
                                 </span>
