@@ -1149,7 +1149,7 @@ export interface GgStory {
 }
 
 export type GgFeedPostKind = 'text' | 'photo' | 'reel';
-export type GgFeedPostPrivacy = 'friends' | 'contacts' | 'only_me';
+export type GgFeedPostPrivacy = 'public' | 'friends' | 'contacts' | 'only_me';
 export type GgReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad';
 
 export interface GgFeedPost {

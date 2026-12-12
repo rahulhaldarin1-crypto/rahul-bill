@@ -613,7 +613,7 @@
         "demoGender": { "type": "string", "enum": ["male", "female"] },
         "kind": { "type": "string", "enum": ["text", "photo", "reel"] },
         "text": { "type": "string", "maxLength": 3000 },
-        "privacy": { "type": "string", "enum": ["friends", "contacts", "only_me"] },
+        "privacy": { "type": "string", "enum": ["public", "friends", "contacts", "only_me"] },
         "mediaUrl": { "type": "string", "pattern": "^https://.*", "maxLength": 1000 },
         "mediaType": { "type": "string", "enum": ["image", "video"] },
         "cloudinaryPublicId": { "type": "string", "maxLength": 300 },

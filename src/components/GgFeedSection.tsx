@@ -108,6 +108,7 @@ const FEED_REACTION_BY_ID: Record<
 };
 
 const FEED_PRIVACY_LABELS: Record<GgFeedPostPrivacy, string> = {
+  public: 'Public',
   friends: 'Friends',
   contacts: 'Contacts',
   only_me: 'Only Me',
@@ -141,6 +142,7 @@ interface GgFeedSectionProps {
   notifications: GgNotification[];
   blockedIds?: Set<string>;
   acceptedFriendIds?: Set<string>;
+  savedContactIds?: Set<string>;
   busyPeerId: string | null;
   exactPhoneSearchStatus: 'idle' | 'searching' | 'found' | 'not_found';
   exactPhoneMatchPeer: CustomerChatPeer | null;
@@ -348,6 +350,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   notifications,
   blockedIds,
   acceptedFriendIds,
+  savedContactIds,
   busyPeerId,
   exactPhoneSearchStatus,
   exactPhoneMatchPeer,
@@ -948,17 +951,36 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     }
   }, [focusPostAction?.nonce, focusPostAction?.postId, focusPostAction?.openComments, effectivePosts, setFeedSubTab]);
 
+  const matchedContactIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of matchedContactsList) {
+      if (p?.id) set.add(p.id);
+    }
+    if (savedContactIds) {
+      for (const id of savedContactIds) {
+        if (id) set.add(id);
+      }
+    }
+    return set;
+  }, [matchedContactsList, savedContactIds]);
+
   const canViewPost = useCallback(
     (post: GgFeedPost): boolean => {
       if (blockedIds?.has(post.authorId)) return false;
       const priv: GgFeedPostPrivacy = post.privacy || 'contacts';
       if (priv === 'only_me') return post.authorId === myId;
+      if (priv === 'public') return true;
       if (priv === 'friends') {
         return post.authorId === myId || effectiveFriendIdSet.has(post.authorId);
       }
-      return true;
+      return (
+        post.authorId === myId ||
+        Boolean(post.isDemo) ||
+        effectiveFriendIdSet.has(post.authorId) ||
+        matchedContactIdSet.has(post.authorId)
+      );
     },
-    [blockedIds, myId, effectiveFriendIdSet]
+    [blockedIds, myId, effectiveFriendIdSet, matchedContactIdSet]
   );
 
   // Filtered Feed Posts (search + privacy + blocked + dismissed + All/Reels/Photos)
@@ -1091,6 +1113,36 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       connectionByPeerId: byPeer,
     };
   }, [connections, myId, peersById, matchedContactsList, suggestedPeers, searchText, blockedIds]);
+
+  const searchMatchingPeers = useMemo(() => {
+    if (!searchText.trim()) return [];
+    const seen = new Set<string>();
+    const list: CustomerChatPeer[] = [];
+    const pushPeer = (peer: CustomerChatPeer | null | undefined) => {
+      if (!peer?.id || peer.id === myId || blockedIds?.has(peer.id) || seen.has(peer.id)) {
+        return;
+      }
+      seen.add(peer.id);
+      list.push(peer);
+    };
+    pushPeer(exactPhoneMatchPeer);
+    for (const item of acceptedFriendItems) pushPeer(item.peer);
+    for (const item of incomingFriendRequests) pushPeer(item.peer);
+    for (const peer of discoverableContacts) pushPeer(peer);
+    for (const item of outgoingFriendRequests) pushPeer(item.peer);
+    for (const peer of suggestedPeopleList) pushPeer(peer);
+    return list;
+  }, [
+    searchText,
+    myId,
+    blockedIds,
+    exactPhoneMatchPeer,
+    acceptedFriendItems,
+    incomingFriendRequests,
+    discoverableContacts,
+    outgoingFriendRequests,
+    suggestedPeopleList,
+  ]);
 
   const incomingRequestCount = useMemo(
     () =>
@@ -2275,6 +2327,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                     <Lock className="w-3 h-3" />
                   ) : postPrivacy === 'friends' ? (
                     <Users className="w-3 h-3" />
+                  ) : postPrivacy === 'contacts' ? (
+                    <UserCheck className="w-3 h-3" />
                   ) : (
                     <Globe className="w-3 h-3" />
                   )}
@@ -2778,6 +2832,86 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
       {/* BODY BY ACTIVE TOP TAB */}
       <div className="p-2.5 sm:p-3.5 space-y-3 bg-gradient-to-b from-[#FFF7FA] via-[#FFF4F8] to-[#FFEFF5]">
+        {feedSubTab !== 'friends' &&
+          searchText.trim().length > 0 &&
+          (exactPhoneSearchStatus === 'searching' || searchMatchingPeers.length > 0) && (
+            <section
+              aria-label="Matching people and friends"
+              className="rounded-2xl border border-[#F4C4D5] bg-white overflow-hidden shadow-2xs"
+            >
+              <div className="px-3.5 py-2 bg-[#FFF4F8] border-b border-[#F7D7E3] flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#C23262]">
+                  People &amp; Friends ({searchMatchingPeers.length})
+                </span>
+                {searchMatchingPeers.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setFeedSubTab('friends')}
+                    className="text-[11px] font-bold text-[#1877F2] hover:underline cursor-pointer"
+                  >
+                    See all in Friends
+                  </button>
+                )}
+              </div>
+              {exactPhoneSearchStatus === 'searching' && (
+                <div className="px-3.5 py-2.5 flex items-center gap-2 text-xs text-[#54656f] border-b border-[#FAF0F4]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#EC5A87]" />
+                  <span>Checking exact phone number...</span>
+                </div>
+              )}
+              <div className="divide-y divide-[#FAF0F4]">
+                {searchMatchingPeers.slice(0, 6).map((peer) => {
+                  const displayName = peer.savedContactName || peer.name;
+                  const safeInspectPeer =
+                    peer.isSavedContact || savedContactIds?.has(peer.id)
+                      ? peer
+                      : toPublicSafePeer(peer);
+                  const presence = formatPeerLastSeen(peer, nowMs);
+                  return (
+                    <div
+                      key={`search-peer-${peer.id}`}
+                      className="p-3 flex items-center justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onInspectPeerProfile(safeInspectPeer)}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <CustomerAvatar
+                          photoDataUrl={peer.profilePhotoDataUrl}
+                          name={displayName}
+                          size={42}
+                          showOnlineDot={presence.online}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-[#111b21] truncate flex items-center gap-1">
+                            <span className="truncate">{displayName}</span>
+                            {peer.kycVerified && <GgVerifiedBlueTick size={13} />}
+                          </div>
+                          <div className="text-[11px] text-[#667781] truncate">
+                            {peer.city || formatGgHandle(peer.ggHandle, peer.name, peer.id)}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onOpenPeerChat(peer)}
+                          className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-[#EC5A87] px-3 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>Message</span>
+                        </button>
+                        {renderFriendStatusButton(peer, true)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
         {feedSubTab === 'feed' && (
           <>
             {/* 1. Facebook-Style "What's on your mind?" Composer Row */}
@@ -3336,9 +3470,10 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             type="button"
                             onClick={() => onOpenPeerChat(peer)}
                             aria-label={`Message ${displayName}`}
-                            className="w-9 h-9 rounded-full hover:bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center cursor-pointer"
+                            className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-[#EC5A87] px-2.5 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer"
                           >
-                            <MessageSquare className="w-4 h-4" />
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>Message</span>
                           </button>
                           <button
                             type="button"
@@ -3428,10 +3563,11 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                           <button
                             type="button"
                             onClick={() => onOpenPeerChat(peer)}
-                            aria-label={`Chat with ${displayName}`}
-                            className="min-h-[38px] w-9 rounded-xl border border-[#F4D0DC] bg-white hover:bg-[#FFF5F8] text-[#EC5A87] flex items-center justify-center cursor-pointer"
+                            aria-label={`Message ${displayName}`}
+                            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#F4D0DC] bg-white hover:bg-[#FFF5F8] px-2.5 text-xs font-bold text-[#C23262] cursor-pointer"
                           >
-                            <MessageSquare className="w-4 h-4" />
+                            <MessageSquare className="w-3.5 h-3.5 text-[#EC5A87]" />
+                            <span>Message</span>
                           </button>
                         </div>
                       </div>
@@ -3483,6 +3619,15 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
                         <div className="flex items-center gap-1.5 shrink-0">
                           {renderFriendStatusButton(peer, true)}
+                          <button
+                            type="button"
+                            onClick={() => onOpenPeerChat(peer)}
+                            aria-label={`Message ${displayName}`}
+                            className="min-h-[36px] inline-flex items-center gap-1 rounded-xl border border-[#F4D0DC] bg-white hover:bg-[#FFF5F8] px-2.5 text-[11px] font-bold text-[#C23262] cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-[#EC5A87]" />
+                            <span>Message</span>
+                          </button>
                         </div>
                       </div>
                     );
@@ -4608,9 +4753,10 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
 
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {(
                       [
+                        { id: 'public', label: 'Public', icon: Globe },
                         { id: 'friends', label: 'Friends Only', icon: Users },
                         { id: 'contacts', label: 'Contacts', icon: UserCheck },
                         { id: 'only_me', label: 'Only Me', icon: Lock },
@@ -4623,7 +4769,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                           type="button"
                           disabled={Boolean(postBusyStage)}
                           onClick={() => setPostDraftPrivacy(opt.id)}
-                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                          className={`min-h-[36px] rounded-full border px-2.5 flex items-center justify-center gap-1.5 text-[11px] font-bold cursor-pointer ${
                             postDraftPrivacy === opt.id
                               ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
                               : 'border-[#E5E7EB] bg-white text-[#54656f]'
@@ -4795,9 +4941,10 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
               <div className="p-4 space-y-3 overflow-y-auto">
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {(
                       [
+                        { id: 'public', label: 'Public', icon: Globe },
                         { id: 'friends', label: 'Friends Only', icon: Users },
                         { id: 'contacts', label: 'Contacts', icon: UserCheck },
                         { id: 'only_me', label: 'Only Me', icon: Lock },
@@ -4809,7 +4956,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                           key={`feed-edit-priv-${opt.id}`}
                           type="button"
                           onClick={() => setEditPostPrivacy(opt.id)}
-                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                          className={`min-h-[36px] rounded-full border px-2.5 flex items-center justify-center gap-1.5 text-[11px] font-bold cursor-pointer ${
                             editPostPrivacy === opt.id
                               ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
                               : 'border-[#E5E7EB] bg-white text-[#54656f]'

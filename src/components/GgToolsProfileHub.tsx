@@ -19,6 +19,7 @@ import {
   Lock,
   MapPin,
   MessageCircle,
+  MessageSquare,
   MoreHorizontal,
   MoreVertical,
   Pencil,
@@ -101,6 +102,7 @@ const REACTION_BY_ID: Record<
 };
 
 const PRIVACY_LABEL: Record<GgFeedPostPrivacy, string> = {
+  public: 'Public',
   friends: 'Friends',
   contacts: 'Contacts',
   only_me: 'Only Me',
@@ -1579,29 +1581,40 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                         </div>
                       </button>
 
-                      <div className="p-2 mt-auto">
+                      <div className="p-2 mt-auto flex items-center gap-1.5">
                         {demoPendingFriendIds?.has(peer.id) ? (
                           <button
                             type="button"
                             onClick={() => onCancelDemoFriendRequest?.(peer)}
-                            className="w-full min-h-[32px] rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] text-[#9F2952] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                            className="flex-1 min-w-0 min-h-[32px] rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] text-[#9F2952] text-[11px] font-bold inline-flex items-center justify-center gap-1 px-2 cursor-pointer"
                           >
-                            <Clock className="w-3 h-3" />
-                            <span>Requested</span>
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span className="truncate">Requested</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => onSendFriendRequest?.(peer)}
-                            className="w-full min-h-[32px] rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] text-[#C23262] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="flex-1 min-w-0 min-h-[32px] rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] text-[#C23262] text-[11px] font-bold inline-flex items-center justify-center gap-1 px-2 cursor-pointer disabled:opacity-50"
                           >
                             {isBusy ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                             ) : (
-                              <UserPlus className="w-3 h-3" />
+                              <UserPlus className="w-3 h-3 shrink-0" />
                             )}
-                            <span>Add Friend</span>
+                            <span className="truncate">Add Friend</span>
+                          </button>
+                        )}
+                        {onOpenPeerChat && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPeerChat(peer)}
+                            aria-label={`Message ${displayName}`}
+                            title={`Message ${displayName}`}
+                            className="w-8 h-8 shrink-0 rounded-xl border border-[#F4D0DC] bg-white hover:bg-[#FFF5F8] text-[#EC5A87] flex items-center justify-center cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
@@ -1935,6 +1948,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                               <Lock className="w-2.5 h-2.5" />
                             ) : postPrivacy === 'friends' ? (
                               <Users className="w-2.5 h-2.5" />
+                            ) : postPrivacy === 'contacts' ? (
+                              <UserCheck className="w-2.5 h-2.5" />
                             ) : (
                               <Globe className="w-2.5 h-2.5" />
                             )}
@@ -2719,9 +2734,10 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
 
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {(
                       [
+                        { id: 'public', label: 'Public', icon: Globe },
                         { id: 'friends', label: 'Friends Only', icon: Users },
                         { id: 'contacts', label: 'Contacts', icon: UserCheck },
                         { id: 'only_me', label: 'Only Me', icon: Lock },
@@ -2734,7 +2750,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                           type="button"
                           disabled={Boolean(postBusyStage)}
                           onClick={() => setDraftPrivacy(opt.id)}
-                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                          className={`min-h-[36px] rounded-full border px-2.5 flex items-center justify-center gap-1.5 text-[11px] font-bold cursor-pointer ${
                             draftPrivacy === opt.id
                               ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
                               : 'border-[#E5E7EB] bg-white text-[#54656f]'
@@ -2897,9 +2913,10 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
               <div className="p-4 space-y-3 overflow-y-auto">
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold text-[#54656f]">Post Privacy</div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {(
                       [
+                        { id: 'public', label: 'Public', icon: Globe },
                         { id: 'friends', label: 'Friends Only', icon: Users },
                         { id: 'contacts', label: 'Contacts', icon: UserCheck },
                         { id: 'only_me', label: 'Only Me', icon: Lock },
@@ -2911,7 +2928,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                           key={`edit-priv-${opt.id}`}
                           type="button"
                           onClick={() => setEditPostPrivacy(opt.id)}
-                          className={`min-h-[38px] rounded-xl border px-2 flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer ${
+                          className={`min-h-[36px] rounded-full border px-2.5 flex items-center justify-center gap-1.5 text-[11px] font-bold cursor-pointer ${
                             editPostPrivacy === opt.id
                               ? 'border-[#0F4C5C] bg-[#F0FDFA] text-[#0F4C5C]'
                               : 'border-[#E5E7EB] bg-white text-[#54656f]'
@@ -3704,9 +3721,10 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                                         setFriendsModalOpen(false);
                                         onOpenPeerChat(peer);
                                       }}
-                                      className="min-h-[36px] rounded-xl bg-[#EC5A87] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer"
+                                      className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-[#EC5A87] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer"
                                     >
-                                      Chat
+                                      <MessageSquare className="w-3.5 h-3.5" />
+                                      <span>Message</span>
                                     </button>
                                   )}
                                   {conn && onCancelOrRemoveFriend && (

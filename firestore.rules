@@ -681,7 +681,7 @@ service cloud.firestore {
         && data.kind in ['text', 'photo', 'reel']
         && data.text is string && data.text.size() <= 3000
         && (data.kind != 'text' || data.text.size() >= 1)
-        && (!('privacy' in data) || data.privacy in ['friends', 'contacts', 'only_me'])
+        && (!('privacy' in data) || data.privacy in ['public', 'friends', 'contacts', 'only_me'])
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 1000 && data.mediaUrl.matches('^https://.*')))
         && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
         && (!(data.kind in ['photo', 'reel']) || ('mediaUrl' in data && 'mediaType' in data))

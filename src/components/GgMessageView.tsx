@@ -3475,6 +3475,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const handleOpenDirectChat = useCallback(
     async (peer: CustomerChatPeer) => {
       if (!loggedInCustomer || peer.id === loggedInCustomer.id) return;
+      if (twoWayBlockedIdSet.has(peer.id)) {
+        setChatToast(`Messaging is unavailable because ${peer.name} is blocked.`);
+        return;
+      }
       if (peer.isDemo || isDemoEntityId(peer.id)) {
         setChatToast(
           `Chat will be available once ${peer.name} accepts your friend request.`
@@ -3484,6 +3488,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       void unlockGgAudio();
       playGgMessageTapSound();
       setChatError('');
+      setBottomTab('chats');
+      setSearchText('');
       setInboxSubView('main');
       setActivePeerOverride(peer);
 
@@ -3514,7 +3520,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         setChatError(formatApiError(err, 'Could not open conversation.'));
       }
     },
-    [loggedInCustomer, threads]
+    [loggedInCustomer, threads, twoWayBlockedIdSet]
   );
 
   const persistSyncedContacts = useCallback(
@@ -7216,6 +7222,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     notifications={ggNotifications}
                     blockedIds={twoWayBlockedIdSet}
                     acceptedFriendIds={acceptedFriendIds}
+                    savedContactIds={savedContactPeerIds}
                     busyPeerId={connectionBusyPeerId}
                     exactPhoneSearchStatus={exactPhoneSearchStatus}
                     exactPhoneMatchPeer={exactPhoneMatchPeer}
@@ -8756,10 +8763,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               if (p.authorId !== activePeer.id) return false;
                               const priv = p.privacy || 'contacts';
                               if (priv === 'only_me') return false;
+                              if (priv === 'public') return true;
                               if (priv === 'friends') {
                                 return acceptedFriendIds.has(activePeer.id);
                               }
-                              return true;
+                              return (
+                                Boolean(p.isDemo) ||
+                                isSavedPhone ||
+                                acceptedFriendIds.has(activePeer.id)
+                              );
                             });
                         return (
                           <>
@@ -10155,8 +10167,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                       if (p.authorId !== peer.id) return false;
                       const priv = p.privacy || 'contacts';
                       if (priv === 'only_me') return false;
+                      if (priv === 'public') return true;
                       if (priv === 'friends') return acceptedFriendIds.has(peer.id);
-                      return true;
+                      return (
+                        Boolean(p.isDemo) ||
+                        isSavedContact ||
+                        acceptedFriendIds.has(peer.id)
+                      );
                     });
 
                 return (

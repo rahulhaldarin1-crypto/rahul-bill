@@ -676,7 +676,7 @@ export function getDemoFeedPostsPage(params: {
       demoGender: author.demoGender,
       kind,
       text: caption,
-      privacy: 'contacts',
+      privacy: seq % 2 === 0 ? 'public' : 'contacts',
       mediaUrl,
       mediaType: mediaUrl ? 'image' : undefined,
       likedByIds: [likerA.id, likerB.id],

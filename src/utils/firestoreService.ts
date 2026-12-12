@@ -11638,6 +11638,7 @@ export const firestoreService = {
     const cleanText = String(payload.text || '').trim().slice(0, 3000);
     const cleanMediaUrl = payload.mediaUrl ? String(payload.mediaUrl).trim() : '';
     const cleanPrivacy: GgFeedPostPrivacy =
+      payload.privacy === 'public' ||
       payload.privacy === 'friends' ||
       payload.privacy === 'only_me' ||
       payload.privacy === 'contacts'
@@ -11725,7 +11726,8 @@ export const firestoreService = {
       }
       const nextPrivacy: GgFeedPostPrivacy | undefined =
         payload.privacy !== undefined
-          ? payload.privacy === 'friends' ||
+          ? payload.privacy === 'public' ||
+            payload.privacy === 'friends' ||
             payload.privacy === 'only_me' ||
             payload.privacy === 'contacts'
             ? payload.privacy
@@ -11767,11 +11769,6 @@ export const firestoreService = {
       )
     ).slice(0, 300);
 
-    if (cleanIds.length === 0) {
-      onPosts([]);
-      return () => undefined;
-    }
-
     const allowedSet = new Set(cleanIds);
     const chunks: string[][] = [];
     for (let i = 0; i < cleanIds.length; i += 30) {
@@ -11779,13 +11776,19 @@ export const firestoreService = {
     }
 
     const chunkBuckets = new Map<number, GgFeedPost[]>();
+    let publicBucket: GgFeedPost[] = [];
     const emitMerged = () => {
       const byId = new Map<string, GgFeedPost>();
       for (const bucket of chunkBuckets.values()) {
         for (const p of bucket) {
-          if (p?.id && p.authorId && allowedSet.has(p.authorId)) {
+          if (p?.id && p.authorId && (allowedSet.has(p.authorId) || p.privacy === 'public')) {
             byId.set(p.id, p);
           }
+        }
+      }
+      for (const p of publicBucket) {
+        if (p?.id && p.authorId && p.privacy === 'public') {
+          byId.set(p.id, p);
         }
       }
       onPosts(sortDescByCreated(Array.from(byId.values())));
@@ -11820,8 +11823,33 @@ export const firestoreService = {
       )
     );
 
+    const unsubPublic = onSnapshot(
+      query(
+        collection(db, GG_FEED_POSTS_COL),
+        where('privacy', '==', 'public'),
+        limit(60)
+      ),
+      (snap) => {
+        publicBucket = snap.docs.map((d) => d.data() as GgFeedPost);
+        emitMerged();
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          publicBucket = [];
+          emitMerged();
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.LIST, GG_FEED_POSTS_COL);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+
     return () => {
       for (const unsub of unsubs) unsub();
+      unsubPublic();
     };
   },
 
