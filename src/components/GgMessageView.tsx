@@ -110,6 +110,7 @@ import {
   getDemoProfileById,
   isDemoEntityId,
 } from '../utils/ggDemoPool';
+import { buildGgChatThreadId } from '../utils/firestoreService';
 import {
   closeGgIncomingCallNotification,
   closeGgIncomingMessageNotification,
@@ -386,6 +387,10 @@ function formatDurationClock(totalSec: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function isDemoThreadId(threadId?: string | null): boolean {
+  return Boolean(threadId && threadId.startsWith('demo-'));
 }
 
 function getPeerFromThread(
@@ -714,6 +719,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const [chatToast, setChatToast] = useState('');
 
   const [threads, setThreads] = useState<GgChatThread[]>([]);
+  const [demoThreads, setDemoThreads] = useState<GgChatThread[]>([]);
+  const [demoMessagesByThread, setDemoMessagesByThread] = useState<
+    Record<string, GgChatMessage[]>
+  >({});
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [directoryPeers, setDirectoryPeers] = useState<CustomerChatPeer[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
@@ -832,6 +841,9 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   const seenActiveMessageIdsRef = useRef<Set<string>>(new Set());
   const lastCallAttemptRef = useRef<{ mode: GgCallMode; peer: CustomerChatPeer } | null>(null);
   const handledDeepLinkRef = useRef(false);
+  const pendingDirectChatPeerIdRef = useRef<string | null>(null);
+  const demoMessagesByThreadRef = useRef<Record<string, GgChatMessage[]>>({});
+  demoMessagesByThreadRef.current = demoMessagesByThread;
 
   // Voice Note MediaRecorder Refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -1152,11 +1164,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     [acceptedFriendIds]
   );
 
+  const allThreads = useMemo<GgChatThread[]>(() => {
+    const merged = demoModeEnabled ? [...threads, ...demoThreads] : [...threads];
+    return merged.sort((a, b) =>
+      String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    );
+  }, [threads, demoThreads, demoModeEnabled]);
+
   const blockedPeersForModal = useMemo<CustomerChatPeer[]>(() => {
     return twoWayBlockedIdsList.map((id) => {
       const cached = directoryById.get(id);
       if (cached) return sanitizePeerForInspect(cached);
-      const fromThread = threads.find(
+      const fromThread = allThreads.find(
         (t) => t.participantAId === id || t.participantBId === id
       );
       if (fromThread) {
@@ -1166,11 +1185,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
       return { id, name: 'Blocked User' };
     });
-  }, [twoWayBlockedIdsList, directoryById, threads, myId, sanitizePeerForInspect]);
+  }, [twoWayBlockedIdsList, directoryById, allThreads, myId, sanitizePeerForInspect]);
 
   const activeThread = useMemo(
-    () => threads.find((t) => t.id === activeThreadId) || null,
-    [threads, activeThreadId]
+    () => allThreads.find((t) => t.id === activeThreadId) || null,
+    [allThreads, activeThreadId]
   );
 
   const activePeer = useMemo<CustomerChatPeer | null>(() => {
@@ -1188,15 +1207,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           : null;
     if (!basePeer) return null;
     if (liveActivePeerPatch && liveActivePeerPatch.id === basePeer.id) {
-      return {
+      return sanitizePeerForInspect({
         ...basePeer,
         ...liveActivePeerPatch,
         savedContactName:
           basePeer.savedContactName || liveActivePeerPatch.savedContactName,
-      };
+      });
     }
-    return basePeer;
-  }, [activeThread, activePeerOverride, myId, directoryById, liveActivePeerPatch]);
+    return sanitizePeerForInspect(basePeer);
+  }, [activeThread, activePeerOverride, myId, directoryById, liveActivePeerPatch, sanitizePeerForInspect]);
 
   const activeIncomingRing = useMemo(() => {
     if (activeCall || callPhase !== 'idle') return null;
@@ -1583,7 +1602,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   // Real-time single-peer listener for currently open chat screen header & profile
   const activePeerIdForSub = activePeer?.id || '';
   useEffect(() => {
-    if (!myId || !activePeerIdForSub) {
+    if (!myId || !activePeerIdForSub || isDemoEntityId(activePeerIdForSub)) {
       setLiveActivePeerPatch(null);
       return undefined;
     }
@@ -1605,6 +1624,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setExactPhoneSearchStatus('idle');
       setLiveActivePeerPatch(null);
       setThreads([]);
+      setDemoThreads([]);
+      setDemoMessagesByThread({});
       setConnections([]);
       setCallHistory([]);
       setStarredMessages([]);
@@ -1641,6 +1662,24 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       );
     } catch {
       setDeviceContacts([]);
+    }
+    try {
+      const rawDemoThreads = window.localStorage.getItem(`gg_demo_threads_${myId}`);
+      setDemoThreads(
+        rawDemoThreads ? (JSON.parse(rawDemoThreads) as GgChatThread[]) : []
+      );
+    } catch {
+      setDemoThreads([]);
+    }
+    try {
+      const rawDemoMsgs = window.localStorage.getItem(`gg_demo_messages_${myId}`);
+      setDemoMessagesByThread(
+        rawDemoMsgs
+          ? (JSON.parse(rawDemoMsgs) as Record<string, GgChatMessage[]>)
+          : {}
+      );
+    } catch {
+      setDemoMessagesByThread({});
     }
   }, [myId]);
 
@@ -1831,6 +1870,12 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setMessages([]);
       return;
     }
+    if (isDemoThreadId(activeThreadId)) {
+      const localList = demoMessagesByThreadRef.current[activeThreadId] || [];
+      setMessages(localList);
+      setMessagesLoading(false);
+      return;
+    }
     setMessagesLoading(true);
     const unsub = api.subscribeGgChatMessages(
       activeThreadId,
@@ -1870,9 +1915,14 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     return () => unsub();
   }, [activeThreadId, myId, userPrefs.mutedPeerIds, twoWayBlockedIdSet]);
 
+  useEffect(() => {
+    if (!activeThreadId || !isDemoThreadId(activeThreadId)) return;
+    setMessages(demoMessagesByThread[activeThreadId] || []);
+  }, [activeThreadId, demoMessagesByThread]);
+
   // Clear unread counter when new messages arrive in active thread
   useEffect(() => {
-    if (!activeThread || !myId) return;
+    if (!activeThread || !myId || isDemoThreadId(activeThread.id)) return;
     const unread = Number(activeThread.unreadCountByUser?.[myId]) || 0;
     if (unread > 0) {
       void api.markGgChatThreadRead(activeThread.id, myId);
@@ -2948,6 +2998,154 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     [cleanupCallResources, drainPendingRemoteIce, logCallInThread]
   );
 
+  const closeAllInboxModals = useCallback(() => {
+    setQrModalOpen(false);
+    setFeaturePanelKey(null);
+    setOverflowMenuOpen(false);
+    setShowContactFallback(false);
+    setPhoneAuthOpen(false);
+    setBatterySetupModalOpen(false);
+    setFeedOverlaysCloseSignal((n) => n + 1);
+    setInspectedPeer(null);
+    setConfirmRemoveInspectedConnId(null);
+    setConfirmBlockInspectedPeer(false);
+    setCameraDraftMedia(null);
+  }, []);
+
+  const closeAllChatModals = useCallback(() => {
+    setChatMenuMoreOpen(false);
+    setChatMenuOpen(false);
+    setContactProfileOpen(false);
+    setChatSearchOpen(false);
+    setChatSearchQuery('');
+    setChatMediaDrawerOpen(false);
+    setChatThemeModalOpen(false);
+    setReportModalOpen(false);
+    setCameraDraftMedia(null);
+  }, []);
+
+  const persistDemoThreadsList = useCallback(
+    (updater: (prev: GgChatThread[]) => GgChatThread[]) => {
+      setDemoThreads((prev) => {
+        const next = updater(prev);
+        if (myId && typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(
+              `gg_demo_threads_${myId}`,
+              JSON.stringify(next.slice(0, 60))
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return next;
+      });
+    },
+    [myId]
+  );
+
+  const persistDemoMessagesMap = useCallback(
+    (
+      updater: (
+        prev: Record<string, GgChatMessage[]>
+      ) => Record<string, GgChatMessage[]>
+    ) => {
+      setDemoMessagesByThread((prev) => {
+        const next = updater(prev);
+        if (myId && typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(
+              `gg_demo_messages_${myId}`,
+              JSON.stringify(next)
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return next;
+      });
+    },
+    [myId]
+  );
+
+  const getOrCreateLocalDemoThread = useCallback(
+    (peer: CustomerChatPeer): GgChatThread => {
+      const senderId = loggedInCustomer?.id || myId;
+      const demoThreadId = `demo-${buildGgChatThreadId(senderId, peer.id)}`;
+      const existing = demoThreads.find((t) => t.id === demoThreadId);
+      if (existing) return existing;
+
+      const sortedPair = [
+        {
+          id: senderId,
+          name: loggedInCustomer?.name || 'Customer',
+          avatar: loggedInCustomer?.profilePhotoDataUrl,
+        },
+        {
+          id: peer.id,
+          name: peer.savedContactName || peer.name || 'Customer',
+          avatar: peer.profilePhotoDataUrl,
+        },
+      ].sort((a, b) => a.id.localeCompare(b.id));
+      const nowIso = new Date().toISOString();
+      const created: GgChatThread = {
+        id: demoThreadId,
+        participantIds: [sortedPair[0].id, sortedPair[1].id],
+        participantAId: sortedPair[0].id,
+        participantAName: sortedPair[0].name,
+        participantAAvatar: sortedPair[0].avatar,
+        participantBId: sortedPair[1].id,
+        participantBName: sortedPair[1].name,
+        participantBAvatar: sortedPair[1].avatar,
+        lastMessageText: '',
+        lastMessageType: 'text',
+        lastSenderId: senderId,
+        unreadCountByUser: {
+          [sortedPair[0].id]: 0,
+          [sortedPair[1].id]: 0,
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      persistDemoThreadsList((prev) =>
+        prev.some((t) => t.id === demoThreadId) ? prev : [created, ...prev]
+      );
+      return created;
+    },
+    [
+      loggedInCustomer?.id,
+      loggedInCustomer?.name,
+      loggedInCustomer?.profilePhotoDataUrl,
+      myId,
+      demoThreads,
+      persistDemoThreadsList,
+    ]
+  );
+
+  const upsertRealThreadAndMessage = useCallback(
+    (updatedThread: GgChatThread, sentMessage?: GgChatMessage) => {
+      setThreads((prev) => {
+        const idx = prev.findIndex((t) => t.id === updatedThread.id);
+        const next =
+          idx >= 0
+            ? prev.map((t, i) => (i === idx ? updatedThread : t))
+            : [updatedThread, ...prev];
+        return [...next].sort((a, b) =>
+          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+        );
+      });
+      if (sentMessage) {
+        seenActiveMessageIdsRef.current.add(sentMessage.id);
+        setMessages((prev) =>
+          prev.some((m) => m.id === sentMessage.id)
+            ? prev
+            : [...prev, sentMessage]
+        );
+      }
+    },
+    []
+  );
+
   const startOutgoingCall = async (
     mode: GgCallMode,
     explicitPeer?: CustomerChatPeer
@@ -2966,9 +3164,44 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setCallError(`Calls are blocked between you and ${targetPeer.name}.`);
       return;
     }
+    if (explicitPeer) {
+      const safeExplicitPeer = sanitizePeerForInspect(explicitPeer);
+      closeAllInboxModals();
+      closeAllChatModals();
+      setBottomTab('chats');
+      setSidebarTab('chats');
+      setChatFilter('all');
+      setSearchText('');
+      setActivePeerOverride(safeExplicitPeer);
+      setInboxSubView('main');
+      pendingDirectChatPeerIdRef.current = safeExplicitPeer.id;
+
+      if (safeExplicitPeer.isDemo || isDemoEntityId(safeExplicitPeer.id)) {
+        const demoThread = getOrCreateLocalDemoThread(safeExplicitPeer);
+        setActiveThreadId(demoThread.id);
+        setMessages(demoMessagesByThreadRef.current[demoThread.id] || []);
+        setMessagesLoading(false);
+      } else {
+        const matchedExistingThread = allThreads.find(
+          (t) =>
+            !isDemoThreadId(t.id) &&
+            ((t.participantAId === loggedInCustomer.id &&
+              t.participantBId === safeExplicitPeer.id) ||
+              (t.participantBId === loggedInCustomer.id &&
+                t.participantAId === safeExplicitPeer.id))
+        );
+        if (matchedExistingThread) {
+          setActiveThreadId(matchedExistingThread.id);
+        } else {
+          setActiveThreadId(null);
+          setMessages([]);
+        }
+      }
+    }
+
     if (targetPeer.isDemo || isDemoEntityId(targetPeer.id)) {
       setChatToast(
-        `${mode === 'video' ? 'Video' : 'Voice'} calls are available once ${targetPeer.name} accepts your friend request.`
+        `Live ${mode === 'video' ? 'video' : 'audio'} calls are available with registered GG MESSAGE users. ${targetPeer.name} is a demo profile.`
       );
       return;
     }
@@ -2978,11 +3211,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     activeCallGenerationRef.current = generation;
 
     lastCallAttemptRef.current = { mode, peer: targetPeer };
-
-    if (explicitPeer) {
-      setActivePeerOverride(explicitPeer);
-      setInboxSubView('main');
-    }
 
     void unlockGgAudio();
     const btAvailNow = isNativeBluetoothAvailable();
@@ -3013,6 +3241,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
       const matchingThread =
         (activeThread &&
+          !isDemoThreadId(activeThread.id) &&
           (activeThread.participantAId === targetPeer.id ||
             activeThread.participantBId === targetPeer.id) &&
           activeThread) ||
@@ -3028,6 +3257,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         localStream.getTracks().forEach((t) => t.stop());
         return;
       }
+      upsertRealThreadAndMessage(matchingThread);
       setActiveThreadId(matchingThread.id);
       const thread = matchingThread;
 
@@ -3539,31 +3769,58 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const handleOpenDirectChat = useCallback(
     async (peer: CustomerChatPeer) => {
-      if (!loggedInCustomer || peer.id === loggedInCustomer.id) return;
+      if (!loggedInCustomer || !peer?.id || peer.id === loggedInCustomer.id) {
+        return;
+      }
       if (twoWayBlockedIdSet.has(peer.id)) {
         setChatToast(`Messaging is unavailable because ${peer.name} is blocked.`);
         return;
       }
-      if (peer.isDemo || isDemoEntityId(peer.id)) {
-        setChatToast(
-          `Chat will be available once ${peer.name} accepts your friend request.`
-        );
+      const isDemoPeer = Boolean(peer.isDemo || isDemoEntityId(peer.id));
+      if (isDemoPeer && !demoModeEnabled) {
+        setChatToast('Demo profiles are currently turned off.');
         return;
       }
+
       void unlockGgAudio();
       playGgMessageTapSound();
+      closeAllInboxModals();
+      closeAllChatModals();
+
+      const safePeer = sanitizePeerForInspect(peer);
+      setKnownPeersMap((prev) => ({
+        ...prev,
+        [safePeer.id]: {
+          ...(prev[safePeer.id] || {}),
+          ...safePeer,
+          savedContactName:
+            prev[safePeer.id]?.savedContactName || safePeer.savedContactName,
+        },
+      }));
+
       setChatError('');
       setBottomTab('chats');
+      setSidebarTab('chats');
+      setChatFilter('all');
       setSearchText('');
       setInboxSubView('main');
-      setActivePeerOverride(peer);
+      setActivePeerOverride(safePeer);
+      pendingDirectChatPeerIdRef.current = safePeer.id;
+
+      if (isDemoPeer) {
+        const demoThread = getOrCreateLocalDemoThread(safePeer);
+        setActiveThreadId(demoThread.id);
+        setMessages(demoMessagesByThreadRef.current[demoThread.id] || []);
+        setMessagesLoading(false);
+        return;
+      }
 
       const existingThread = threads.find(
         (t) =>
           (t.participantAId === loggedInCustomer.id &&
-            t.participantBId === peer.id) ||
+            t.participantBId === safePeer.id) ||
           (t.participantBId === loggedInCustomer.id &&
-            t.participantAId === peer.id)
+            t.participantAId === safePeer.id)
       );
       if (existingThread) {
         setActiveThreadId(existingThread.id);
@@ -3571,6 +3828,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
 
       setActiveThreadId(null);
+      setMessages([]);
       try {
         const thread = await api.getOrCreateGgChatThread(
           {
@@ -3578,14 +3836,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             name: loggedInCustomer.name,
             profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
           },
-          peer
+          safePeer
         );
-        setActiveThreadId(thread.id);
+        upsertRealThreadAndMessage(thread);
+        if (pendingDirectChatPeerIdRef.current === safePeer.id) {
+          setActiveThreadId(thread.id);
+        }
       } catch (err) {
-        setChatError(formatApiError(err, 'Could not open conversation.'));
+        if (pendingDirectChatPeerIdRef.current === safePeer.id) {
+          setChatError(formatApiError(err, 'Could not open conversation.'));
+        }
       }
     },
-    [loggedInCustomer, threads, twoWayBlockedIdSet]
+    [
+      loggedInCustomer,
+      threads,
+      twoWayBlockedIdSet,
+      demoModeEnabled,
+      closeAllInboxModals,
+      closeAllChatModals,
+      sanitizePeerForInspect,
+      getOrCreateLocalDemoThread,
+      upsertRealThreadAndMessage,
+    ]
   );
 
   const persistSyncedContacts = useCallback(
@@ -4060,16 +4333,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         return;
       }
 
-      const thread =
-        activeThread ||
-        (await api.getOrCreateGgChatThread(
-          {
-            id: loggedInCustomer.id,
-            name: loggedInCustomer.name,
-            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-          },
-          activePeer
-        ));
+      const isDemoPeer = Boolean(activePeer.isDemo || isDemoEntityId(activePeer.id));
+      const thread = isDemoPeer
+        ? getOrCreateLocalDemoThread(activePeer)
+        : activeThread ||
+          (await api.getOrCreateGgChatThread(
+            {
+              id: loggedInCustomer.id,
+              name: loggedInCustomer.name,
+              profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+            },
+            activePeer
+          ));
       setActiveThreadId(thread.id);
 
       const mime = blob.type || 'audio/webm';
@@ -4093,22 +4368,59 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         onProgress: (pct) => setUploadProgress(pct),
       });
 
-      await api.sendGgChatMessage({
-        threadId: thread.id,
-        sender: {
-          id: loggedInCustomer.id,
-          name: loggedInCustomer.name,
-          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-        },
-        receiver: activePeer,
-        type: 'audio',
-        text: `Voice message · ${formatDurationClock(elapsedSec)}`,
-        mediaUrl: record.secureUrl,
-        mediaType: 'video',
-        cloudinaryPublicId: record.publicId,
-        callMode: 'audio',
-        callDurationSec: elapsedSec,
-      });
+      if (isDemoPeer) {
+        const nowIso = new Date().toISOString();
+        const previewText = `Voice message (${formatDurationClock(elapsedSec)})`;
+        const demoMsg: GgChatMessage = {
+          id: `demo-msg-${crypto.randomUUID()}`,
+          threadId: thread.id,
+          senderId: loggedInCustomer.id,
+          receiverId: activePeer.id,
+          senderName: loggedInCustomer.name,
+          type: 'video',
+          text: `Voice message · ${formatDurationClock(elapsedSec)}`,
+          mediaUrl: record.secureUrl,
+          mediaType: 'video',
+          cloudinaryPublicId: record.publicId,
+          callMode: 'audio',
+          callDurationSec: elapsedSec,
+          createdAt: nowIso,
+        };
+        const updatedThread: GgChatThread = {
+          ...thread,
+          lastMessageText: previewText,
+          lastMessageType: 'video',
+          lastSenderId: loggedInCustomer.id,
+          updatedAt: nowIso,
+        };
+        persistDemoMessagesMap((prev) => ({
+          ...prev,
+          [thread.id]: [...(prev[thread.id] || []), demoMsg],
+        }));
+        persistDemoThreadsList((prev) => {
+          const rest = prev.filter((t) => t.id !== thread.id);
+          return [updatedThread, ...rest];
+        });
+      } else {
+        const { thread: savedThread, message: savedMsg } =
+          await api.sendGgChatMessage({
+            threadId: thread.id,
+            sender: {
+              id: loggedInCustomer.id,
+              name: loggedInCustomer.name,
+              profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+            },
+            receiver: activePeer,
+            type: 'audio',
+            text: `Voice message · ${formatDurationClock(elapsedSec)}`,
+            mediaUrl: record.secureUrl,
+            mediaType: 'video',
+            cloudinaryPublicId: record.publicId,
+            callMode: 'audio',
+            callDurationSec: elapsedSec,
+          });
+        upsertRealThreadAndMessage(savedThread, savedMsg);
+      }
 
       playGgOutgoingMessageSound();
     } catch (err) {
@@ -4135,13 +4447,15 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     if (target) {
       typingActiveTargetRef.current = null;
       typingLastSentAtRef.current = 0;
-      void api.updateGgThreadTypingStatus(target.threadId, target.userId, false);
+      if (!isDemoThreadId(target.threadId)) {
+        void api.updateGgThreadTypingStatus(target.threadId, target.userId, false);
+      }
     }
   }, []);
 
   const notifyComposerTypingChanged = useCallback(
     (nextText: string) => {
-      if (!myId || !activeThreadId) return;
+      if (!myId || !activeThreadId || isDemoThreadId(activeThreadId)) return;
       if (!nextText.trim()) {
         clearTypingIndicatorNow();
         return;
@@ -4223,20 +4537,55 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setChatError('');
     setSendingMessage(true);
     try {
-      const { thread } = await api.sendGgChatMessage({
-        threadId: activeThreadId || undefined,
-        sender: {
-          id: loggedInCustomer.id,
-          name: loggedInCustomer.name,
-          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-        },
-        receiver: activePeer,
-        type: 'text',
-        text: cleanText,
-      });
-      setActiveThreadId(thread.id);
-      setMessageInput('');
-      playGgOutgoingMessageSound();
+      const isDemoPeer = Boolean(activePeer.isDemo || isDemoEntityId(activePeer.id));
+      if (isDemoPeer) {
+        const thread = getOrCreateLocalDemoThread(activePeer);
+        const nowIso = new Date().toISOString();
+        const demoMsg: GgChatMessage = {
+          id: `demo-msg-${crypto.randomUUID()}`,
+          threadId: thread.id,
+          senderId: loggedInCustomer.id,
+          receiverId: activePeer.id,
+          senderName: loggedInCustomer.name,
+          type: 'text',
+          text: cleanText,
+          createdAt: nowIso,
+        };
+        const updatedThread: GgChatThread = {
+          ...thread,
+          lastMessageText: cleanText.slice(0, 1000),
+          lastMessageType: 'text',
+          lastSenderId: loggedInCustomer.id,
+          updatedAt: nowIso,
+        };
+        persistDemoMessagesMap((prev) => ({
+          ...prev,
+          [thread.id]: [...(prev[thread.id] || []), demoMsg],
+        }));
+        persistDemoThreadsList((prev) => {
+          const rest = prev.filter((t) => t.id !== thread.id);
+          return [updatedThread, ...rest];
+        });
+        setActiveThreadId(thread.id);
+        setMessageInput('');
+        playGgOutgoingMessageSound();
+      } else {
+        const { thread, message: sentMsg } = await api.sendGgChatMessage({
+          threadId: activeThreadId || undefined,
+          sender: {
+            id: loggedInCustomer.id,
+            name: loggedInCustomer.name,
+            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+          },
+          receiver: activePeer,
+          type: 'text',
+          text: cleanText,
+        });
+        upsertRealThreadAndMessage(thread, sentMsg);
+        setActiveThreadId(thread.id);
+        setMessageInput('');
+        playGgOutgoingMessageSound();
+      }
     } catch (err) {
       setChatError(formatApiError(err, 'Could not send message. Please try again.'));
     } finally {
@@ -4261,16 +4610,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setUploadProgress(5);
 
     try {
-      const thread =
-        activeThread ||
-        (await api.getOrCreateGgChatThread(
-          {
-            id: loggedInCustomer.id,
-            name: loggedInCustomer.name,
-            profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-          },
-          activePeer
-        ));
+      const isDemoPeer = Boolean(activePeer.isDemo || isDemoEntityId(activePeer.id));
+      const thread = isDemoPeer
+        ? getOrCreateLocalDemoThread(activePeer)
+        : activeThread ||
+          (await api.getOrCreateGgChatThread(
+            {
+              id: loggedInCustomer.id,
+              name: loggedInCustomer.name,
+              profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+            },
+            activePeer
+          ));
       setActiveThreadId(thread.id);
 
       let fileToUpload = file;
@@ -4295,20 +4646,55 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       });
 
       const caption = messageInput.trim();
-      await api.sendGgChatMessage({
-        threadId: thread.id,
-        sender: {
-          id: loggedInCustomer.id,
-          name: loggedInCustomer.name,
-          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-        },
-        receiver: activePeer,
-        type: record.resourceType,
-        text: caption,
-        mediaUrl: record.secureUrl,
-        mediaType: record.resourceType,
-        cloudinaryPublicId: record.publicId,
-      });
+      if (isDemoPeer) {
+        const nowIso = new Date().toISOString();
+        const demoMsg: GgChatMessage = {
+          id: `demo-msg-${crypto.randomUUID()}`,
+          threadId: thread.id,
+          senderId: loggedInCustomer.id,
+          receiverId: activePeer.id,
+          senderName: loggedInCustomer.name,
+          type: record.resourceType,
+          text: caption,
+          mediaUrl: record.secureUrl,
+          mediaType: record.resourceType,
+          cloudinaryPublicId: record.publicId,
+          createdAt: nowIso,
+        };
+        const updatedThread: GgChatThread = {
+          ...thread,
+          lastMessageText:
+            caption || (record.resourceType === 'video' ? 'Sent a video' : 'Sent a photo'),
+          lastMessageType: record.resourceType,
+          lastSenderId: loggedInCustomer.id,
+          updatedAt: nowIso,
+        };
+        persistDemoMessagesMap((prev) => ({
+          ...prev,
+          [thread.id]: [...(prev[thread.id] || []), demoMsg],
+        }));
+        persistDemoThreadsList((prev) => {
+          const rest = prev.filter((t) => t.id !== thread.id);
+          return [updatedThread, ...rest];
+        });
+      } else {
+        const { thread: savedThread, message: savedMsg } =
+          await api.sendGgChatMessage({
+            threadId: thread.id,
+            sender: {
+              id: loggedInCustomer.id,
+              name: loggedInCustomer.name,
+              profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+            },
+            receiver: activePeer,
+            type: record.resourceType,
+            text: caption,
+            mediaUrl: record.secureUrl,
+            mediaType: record.resourceType,
+            cloudinaryPublicId: record.publicId,
+          });
+        upsertRealThreadAndMessage(savedThread, savedMsg);
+      }
 
       if (caption) {
         setMessageInput('');
@@ -4424,7 +4810,32 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setDeletingMsgId(msg.id);
       setChatError('');
       try {
-        await api.deleteGgChatMessage(msg.threadId, msg.id, myId);
+        if (isDemoThreadId(msg.threadId)) {
+          const remaining = (demoMessagesByThreadRef.current[msg.threadId] || []).filter(
+            (m) => m.id !== msg.id
+          );
+          persistDemoMessagesMap((prev) => ({
+            ...prev,
+            [msg.threadId]: remaining,
+          }));
+          const lastRemaining = remaining[remaining.length - 1];
+          persistDemoThreadsList((prev) =>
+            prev.map((t) =>
+              t.id === msg.threadId
+                ? {
+                    ...t,
+                    lastMessageText: lastRemaining
+                      ? lastRemaining.text ||
+                        (lastRemaining.type === 'video' ? 'Sent a video' : 'Sent a photo')
+                      : '',
+                    updatedAt: lastRemaining?.createdAt || t.updatedAt,
+                  }
+                : t
+            )
+          );
+        } else {
+          await api.deleteGgChatMessage(msg.threadId, msg.id, myId);
+        }
         if (starredMessages.some((item) => item.id === msg.id)) {
           persistStarred(starredMessages.filter((item) => item.id !== msg.id));
         }
@@ -4435,7 +4846,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         setDeletingMsgId(null);
       }
     },
-    [myId, starredMessages, persistStarred]
+    [
+      myId,
+      starredMessages,
+      persistStarred,
+      persistDemoMessagesMap,
+      persistDemoThreadsList,
+    ]
   );
 
   const handleCameraQuickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -4453,14 +4870,18 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setCameraSendingPeerId(peer.id);
     setChatError('');
     try {
-      const thread = await api.getOrCreateGgChatThread(
-        {
-          id: loggedInCustomer.id,
-          name: loggedInCustomer.name,
-          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-        },
-        peer
-      );
+      const safePeer = sanitizePeerForInspect(peer);
+      const isDemoPeer = Boolean(safePeer.isDemo || isDemoEntityId(safePeer.id));
+      const thread = isDemoPeer
+        ? getOrCreateLocalDemoThread(safePeer)
+        : await api.getOrCreateGgChatThread(
+            {
+              id: loggedInCustomer.id,
+              name: loggedInCustomer.name,
+              profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+            },
+            safePeer
+          );
       let fileToUpload = cameraDraftMedia.file;
       if (cameraDraftMedia.type === 'image') {
         const compressedDataUrl = await resizeImageFileToDataUrl(
@@ -4481,23 +4902,59 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         uploadedByUid: loggedInCustomer.id,
         allowedTypes: [cameraDraftMedia.type],
       });
-      await api.sendGgChatMessage({
-        threadId: thread.id,
-        sender: {
-          id: loggedInCustomer.id,
-          name: loggedInCustomer.name,
-          profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
-        },
-        receiver: peer,
-        type: record.resourceType,
-        text: '',
-        mediaUrl: record.secureUrl,
-        mediaType: record.resourceType,
-        cloudinaryPublicId: record.publicId,
-      });
+      if (isDemoPeer) {
+        const nowIso = new Date().toISOString();
+        const demoMsg: GgChatMessage = {
+          id: `demo-msg-${crypto.randomUUID()}`,
+          threadId: thread.id,
+          senderId: loggedInCustomer.id,
+          receiverId: safePeer.id,
+          senderName: loggedInCustomer.name,
+          type: record.resourceType,
+          text: '',
+          mediaUrl: record.secureUrl,
+          mediaType: record.resourceType,
+          cloudinaryPublicId: record.publicId,
+          createdAt: nowIso,
+        };
+        const updatedThread: GgChatThread = {
+          ...thread,
+          lastMessageText:
+            record.resourceType === 'video' ? 'Sent a video' : 'Sent a photo',
+          lastMessageType: record.resourceType,
+          lastSenderId: loggedInCustomer.id,
+          updatedAt: nowIso,
+        };
+        persistDemoMessagesMap((prev) => ({
+          ...prev,
+          [thread.id]: [...(prev[thread.id] || []), demoMsg],
+        }));
+        persistDemoThreadsList((prev) => {
+          const rest = prev.filter((t) => t.id !== thread.id);
+          return [updatedThread, ...rest];
+        });
+      } else {
+        const { thread: savedThread, message: savedMsg } =
+          await api.sendGgChatMessage({
+            threadId: thread.id,
+            sender: {
+              id: loggedInCustomer.id,
+              name: loggedInCustomer.name,
+              profilePhotoDataUrl: loggedInCustomer.profilePhotoDataUrl,
+            },
+            receiver: safePeer,
+            type: record.resourceType,
+            text: '',
+            mediaUrl: record.secureUrl,
+            mediaType: record.resourceType,
+            cloudinaryPublicId: record.publicId,
+          });
+        upsertRealThreadAndMessage(savedThread, savedMsg);
+      }
       playGgOutgoingMessageSound();
       setCameraDraftMedia(null);
-      setActivePeerOverride(peer);
+      setBottomTab('chats');
+      setActivePeerOverride(safePeer);
       setActiveThreadId(thread.id);
       setInboxSubView('main');
     } catch (err) {
@@ -4660,6 +5117,10 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       setInspectedPeer((prev) =>
         prev && (prev.isDemo || isDemoEntityId(prev.id)) ? null : prev
       );
+      setActivePeerOverride((prev) =>
+        prev && (prev.isDemo || isDemoEntityId(prev.id)) ? null : prev
+      );
+      setActiveThreadId((prev) => (isDemoThreadId(prev) ? null : prev));
       return;
     }
 
@@ -4833,7 +5294,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const filteredThreads = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return threads.filter((t) => {
+    return allThreads.filter((t) => {
       if (chatFilter === 'unread') {
         const unread = Number(t.unreadCountByUser?.[myId]) || 0;
         if (unread <= 0) return false;
@@ -4860,7 +5321,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
         t.lastMessageText.toLowerCase().includes(q)
       );
     });
-  }, [threads, chatFilter, searchText, myId, directoryById]);
+  }, [allThreads, chatFilter, searchText, myId, directoryById]);
 
   // Live core-subscriber normalized phone -> registered user lookup (re-matches automatically as new users join Firestore)
   const phoneKeyToLivePeerMap = useMemo(() => {
@@ -5093,11 +5554,11 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const totalUnreadCount = useMemo(() => {
     if (!myId) return 0;
-    return threads.reduce(
+    return allThreads.reduce(
       (sum, t) => sum + Math.max(0, Number(t.unreadCountByUser?.[myId]) || 0),
       0
     );
-  }, [threads, myId]);
+  }, [allThreads, myId]);
 
   // --- Device Back Button & Swipe-Back Navigation ---
   const hasInboxModalOpen =
@@ -5124,31 +5585,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
   const hasNonBaseTab =
     bottomTab !== 'chats' || sidebarTab !== 'chats' || chatFilter !== 'all';
-
-  const closeAllInboxModals = useCallback(() => {
-    setQrModalOpen(false);
-    setFeaturePanelKey(null);
-    setOverflowMenuOpen(false);
-    setShowContactFallback(false);
-    setPhoneAuthOpen(false);
-    setBatterySetupModalOpen(false);
-    setFeedOverlaysCloseSignal((n) => n + 1);
-    setInspectedPeer(null);
-    setConfirmRemoveInspectedConnId(null);
-    setCameraDraftMedia(null);
-  }, []);
-
-  const closeAllChatModals = useCallback(() => {
-    setChatMenuMoreOpen(false);
-    setChatMenuOpen(false);
-    setContactProfileOpen(false);
-    setChatSearchOpen(false);
-    setChatSearchQuery('');
-    setChatMediaDrawerOpen(false);
-    setChatThemeModalOpen(false);
-    setReportModalOpen(false);
-    setCameraDraftMedia(null);
-  }, []);
 
   const currentGgMsgLayer: GgMsgSubLayer = useMemo(() => {
     if (callPhase !== 'idle' && !isCallMinimized) return 'call';
@@ -6920,7 +7356,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                               : 'bg-[#F5F2F4] text-[#64748B] hover:bg-[#FCE7F3]/50'
                           }`}
                         >
-                          All ({threads.length})
+                          All ({allThreads.length})
                         </button>
                         <button
                           type="button"
@@ -7410,6 +7846,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                         })
                       }
                       onToast={(msg) => setChatToast(msg)}
+                      closeOverlaysSignal={feedOverlaysCloseSignal}
                     />
 
                     {/* Quick Tools Grid */}
@@ -7764,7 +8201,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               starredMessages={starredMessages}
               callHistory={callHistory}
               connectedPeers={friendAndSyncedPeers}
-              threads={threads}
+              threads={allThreads}
               onClose={() => setFeaturePanelKey(null)}
               onUpdatePrefs={handleUpdateUserPrefs}
               onToggleSoundsMuted={handleToggleSoundsMuted}
@@ -7851,7 +8288,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 </div>
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#F1F5F9]">
-                {threads.map((thread) => {
+                {allThreads.map((thread) => {
                   const peer = getPeerFromThread(thread, myId, directoryById);
                   const peerOnline = isPeerCurrentlyOnline(peer, presenceNowMs);
                   const peerTyping = isPeerTypingInThread(

@@ -224,6 +224,7 @@ const SENT_MAIL_BOX_DOC = 'sent_mail_box';
 const SENT_MAIL_LOCAL_KEY = 'gg_admin_sent_mail_box_v1';
 
 let demoConfigMemoryCache: { config: GgDemoModeConfig; cachedAt: number } | null = null;
+const inFlightGgThreadCreations = new Map<string, Promise<GgChatThread>>();
 
 function readCachedDemoModeConfig(): { config: GgDemoModeConfig; fresh: boolean } | null {
   const now = Date.now();
@@ -10632,7 +10633,27 @@ export const firestoreService = {
         createdAt: nowIso,
         updatedAt: nowIso,
       });
-      await setDoc(ref, pendingRecord);
+
+      try {
+        await setDoc(ref, pendingRecord);
+      } catch (createErr) {
+        const racedSnap = await getDoc(ref);
+        if (racedSnap.exists()) {
+          const existing = racedSnap.data() as GgConnectionRecord;
+          if (existing.status === 'accepted') {
+            return existing;
+          }
+          const acceptedRaced: GgConnectionRecord = stripUndefinedDeep({
+            ...existing,
+            status: 'accepted' as GgConnectionStatus,
+            respondedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
+          await setDoc(ref, acceptedRaced);
+          return acceptedRaced;
+        }
+        throw createErr;
+      }
 
       const acceptedIso = new Date().toISOString();
       const acceptedRecord: GgConnectionRecord = stripUndefinedDeep({
@@ -10664,9 +10685,9 @@ export const firestoreService = {
     if (myId === peerId) {
       throw new Error('Cannot start a chat with your own account.');
     }
-
-    const conn = await this.ensureDirectGgConnection(currentCustomer, peer);
-    const connId = conn.id;
+    if (isDemoEntityId(peerId)) {
+      throw new Error('Demo chat threads are managed locally.');
+    }
 
     const sortedPair = [
       {
@@ -10682,53 +10703,67 @@ export const firestoreService = {
     ].sort((a, b) => a.id.localeCompare(b.id));
 
     const threadId = buildGgChatThreadId(sortedPair[0].id, sortedPair[1].id);
-    const ref = doc(db, GG_CHAT_THREADS_COL, threadId);
-
-    try {
-      const existingSnap = await getDoc(ref);
-      if (existingSnap.exists()) {
-        const existing = existingSnap.data() as GgChatThread;
-        if (existing.connectionId === connId) {
-          return existing;
-        }
-        const migrated: GgChatThread = stripUndefinedDeep({
-          ...existing,
-          connectionId: connId,
-        });
-        await setDoc(ref, migrated);
-        return migrated;
-      }
-
-      const nowIso = new Date().toISOString();
-      const thread: GgChatThread = stripUndefinedDeep({
-        id: threadId,
-        connectionId: connId,
-        participantIds: [sortedPair[0].id, sortedPair[1].id],
-        participantAId: sortedPair[0].id,
-        participantAName: sortedPair[0].name,
-        participantAAvatar: sortedPair[0].avatar,
-        participantBId: sortedPair[1].id,
-        participantBName: sortedPair[1].name,
-        participantBAvatar: sortedPair[1].avatar,
-        lastMessageText: '',
-        lastMessageType: 'text',
-        lastSenderId: myId,
-        unreadCountByUser: {
-          [sortedPair[0].id]: 0,
-          [sortedPair[1].id]: 0,
-        },
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
-      await setDoc(ref, thread);
-      return thread;
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        OperationType.WRITE,
-        `${GG_CHAT_THREADS_COL}/${threadId}`
-      );
+    const existingInFlight = inFlightGgThreadCreations.get(threadId);
+    if (existingInFlight) {
+      return existingInFlight;
     }
+
+    const run = (async (): Promise<GgChatThread> => {
+      const conn = await this.ensureDirectGgConnection(currentCustomer, peer);
+      const connId = conn.id;
+      const ref = doc(db, GG_CHAT_THREADS_COL, threadId);
+
+      try {
+        const existingSnap = await getDoc(ref);
+        if (existingSnap.exists()) {
+          const existing = existingSnap.data() as GgChatThread;
+          if (existing.connectionId === connId) {
+            return existing;
+          }
+          const migrated: GgChatThread = stripUndefinedDeep({
+            ...existing,
+            connectionId: connId,
+          });
+          await setDoc(ref, migrated);
+          return migrated;
+        }
+
+        const nowIso = new Date().toISOString();
+        const thread: GgChatThread = stripUndefinedDeep({
+          id: threadId,
+          connectionId: connId,
+          participantIds: [sortedPair[0].id, sortedPair[1].id],
+          participantAId: sortedPair[0].id,
+          participantAName: sortedPair[0].name,
+          participantAAvatar: sortedPair[0].avatar,
+          participantBId: sortedPair[1].id,
+          participantBName: sortedPair[1].name,
+          participantBAvatar: sortedPair[1].avatar,
+          lastMessageText: '',
+          lastMessageType: 'text',
+          lastSenderId: myId,
+          unreadCountByUser: {
+            [sortedPair[0].id]: 0,
+            [sortedPair[1].id]: 0,
+          },
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await setDoc(ref, thread);
+        return thread;
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.WRITE,
+          `${GG_CHAT_THREADS_COL}/${threadId}`
+        );
+      }
+    })().finally(() => {
+      inFlightGgThreadCreations.delete(threadId);
+    });
+
+    inFlightGgThreadCreations.set(threadId, run);
+    return run;
   },
 
   subscribeGgChatThreads(

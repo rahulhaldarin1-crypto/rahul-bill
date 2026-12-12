@@ -154,6 +154,7 @@ interface GgToolsProfileHubProps {
     caption?: string;
   }) => void;
   onToast: (message: string) => void;
+  closeOverlaysSignal?: number;
 }
 
 function formatBirthdayDisplay(raw?: string): string {
@@ -230,6 +231,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   onOpenPrivacySettings,
   onOpenMediaLightbox,
   onToast,
+  closeOverlaysSignal = 0,
 }) => {
   const myId = customer.id;
   const isMyKycVerified = Boolean(customer.kycVerified && customer.kycEmail);
@@ -368,6 +370,23 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
     setHometownDraft(customer.hometown || '');
     setDetailsCityDraft(customer.city || '');
   }, [customer]);
+
+  useEffect(() => {
+    if (!closeOverlaysSignal) return;
+    setMenuOpen(false);
+    setProfileMoreModalOpen(false);
+    setKycModalOpen(false);
+    setFriendsModalOpen(false);
+    setProfileSearchOpen(false);
+    setLockLearnMoreOpen(false);
+    setPersonalInfoModalOpen(false);
+    setProfileDetailsModalOpen(false);
+    setAvatarLightboxOpen(false);
+    setComposerOpen(false);
+    setEditingPost(null);
+    setLikesModalPost(null);
+    setCommentsPost(null);
+  }, [closeOverlaysSignal]);
 
   useEffect(() => {
     return () => {
