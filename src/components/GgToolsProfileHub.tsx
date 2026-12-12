@@ -6,6 +6,7 @@ import {
   Cake,
   Camera,
   Check,
+  ChevronRight,
   Clapperboard,
   Clock,
   Copy,
@@ -31,6 +32,7 @@ import {
   Settings,
   Share2,
   Shield,
+  ShieldCheck,
   Smile,
   Trash2,
   UserCheck,
@@ -233,9 +235,11 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const postPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const postReelInputRef = useRef<HTMLInputElement | null>(null);
-  const friendsManagerRef = useRef<HTMLElement | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [profileMoreModalOpen, setProfileMoreModalOpen] = useState(false);
+  const [kycModalOpen, setKycModalOpen] = useState(false);
+  const [friendsModalOpen, setFriendsModalOpen] = useState(false);
   const [profileSearchOpen, setProfileSearchOpen] = useState(false);
   const [profileSearchText, setProfileSearchText] = useState('');
   const [lockLearnMoreOpen, setLockLearnMoreOpen] = useState(false);
@@ -1066,7 +1070,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
   const canPortal = typeof document !== 'undefined';
 
   return (
-    <div className="space-y-3 bg-gradient-to-b from-[#FFF7FA] via-[#FFF4F8] to-[#FFEFF5] pb-4 -mx-1 px-1">
+    <div className="w-full bg-white pb-2">
       {/* Hidden File Pickers */}
       <input
         ref={coverInputRef}
@@ -1097,8 +1101,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         onChange={(e) => void handlePickPostReel(e)}
       />
 
-      {/* PHONE 3 STICKY TOP BAR: <- Name [BlueTick] ... Search | 3-dot Menu */}
-      <header className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 py-2 bg-white/95 backdrop-blur-xs border-b border-[#F4D8E3] flex items-center justify-between gap-2">
+      {/* STICKY TOP BAR: <- Name [BlueTick] ... Search | 3-dot Menu */}
+      <header className="sticky top-0 z-20 px-3 sm:px-4 py-2 bg-white/95 backdrop-blur-xs border-b border-[#F1F5F9] flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           {onBackToChats && (
             <button
@@ -1158,6 +1162,27 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 role="menu"
                 className="absolute right-0 top-11 w-56 rounded-2xl border border-[#F4D0DC] bg-white shadow-xl py-1.5 z-30 text-left"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setKycModalOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-xs font-bold text-[#111b21] hover:bg-[#FFF5F8] flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <ShieldCheck className="w-4 h-4 text-[#1877F2] shrink-0" />
+                    <span className="truncate">KYC Verification</span>
+                  </span>
+                  {isMyKycVerified ? (
+                    <GgVerifiedBlueTick size={13} />
+                  ) : (
+                    <span className="text-[10px] font-bold text-[#B45309] shrink-0">
+                      Waiting
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -1244,7 +1269,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
       </header>
 
       {(profileSearchOpen || profileSearchText.trim().length > 0) && (
-        <div className="rounded-2xl border border-[#F5DCE6] bg-white p-2.5 shadow-2xs">
+        <div className="bg-white px-3.5 sm:px-5 py-2.5 border-b border-[#F1F5F9]">
           <div className="relative">
             <Search className="w-4 h-4 text-[#8E6474] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -1268,10 +1293,10 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         </div>
       )}
 
-      {/* 1. FACEBOOK-STYLE PROFILE HERO CARD (PHONE 3) */}
-      <section className="rounded-2xl border border-[#F5DCE6] bg-white overflow-visible shadow-2xs">
+      {/* 1. FACEBOOK-STYLE FULL-BLEED PROFILE HERO */}
+      <section className="bg-white overflow-visible">
         {/* Cover Photo Banner */}
-        <div className="relative h-36 sm:h-44 rounded-t-2xl overflow-hidden bg-gradient-to-br from-[#FAD0DF] via-[#EFA8C4] to-[#1E3A5F]">
+        <div className="relative h-40 sm:h-52 overflow-hidden bg-gradient-to-br from-[#FAD0DF] via-[#EFA8C4] to-[#1E3A5F]">
           {customer.coverPhotoDataUrl ? (
             <button
               type="button"
@@ -1314,7 +1339,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         </div>
 
         {/* Centered Overlapping Avatar + Floating Thought Bubble */}
-        <div className="px-4 pb-4">
+        <div className="px-4 sm:px-5 pb-4">
           <div className="relative flex flex-col items-center -mt-16 mb-2.5 z-10">
             {/* Floating "What's on your mind?" Bubble */}
             <button
@@ -1365,7 +1390,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 type="button"
                 onClick={() => {
                   setFriendsSubTab('friends');
-                  friendsManagerRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  setFriendsModalOpen(true);
                 }}
                 className="font-semibold text-[#111b21] hover:underline cursor-pointer"
               >
@@ -1430,8 +1455,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setPersonalInfoModalOpen(true)}
-              aria-label="Personal information and profile menu"
+              onClick={() => setProfileMoreModalOpen(true)}
+              aria-label="Profile options and KYC Verification"
               className="min-h-[40px] w-10 rounded-xl bg-[#FCE7EF] hover:bg-[#FAD6E4] text-[#111b21] flex items-center justify-center cursor-pointer shrink-0"
             >
               <MoreHorizontal className="w-4 h-4" />
@@ -1686,10 +1711,17 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
             )}
           </div>
 
-          {/* 4-Column Friends Preview Grid + "See all" (Phone 3) */}
+          {/* 4-Column Friends Preview Grid + "See all" (First Profile View) */}
           <div className="pt-3 border-t border-[#FAF0F4]">
             <div className="flex items-center justify-between gap-2 mb-2.5">
-              <div>
+              <button
+                type="button"
+                onClick={() => {
+                  setFriendsSubTab('friends');
+                  setFriendsModalOpen(true);
+                }}
+                className="text-left hover:opacity-85 cursor-pointer"
+              >
                 <h3 className="text-sm font-bold text-[#111b21]">Friends</h3>
                 <p className="text-[11px] text-[#667781] font-mono-num">
                   {Math.max(friendsCount, visibleFriendsList.length)}{' '}
@@ -1697,12 +1729,12 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                     ? 'friend'
                     : 'friends'}
                 </p>
-              </div>
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setFriendsSubTab('friends');
-                  friendsManagerRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  setFriendsModalOpen(true);
                 }}
                 className="text-xs font-bold text-[#1877F2] hover:underline cursor-pointer"
               >
@@ -1755,305 +1787,8 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
         </div>
       </section>
 
-      {/* 2. KYC EMAIL + OTP VERIFICATION CARD */}
-      <GgEmailKycCard customer={customer} onClientUpdated={onClientUpdated} />
-
-      {/* 2B. FRIENDS LIST & FRIEND REQUEST MANAGEMENT */}
-      <section
-        ref={friendsManagerRef}
-        className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 space-y-3 shadow-2xs"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-[#111b21]">
-              Friends &amp; Friend Requests
-            </h3>
-            <p className="text-[11px] text-[#667781]">
-              Manage accepted friends, incoming requests, and sent requests
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenFriendsTab}
-            className="min-h-[34px] rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] hover:bg-[#FFE5EF] px-2.5 text-[11px] font-bold text-[#C23262] cursor-pointer shrink-0"
-          >
-            Find Friends
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#FCEEF3]">
-          {(
-            [
-              {
-                id: 'friends',
-                label: `Friends (${visibleFriendsList.length})`,
-              },
-              {
-                id: 'received',
-                label: `Received (${incomingFriendRequests.length})`,
-              },
-              {
-                id: 'sent',
-                label: `Sent (${sentFriendRequests.length})`,
-              },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => {
-                setFriendsSubTab(t.id);
-                setConfirmUnfriendId(null);
-              }}
-              className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer truncate ${
-                friendsSubTab === t.id
-                  ? 'bg-white text-[#C23262] shadow-2xs'
-                  : 'text-[#54656f] hover:text-[#111b21]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {friendsSubTab === 'friends' && (
-          visibleFriendsList.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-5 text-center space-y-1.5">
-              <Users className="w-7 h-7 text-[#D98BA6] mx-auto" />
-              <div className="text-xs font-bold text-[#111b21]">No friends yet</div>
-              <p className="text-[11px] text-[#667781]">
-                Send or accept Friend Requests from Feed or search to see friends here.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
-              {visibleFriendsList.map(({ peer, conn }) => {
-                const publicPeer = stripPhoneFieldsForPublic(peer);
-                const busy = busyPeerId === peer.id;
-                const confirming = confirmUnfriendId === peer.id;
-                return (
-                  <div
-                    key={`profile-friend-${peer.id}`}
-                    className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onInspectPeerProfile?.(publicPeer)}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <CustomerAvatar
-                        photoDataUrl={peer.profilePhotoDataUrl}
-                        name={peer.name}
-                        size={40}
-                        showOnlineDot={Boolean(peer.isOnline)}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
-                          <span className="truncate">{peer.name}</span>
-                          {peer.kycVerified && <GgVerifiedBlueTick size={13} />}
-                        </div>
-                        <div className="text-[11px] text-[#667781] truncate">
-                          {[
-                            peer.ggHandle || deriveDefaultGgHandle({ id: peer.id, name: peer.name }),
-                            peer.city,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {!confirming ? (
-                        <>
-                          {onOpenPeerChat && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenPeerChat(peer)}
-                              className="min-h-[36px] rounded-xl bg-[#EC5A87] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer"
-                            >
-                              Chat
-                            </button>
-                          )}
-                          {conn && onCancelOrRemoveFriend && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => setConfirmUnfriendId(peer.id)}
-                              aria-label={`Unfriend ${peer.name}`}
-                              className="min-h-[36px] rounded-xl border border-[#F4D0DC] bg-[#FFF8FA] px-2.5 py-1.5 text-[11px] font-semibold text-[#54656f] hover:text-[#BE123C] hover:border-[#FECDD3] cursor-pointer disabled:opacity-50"
-                            >
-                              <UserMinus className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              if (conn && onCancelOrRemoveFriend) {
-                                onCancelOrRemoveFriend(conn, peer.name);
-                              }
-                              setConfirmUnfriendId(null);
-                            }}
-                            className="min-h-[34px] rounded-lg bg-rose-600 px-2.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
-                          >
-                            Unfriend
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmUnfriendId(null)}
-                            className="min-h-[34px] rounded-lg border border-[#E5E7EB] px-2 text-[11px] font-semibold text-[#54656f] cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )
-        )}
-
-        {friendsSubTab === 'received' && (
-          incomingFriendRequests.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-5 text-center space-y-1">
-              <UserPlus className="w-6 h-6 text-[#D98BA6] mx-auto" />
-              <div className="text-xs font-bold text-[#111b21]">
-                No pending received requests
-              </div>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
-              {incomingFriendRequests.map((req) => {
-                const knownPeer = peersById?.get(req.requesterId);
-                const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
-                  knownPeer || {
-                    id: req.requesterId,
-                    name: req.requesterName,
-                    profilePhotoDataUrl: req.requesterAvatar,
-                  }
-                );
-                const busy = busyPeerId === req.requesterId;
-                return (
-                  <div
-                    key={`recv-${req.id}`}
-                    className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onInspectPeerProfile?.(peer)}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <CustomerAvatar
-                        photoDataUrl={peer.profilePhotoDataUrl}
-                        name={peer.name}
-                        size={38}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
-                          <span className="truncate">{peer.name}</span>
-                          {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
-                        </div>
-                        <div className="text-[11px] text-[#667781] truncate">
-                          Sent you a friend request
-                        </div>
-                      </div>
-                    </button>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          onRespondFriendRequest?.(req, 'accepted', knownPeer || peer)
-                        }
-                        className="min-h-[36px] rounded-xl bg-[#EC5A87] px-3 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer disabled:opacity-50"
-                      >
-                        Accept
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => onRespondFriendRequest?.(req, 'rejected')}
-                        className="min-h-[36px] rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2.5 text-[11px] font-bold text-[#BE123C] cursor-pointer disabled:opacity-50"
-                      >
-                        Decline
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )
-        )}
-
-        {friendsSubTab === 'sent' && (
-          sentFriendRequests.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-5 text-center space-y-1">
-              <Clock className="w-6 h-6 text-[#D98BA6] mx-auto" />
-              <div className="text-xs font-bold text-[#111b21]">
-                No sent requests waiting
-              </div>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
-              {sentFriendRequests.map((req) => {
-                const knownPeer = peersById?.get(req.receiverId);
-                const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
-                  knownPeer || {
-                    id: req.receiverId,
-                    name: req.receiverName,
-                    profilePhotoDataUrl: req.receiverAvatar,
-                  }
-                );
-                const busy = busyPeerId === req.receiverId;
-                return (
-                  <div
-                    key={`sent-${req.id}`}
-                    className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onInspectPeerProfile?.(peer)}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <CustomerAvatar
-                        photoDataUrl={peer.profilePhotoDataUrl}
-                        name={peer.name}
-                        size={38}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
-                          <span className="truncate">{peer.name}</span>
-                          {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
-                        </div>
-                        <div className="text-[11px] text-[#667781] truncate">
-                          Request pending
-                        </div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onCancelOrRemoveFriend?.(req, peer.name)}
-                      className="min-h-[36px] rounded-xl border border-[#F4D0DC] bg-[#FFF8FA] px-3 text-[11px] font-bold text-[#54656f] hover:text-[#BE123C] cursor-pointer disabled:opacity-50 shrink-0"
-                    >
-                      Cancel Request
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )
-        )}
-      </section>
-
-      {/* 3. YOUR POSTS & REELS HUB INSIDE PROFILE */}
-      <section className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 space-y-3 shadow-2xs">
+      {/* YOUR POSTS & REELS HUB INSIDE PROFILE */}
+      <section className="border-t-8 border-[#F5F2F4] bg-white px-4 sm:px-5 pt-4 pb-2 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-[#111b21]">
@@ -2639,11 +2374,22 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                   </button>
                 </form>
 
-                {/* KYC Verification inside Personal Information */}
-                <GgEmailKycCard
-                  customer={customer}
-                  onClientUpdated={onClientUpdated}
-                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPersonalInfoModalOpen(false);
+                    setKycModalOpen(true);
+                  }}
+                  className="w-full rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-[#FFF5F8] px-3.5 py-3 flex items-center justify-between gap-2 text-xs font-bold text-[#111b21] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#1877F2]" />
+                    <span>KYC Verification &amp; Blue Tick</span>
+                  </span>
+                  <span className="text-[11px] text-[#64748B]">
+                    {isMyKycVerified ? 'Verified' : 'Manage'}
+                  </span>
+                </button>
               </div>
             </div>
           </div>,
@@ -3513,6 +3259,642 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                   )}
                 </button>
               </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Profile ... Action Menu Modal (Contains KYC Verification + Profile Options) */}
+      {canPortal &&
+        profileMoreModalOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Profile menu"
+            onClick={() => setProfileMoreModalOpen(false)}
+            className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[85dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-bold text-[#111b21]">
+                    Profile Options
+                  </h3>
+                  <p className="text-[11px] text-[#667781]">
+                    KYC verification, personal details, and account tools
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProfileMoreModalOpen(false)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMoreModalOpen(false);
+                    setKycModalOpen(true);
+                  }}
+                  className="w-full rounded-2xl border border-[#DBEAFE] bg-[#F8FBFF] hover:bg-[#EFF6FF] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-10 h-10 rounded-full bg-[#EFF6FF] text-[#1877F2] flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-5 h-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[#111b21] flex items-center gap-1.5">
+                        <span>KYC Verification</span>
+                        {isMyKycVerified && <GgVerifiedBlueTick size={14} />}
+                      </div>
+                      <div className="text-[11px] text-[#64748B] truncate">
+                        {isMyKycVerified
+                          ? visibleEmailDisplay || 'Blue Tick verified & 2-step protected'
+                          : 'Verify your Gmail to unlock Blue Tick badge'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-lg px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                      isMyKycVerified
+                        ? 'bg-[#DBEAFE] text-[#1D4ED8]'
+                        : 'bg-[#FEF3C7] text-[#B45309]'
+                    }`}
+                  >
+                    {isMyKycVerified ? 'Verified' : 'Verify'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMoreModalOpen(false);
+                    setPersonalInfoModalOpen(true);
+                  }}
+                  className="w-full rounded-2xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-full bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center shrink-0">
+                      <UserCog className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#111b21]">
+                        Personal Information
+                      </div>
+                      <div className="text-[11px] text-[#64748B] truncate">
+                        Phone, address, birthday, and customer ID
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMoreModalOpen(false);
+                    setProfileDetailsModalOpen(true);
+                  }}
+                  className="w-full rounded-2xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-full bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center shrink-0">
+                      <Pencil className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#111b21]">
+                        Profile Details
+                      </div>
+                      <div className="text-[11px] text-[#64748B] truncate">
+                        Bio, handle, school, work &amp; location
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMoreModalOpen(false);
+                    setFriendsSubTab('friends');
+                    setFriendsModalOpen(true);
+                  }}
+                  className="w-full rounded-2xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-full bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center shrink-0">
+                      <Users className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#111b21]">
+                        Friends &amp; Friend Requests
+                      </div>
+                      <div className="text-[11px] text-[#64748B] truncate">
+                        {visibleFriendsList.length} friends · {incomingFriendRequests.length} received · {sentFriendRequests.length} sent
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                </button>
+
+                {onOpenPrivacySettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMoreModalOpen(false);
+                      onOpenPrivacySettings();
+                    }}
+                    className="w-full rounded-2xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-full bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center shrink-0">
+                        <Shield className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111b21]">
+                          Privacy &amp; Visibility
+                        </div>
+                        <div className="text-[11px] text-[#64748B] truncate">
+                          Control who can view your profile info
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                  </button>
+                )}
+
+                {onOpenAppSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMoreModalOpen(false);
+                      onOpenAppSettings();
+                    }}
+                    className="w-full rounded-2xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-full bg-[#FFF0F5] text-[#EC5A87] flex items-center justify-center shrink-0">
+                        <Settings className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111b21]">
+                          App Settings
+                        </div>
+                        <div className="text-[11px] text-[#64748B] truncate">
+                          Chats, notifications, and account preferences
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                  </button>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMoreModalOpen(false);
+                      onOpenQrCard();
+                    }}
+                    className="min-h-[42px] rounded-xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] px-3 text-xs font-semibold text-[#334155] flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4 text-[#EC5A87]" />
+                    <span>My QR Code</span>
+                  </button>
+                  {onOpenQrScanner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMoreModalOpen(false);
+                        onOpenQrScanner();
+                      }}
+                      className="min-h-[42px] rounded-xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] px-3 text-xs font-semibold text-[#334155] flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <ScanLine className="w-4 h-4 text-[#EC5A87]" />
+                      <span>Scan QR</span>
+                    </button>
+                  )}
+                </div>
+
+                {onOpenStoreOrders && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMoreModalOpen(false);
+                      onOpenStoreOrders();
+                    }}
+                    className="w-full min-h-[42px] rounded-xl border border-[#F3E4EC] bg-white hover:bg-[#FFF5F8] px-3.5 text-xs font-semibold text-[#334155] flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Briefcase className="w-4 h-4 text-[#EC5A87]" />
+                    <span>Orders &amp; Bills</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* KYC Verification Modal (Opened from ... Menu) */}
+      {canPortal &&
+        kycModalOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="KYC Verification"
+            onClick={() => setKycModalOpen(false)}
+            className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-lg max-h-[90dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-bold text-[#111b21]">
+                    KYC Verification
+                  </h3>
+                  <p className="text-[11px] text-[#667781]">
+                    Verify your email for Blue Tick &amp; 2-step login protection
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setKycModalOpen(false)}
+                  className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                <GgEmailKycCard
+                  customer={customer}
+                  onClientUpdated={onClientUpdated}
+                />
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Full Friends & Friend Requests Modal (Opened via Friends / "See all") */}
+      {canPortal &&
+        friendsModalOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="All friends and requests"
+            onClick={() => {
+              setFriendsModalOpen(false);
+              setConfirmUnfriendId(null);
+            }}
+            className="fixed inset-0 z-[10012] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-lg max-h-[86dvh] rounded-t-3xl sm:rounded-3xl bg-white border border-[#E5E7EB] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#111b21]">Friends</h3>
+                  <p className="text-[11px] text-[#667781]">
+                    {visibleFriendsList.length}{' '}
+                    {visibleFriendsList.length === 1 ? 'friend' : 'friends'}
+                    {incomingFriendRequests.length > 0
+                      ? ` · ${incomingFriendRequests.length} incoming`
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFriendsModalOpen(false);
+                      onOpenFriendsTab();
+                    }}
+                    className="min-h-[34px] rounded-xl border border-[#F4C4D5] bg-[#FFF4F8] hover:bg-[#FFE5EF] px-2.5 text-[11px] font-bold text-[#C23262] cursor-pointer"
+                  >
+                    Find Friends
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFriendsModalOpen(false);
+                      setConfirmUnfriendId(null);
+                    }}
+                    className="w-9 h-9 rounded-full hover:bg-[#F3F4F6] flex items-center justify-center text-[#54656f] cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="shrink-0 px-4 pt-3 pb-2 border-b border-[#FAF0F4]">
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#FCEEF3]">
+                  {(
+                    [
+                      {
+                        id: 'friends',
+                        label: `Friends (${visibleFriendsList.length})`,
+                      },
+                      {
+                        id: 'received',
+                        label: `Received (${incomingFriendRequests.length})`,
+                      },
+                      {
+                        id: 'sent',
+                        label: `Sent (${sentFriendRequests.length})`,
+                      },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={`modal-tab-${t.id}`}
+                      type="button"
+                      onClick={() => {
+                        setFriendsSubTab(t.id);
+                        setConfirmUnfriendId(null);
+                      }}
+                      className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer truncate ${
+                        friendsSubTab === t.id
+                          ? 'bg-white text-[#C23262] shadow-2xs'
+                          : 'text-[#54656f] hover:text-[#111b21]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                {friendsSubTab === 'friends' && (
+                  visibleFriendsList.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-6 text-center space-y-1.5">
+                      <Users className="w-7 h-7 text-[#D98BA6] mx-auto" />
+                      <div className="text-xs font-bold text-[#111b21]">
+                        No friends yet
+                      </div>
+                      <p className="text-[11px] text-[#667781]">
+                        Send or accept Friend Requests from Feed or search to see friends here.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
+                      {visibleFriendsList.map(({ peer, conn }) => {
+                        const publicPeer = stripPhoneFieldsForPublic(peer);
+                        const busy = busyPeerId === peer.id;
+                        const confirming = confirmUnfriendId === peer.id;
+                        return (
+                          <div
+                            key={`modal-friend-${peer.id}`}
+                            className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFriendsModalOpen(false);
+                                onInspectPeerProfile?.(publicPeer);
+                              }}
+                              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <CustomerAvatar
+                                photoDataUrl={peer.profilePhotoDataUrl}
+                                name={peer.name}
+                                size={42}
+                                showOnlineDot={Boolean(peer.isOnline)}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                                  <span className="truncate">{peer.name}</span>
+                                  {peer.kycVerified && <GgVerifiedBlueTick size={13} />}
+                                </div>
+                                <div className="text-[11px] text-[#667781] truncate">
+                                  {[
+                                    peer.ggHandle ||
+                                      deriveDefaultGgHandle({
+                                        id: peer.id,
+                                        name: peer.name,
+                                      }),
+                                    peer.city,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </div>
+                              </div>
+                            </button>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {!confirming ? (
+                                <>
+                                  {onOpenPeerChat && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFriendsModalOpen(false);
+                                        onOpenPeerChat(peer);
+                                      }}
+                                      className="min-h-[36px] rounded-xl bg-[#EC5A87] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer"
+                                    >
+                                      Chat
+                                    </button>
+                                  )}
+                                  {conn && onCancelOrRemoveFriend && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => setConfirmUnfriendId(peer.id)}
+                                      aria-label={`Unfriend ${peer.name}`}
+                                      className="min-h-[36px] rounded-xl border border-[#F4D0DC] bg-[#FFF8FA] px-2.5 py-1.5 text-[11px] font-semibold text-[#54656f] hover:text-[#BE123C] hover:border-[#FECDD3] cursor-pointer disabled:opacity-50"
+                                    >
+                                      <UserMinus className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      if (conn && onCancelOrRemoveFriend) {
+                                        onCancelOrRemoveFriend(conn, peer.name);
+                                      }
+                                      setConfirmUnfriendId(null);
+                                    }}
+                                    className="min-h-[34px] rounded-lg bg-rose-600 px-2.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
+                                  >
+                                    Unfriend
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmUnfriendId(null)}
+                                    className="min-h-[34px] rounded-lg border border-[#E5E7EB] px-2 text-[11px] font-semibold text-[#54656f] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+
+                {friendsSubTab === 'received' && (
+                  incomingFriendRequests.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-6 text-center space-y-1">
+                      <UserPlus className="w-6 h-6 text-[#D98BA6] mx-auto" />
+                      <div className="text-xs font-bold text-[#111b21]">
+                        No pending received requests
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
+                      {incomingFriendRequests.map((req) => {
+                        const knownPeer = peersById?.get(req.requesterId);
+                        const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
+                          knownPeer || {
+                            id: req.requesterId,
+                            name: req.requesterName,
+                            profilePhotoDataUrl: req.requesterAvatar,
+                          }
+                        );
+                        const busy = busyPeerId === req.requesterId;
+                        return (
+                          <div
+                            key={`modal-recv-${req.id}`}
+                            className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFriendsModalOpen(false);
+                                onInspectPeerProfile?.(peer);
+                              }}
+                              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <CustomerAvatar
+                                photoDataUrl={peer.profilePhotoDataUrl}
+                                name={peer.name}
+                                size={38}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                                  <span className="truncate">{peer.name}</span>
+                                  {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
+                                </div>
+                                <div className="text-[11px] text-[#667781] truncate">
+                                  Sent you a friend request
+                                </div>
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  onRespondFriendRequest?.(
+                                    req,
+                                    'accepted',
+                                    knownPeer || peer
+                                  )
+                                }
+                                className="min-h-[36px] rounded-xl bg-[#EC5A87] px-3 text-[11px] font-bold text-white hover:bg-[#D94674] cursor-pointer disabled:opacity-50"
+                              >
+                                Accept
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => onRespondFriendRequest?.(req, 'rejected')}
+                                className="min-h-[36px] rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-2.5 text-[11px] font-bold text-[#BE123C] cursor-pointer disabled:opacity-50"
+                              >
+                                Decline
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+
+                {friendsSubTab === 'sent' && (
+                  sentFriendRequests.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#F4D0DC] bg-[#FFF8FA] p-6 text-center space-y-1">
+                      <Clock className="w-6 h-6 text-[#D98BA6] mx-auto" />
+                      <div className="text-xs font-bold text-[#111b21]">
+                        No sent requests waiting
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#FAF0F4] rounded-xl border border-[#F5DCE6] overflow-hidden">
+                      {sentFriendRequests.map((req) => {
+                        const knownPeer = peersById?.get(req.receiverId);
+                        const peer: CustomerChatPeer = stripPhoneFieldsForPublic(
+                          knownPeer || {
+                            id: req.receiverId,
+                            name: req.receiverName,
+                            profilePhotoDataUrl: req.receiverAvatar,
+                          }
+                        );
+                        const busy = busyPeerId === req.receiverId;
+                        return (
+                          <div
+                            key={`modal-sent-${req.id}`}
+                            className="px-3 py-2.5 bg-white flex items-center justify-between gap-2"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFriendsModalOpen(false);
+                                onInspectPeerProfile?.(peer);
+                              }}
+                              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <CustomerAvatar
+                                photoDataUrl={peer.profilePhotoDataUrl}
+                                name={peer.name}
+                                size={38}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#111b21] truncate flex items-center gap-1">
+                                  <span className="truncate">{peer.name}</span>
+                                  {peer.kycVerified && <GgVerifiedBlueTick size={12} />}
+                                </div>
+                                <div className="text-[11px] text-[#667781] truncate">
+                                  Request pending
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => onCancelOrRemoveFriend?.(req, peer.name)}
+                              className="min-h-[36px] rounded-xl border border-[#F4D0DC] bg-[#FFF8FA] px-3 text-[11px] font-bold text-[#54656f] hover:text-[#BE123C] cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              Cancel Request
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+              </div>
             </div>
           </div>,
           document.body

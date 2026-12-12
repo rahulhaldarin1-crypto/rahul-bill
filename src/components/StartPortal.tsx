@@ -5093,8 +5093,8 @@ export const StartPortal: React.FC<StartPortalProps> = ({
         className={
           portalView === 'gg-message'
             ? standaloneMessengerOnly
-              ? 'relative z-10 flex-1 min-h-0 max-w-6xl w-full max-w-full mx-auto px-2 sm:px-6 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:pt-3 sm:pb-4 flex flex-col overflow-hidden'
-              : 'relative z-10 flex-1 min-h-0 max-w-6xl w-full max-w-full mx-auto px-2 sm:px-6 pt-2 pb-[calc(68px+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(72px+env(safe-area-inset-bottom))] flex flex-col overflow-hidden'
+              ? 'relative z-10 flex-1 min-h-0 w-full max-w-full flex flex-col overflow-hidden'
+              : 'relative z-10 flex-1 min-h-0 w-full max-w-full pb-[calc(60px+env(safe-area-inset-bottom))] sm:pb-[calc(64px+env(safe-area-inset-bottom))] flex flex-col overflow-hidden'
             : standaloneMessengerOnly
               ? 'relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-8 sm:pt-6 sm:pb-10 space-y-5'
               : 'relative z-10 flex-1 max-w-6xl w-full max-w-full mx-auto px-3 sm:px-6 pt-4 pb-24 sm:pt-6 sm:pb-24 space-y-5'

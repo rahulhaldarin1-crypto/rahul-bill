@@ -6333,7 +6333,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-6xl mx-auto flex-1 min-h-0 h-full flex flex-col gap-2 overflow-hidden">
+    <div className="w-full flex-1 min-h-0 h-full flex flex-col overflow-hidden">
       {/* Hidden quick camera capture / picker input for Screen 1 Camera shortcut */}
       <input
         ref={cameraQuickInputRef}
@@ -6345,9 +6345,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
       {/* Main GG MESSAGE Shell (Screen 1 Inbox / Screen 2 Menu / Screen 3 Settings / Screen 4 Profile) */}
       <div
-        className={`relative flex-1 min-h-0 flex flex-col rounded-2xl sm:rounded-3xl border border-[#E5E7EB] shadow-sm overflow-hidden ${inboxShellSurfaceClass}`}
+        className={`relative flex-1 min-h-0 flex flex-col overflow-hidden ${
+          bottomTab === 'tools' ? 'bg-white' : inboxShellSurfaceClass
+        }`}
       >
-        {userPrefs.appThemePreset === 'custom' && userPrefs.appThemeImageUrl && (
+        {bottomTab !== 'tools' &&
+          userPrefs.appThemePreset === 'custom' &&
+          userPrefs.appThemeImageUrl && (
           <>
             <img
               src={userPrefs.appThemeImageUrl}
@@ -6693,13 +6697,21 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
           </div>
         ) : (
           /* SCREEN 1: WHATSAPP-STYLE INBOX & 4-TAB NAVIGATION */
-          <div className="relative z-10 flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[390px_1fr] overflow-hidden">
+          <div
+            className={`relative z-10 flex-1 min-h-0 grid grid-cols-1 ${
+              bottomTab === 'tools' ? '' : 'md:grid-cols-[390px_1fr]'
+            } overflow-hidden`}
+          >
             {/* Screen 1 Left / Mobile Full-Screen Inbox */}
             <section
-              className={`relative border-r border-[#E5E7EB] flex flex-col h-full min-h-0 overflow-hidden ${
-                userPrefs.appThemePreset === 'custom' && userPrefs.appThemeImageUrl
-                  ? 'bg-white/75'
-                  : 'bg-transparent'
+              className={`relative flex flex-col h-full min-h-0 overflow-hidden ${
+                bottomTab === 'tools'
+                  ? 'bg-white'
+                  : `border-r border-[#E5E7EB] ${
+                      userPrefs.appThemePreset === 'custom' && userPrefs.appThemeImageUrl
+                        ? 'bg-white/75'
+                        : 'bg-transparent'
+                    }`
               }`}
             >
               {/* Screen 1 Top Header (Chat / Calls): Vibrant Blue GG MESSAGE + Camera + ⋮ Menu */}
@@ -7246,7 +7258,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                 )}
 
                 {bottomTab === 'tools' && (
-                  <div className="pb-10 max-w-2xl mx-auto space-y-3.5">
+                  <div className="w-full bg-white pb-10 space-y-3.5">
                     <GgToolsProfileHub
                       key={`tools-hub-${loggedInCustomer.id}`}
                       customer={loggedInCustomer}
@@ -7305,7 +7317,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     />
 
                     {/* Quick Tools Grid */}
-                    <div className="px-3.5 sm:px-4 grid grid-cols-2 gap-2.5">
+                    <div className="border-t-8 border-[#F5F2F4] pt-4 px-4 sm:px-5 grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
                         onClick={() => setFeaturePanelKey('theme')}
@@ -7502,41 +7514,43 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             </section>
 
             {/* Desktop Empty-State Right Pane */}
-            <section
-              className={`hidden md:flex flex-col h-full min-h-0 overflow-hidden ${chatWallpaperClass}`}
-            >
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-                <img
-                  src="/gg-message-logo.png"
-                  alt="GG MESSAGE"
-                  className="w-16 h-16 rounded-full object-cover border border-[#0F4C5C]/20 bg-white shadow-xs"
-                />
-                <div className="space-y-1.5 max-w-sm rounded-2xl bg-white/95 px-6 py-5 border border-black/5 shadow-xs">
-                  <h2 className="text-base font-bold text-[#111b21]">
-                    Select a conversation
-                  </h2>
-                  <p className="text-xs text-[#54656f]">
-                    Choose a chat on the left, tap New Chat to connect with customers, or open Settings to manage your customer profile.
-                  </p>
-                  <div className="pt-2 flex items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setInboxSubView('new-chat')}
-                      className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
-                    >
-                      New Chat
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInboxSubView('settings')}
-                      className="rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2 text-xs font-bold text-[#111b21] cursor-pointer"
-                    >
-                      Settings
-                    </button>
+            {bottomTab !== 'tools' && (
+              <section
+                className={`hidden md:flex flex-col h-full min-h-0 overflow-hidden ${chatWallpaperClass}`}
+              >
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+                  <img
+                    src="/gg-message-logo.png"
+                    alt="GG MESSAGE"
+                    className="w-16 h-16 rounded-full object-cover border border-[#0F4C5C]/20 bg-white shadow-xs"
+                  />
+                  <div className="space-y-1.5 max-w-sm rounded-2xl bg-white/95 px-6 py-5 border border-black/5 shadow-xs">
+                    <h2 className="text-base font-bold text-[#111b21]">
+                      Select a conversation
+                    </h2>
+                    <p className="text-xs text-[#54656f]">
+                      Choose a chat on the left, tap New Chat to connect with customers, or open Settings to manage your customer profile.
+                    </p>
+                    <div className="pt-2 flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setInboxSubView('new-chat')}
+                        className="rounded-xl bg-[#0F4C5C] px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        New Chat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInboxSubView('settings')}
+                        className="rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2 text-xs font-bold text-[#111b21] cursor-pointer"
+                      >
+                        Settings
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </section>
+              </section>
+            )}
           </div>
         )}
       </div>
