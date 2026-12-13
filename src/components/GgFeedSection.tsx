@@ -78,7 +78,7 @@ import {
   uploadAudioToCloudinary,
   uploadMediaToCloudinary,
 } from '../utils/cloudinary';
-import { formatPeerLastSeen } from '../utils/ggPresence';
+import { extractCoreSubscriberDigits, formatPeerLastSeen } from '../utils/ggPresence';
 import { getDemoPostSampleComments, isDemoEntityId } from '../utils/ggDemoPool';
 import { compressVideoFile } from '../utils/videoCompressor';
 import { CustomerAvatar, GgVerifiedBlueTick } from './CustomerAvatar';
@@ -146,6 +146,8 @@ interface GgFeedSectionProps {
   busyPeerId: string | null;
   exactPhoneSearchStatus: 'idle' | 'searching' | 'found' | 'not_found';
   exactPhoneMatchPeer: CustomerChatPeer | null;
+  remoteSearchPeers?: CustomerChatPeer[];
+  remoteSearchLoading?: boolean;
   searchText: string;
   onSearchTextChange?: (value: string) => void;
   totalChatUnreadCount?: number;
@@ -354,6 +356,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
   busyPeerId,
   exactPhoneSearchStatus,
   exactPhoneMatchPeer,
+  remoteSearchPeers = [],
+  remoteSearchLoading = false,
   searchText,
   onSearchTextChange,
   totalChatUnreadCount = 0,
@@ -1045,12 +1049,39 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     const matchesQuery = (peer: CustomerChatPeer): boolean => {
       if (!q) return true;
       const qDigits = q.replace(/\D/g, '');
+      const qCore = extractCoreSubscriberDigits(q);
+      const handleFormatted = formatGgHandle(
+        peer.ggHandle,
+        peer.name,
+        peer.id
+      ).toLowerCase();
+      const qHandleBase = q.replace(/^@+/, '').replace(/\.(gg|top)$/, '');
+      const phoneMatch =
+        (qDigits.length >= 3 || qCore.length >= 3) &&
+        (Boolean(qDigits.length >= 4 && peer.phoneTail?.includes(qDigits.slice(-4))) ||
+          Boolean(qDigits && peer.fullPhone?.replace(/\D/g, '').includes(qDigits)) ||
+          Boolean(
+            qCore &&
+              (extractCoreSubscriberDigits(peer.fullPhone || '') === qCore ||
+                extractCoreSubscriberDigits(peer.normalizedPhone || '') === qCore)
+          ) ||
+          (peer.phoneDigitsList || []).some((d) => {
+            const coreD = extractCoreSubscriberDigits(d);
+            return (
+              (qDigits.length >= 3 && d.includes(qDigits)) ||
+              (qCore.length >= 3 && (coreD === qCore || coreD.includes(qCore)))
+            );
+          }));
       return (
         peer.name.toLowerCase().includes(q) ||
         Boolean(peer.savedContactName?.toLowerCase().includes(q)) ||
         Boolean(peer.ggHandle?.toLowerCase().includes(q)) ||
+        handleFormatted.includes(q) ||
+        (qHandleBase.length >= 2 && handleFormatted.includes(qHandleBase)) ||
+        Boolean(peer.city?.toLowerCase().includes(q)) ||
+        Boolean(peer.state?.toLowerCase().includes(q)) ||
         peer.id.toLowerCase().includes(q) ||
-        Boolean(qDigits.length >= 4 && (peer.phoneTail?.includes(qDigits.slice(-4)) || peer.fullPhone?.includes(qDigits)))
+        phoneMatch
       );
     };
 
@@ -1127,10 +1158,11 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     };
     pushPeer(exactPhoneMatchPeer);
     for (const item of acceptedFriendItems) pushPeer(item.peer);
-    for (const item of incomingFriendRequests) pushPeer(item.peer);
     for (const peer of discoverableContacts) pushPeer(peer);
+    for (const item of incomingFriendRequests) pushPeer(item.peer);
     for (const item of outgoingFriendRequests) pushPeer(item.peer);
     for (const peer of suggestedPeopleList) pushPeer(peer);
+    for (const peer of remoteSearchPeers) pushPeer(peer);
     return list;
   }, [
     searchText,
@@ -1142,6 +1174,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
     discoverableContacts,
     outgoingFriendRequests,
     suggestedPeopleList,
+    remoteSearchPeers,
   ]);
 
   const incomingRequestCount = useMemo(
@@ -2716,12 +2749,12 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 type="button"
                 onClick={() => {
                   setQuickAddMenuOpen(false);
-                  openPostComposerWithMode('reel', true);
+                  setFeedSubTab('videos');
                 }}
                 className="w-full px-3.5 py-2 text-xs font-semibold text-[#111b21] hover:bg-[#FFF5F8] flex items-center gap-2 cursor-pointer"
               >
                 <Clapperboard className="w-4 h-4 text-[#E14D7C]" />
-                <span>Post Reel</span>
+                <span>Reels (Upcoming)</span>
               </button>
               <button
                 type="button"
@@ -2747,7 +2780,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                 type="text"
                 value={searchText}
                 onChange={(e) => onSearchTextChange?.(e.target.value)}
-                placeholder="Search posts, friends, or exact mobile number..."
+                placeholder="Search name, @handle.gg, or mobile number..."
                 className="w-full pl-9 pr-9 py-2 rounded-full border border-[#F2D5E0] bg-[#FFF5F8] text-xs sm:text-sm text-[#111b21] focus:outline-none focus:ring-2 focus:ring-[#EC5A87]/35"
               />
               {searchText && (
@@ -2841,16 +2874,18 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
       <div className="p-2.5 sm:p-3.5 space-y-3 bg-gradient-to-b from-[#FFF7FA] via-[#FFF4F8] to-[#FFEFF5]">
         {feedSubTab !== 'friends' &&
           searchText.trim().length > 0 &&
-          (exactPhoneSearchStatus === 'searching' || searchMatchingPeers.length > 0) && (
+          (exactPhoneSearchStatus === 'searching' ||
+            remoteSearchLoading ||
+            searchMatchingPeers.length > 0) && (
             <section
               aria-label="Matching people and friends"
               className="rounded-2xl border border-[#F4C4D5] bg-white overflow-hidden shadow-2xs"
             >
               <div className="px-3.5 py-2 bg-[#FFF4F8] border-b border-[#F7D7E3] flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[#C23262]">
-                  People &amp; Friends ({searchMatchingPeers.length})
+                  People &amp; Contacts ({searchMatchingPeers.length})
                 </span>
-                {searchMatchingPeers.length > 6 && (
+                {searchMatchingPeers.length > 8 && (
                   <button
                     type="button"
                     onClick={() => setFeedSubTab('friends')}
@@ -2860,20 +2895,25 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                   </button>
                 )}
               </div>
-              {exactPhoneSearchStatus === 'searching' && (
+              {(exactPhoneSearchStatus === 'searching' || remoteSearchLoading) && (
                 <div className="px-3.5 py-2.5 flex items-center gap-2 text-xs text-[#54656f] border-b border-[#FAF0F4]">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#EC5A87]" />
-                  <span>Checking exact phone number...</span>
+                  <span>Searching contacts, @handles &amp; accounts...</span>
                 </div>
               )}
               <div className="divide-y divide-[#FAF0F4]">
-                {searchMatchingPeers.slice(0, 6).map((peer) => {
+                {searchMatchingPeers.slice(0, 8).map((peer) => {
                   const displayName = peer.savedContactName || peer.name;
                   const safeInspectPeer =
                     peer.isSavedContact || savedContactIds?.has(peer.id)
                       ? peer
                       : toPublicSafePeer(peer);
                   const presence = formatPeerLastSeen(peer, nowMs);
+                  const formattedHandle = formatGgHandle(
+                    peer.ggHandle,
+                    peer.name,
+                    peer.id
+                  );
                   return (
                     <div
                       key={`search-peer-${peer.id}`}
@@ -2896,7 +2936,8 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
                             {peer.kycVerified && <GgVerifiedBlueTick size={13} />}
                           </div>
                           <div className="text-[11px] text-[#667781] truncate">
-                            {peer.city || formatGgHandle(peer.ggHandle, peer.name, peer.id)}
+                            {formattedHandle}
+                            {peer.city ? ` · ${peer.city}` : ''}
                           </div>
                         </div>
                       </button>
@@ -3149,27 +3190,49 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             </div>
 
             {/* 4. Posts & Vertical Reels Feed */}
-            {filteredPosts.length === 0 ? (
+            {feedFilter === 'reels' ? (
+              <div className="rounded-2xl border border-[#F4C4D5] bg-gradient-to-br from-[#FFF7FA] via-white to-[#EEF5FF] p-8 text-center space-y-3 shadow-2xs">
+                <div className="w-14 h-14 rounded-2xl bg-[#FCE7EF] text-[#EC5A87] flex items-center justify-center mx-auto">
+                  <Clapperboard className="w-7 h-7" />
+                </div>
+                <div className="inline-block rounded-full bg-[#1877F2]/10 text-[#1877F2] px-3.5 py-1 text-[11px] font-bold tracking-wide uppercase">
+                  Upcoming
+                </div>
+                <div className="text-base font-bold text-[#111b21]">
+                  Reels — Upcoming
+                </div>
+                <p className="text-xs text-[#667781] max-w-xs mx-auto leading-relaxed">
+                  Short video Reels are coming soon to GG MESSAGE. Stay tuned for creative clips, music, and new ways to share!
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setFeedFilter('all')}
+                    className="min-h-[40px] rounded-xl bg-[#EC5A87] px-5 py-2 text-xs font-bold text-white hover:bg-[#D94674] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Back to All Feed</span>
+                  </button>
+                </div>
+              </div>
+            ) : filteredPosts.length === 0 ? (
               <div className="rounded-2xl border border-[#F5DCE6] bg-white p-7 text-center space-y-3">
                 <Clapperboard className="w-9 h-9 text-[#D98BA6] mx-auto" />
                 <div className="text-sm font-bold text-[#111b21]">
-                  {feedFilter === 'reels'
-                    ? 'No Reels from your friends or contacts yet'
-                    : feedFilter === 'photos'
-                      ? 'No photo posts yet'
-                      : 'Your Feed is quiet'}
+                  {feedFilter === 'photos'
+                    ? 'No photo posts yet'
+                    : 'Your Feed is quiet'}
                 </div>
                 <p className="text-xs text-[#667781] max-w-sm mx-auto leading-relaxed">
-                  Share a photo, vertical Reel, or status update above — only your friends and saved GG MESSAGE contacts appear in your Feed.
+                  Share a photo or status update above — only your friends and saved GG MESSAGE contacts appear in your Feed.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => openPostComposerWithMode('reel', true)}
+                    onClick={() => openPostComposerWithMode('photo', true)}
                     className="min-h-[40px] rounded-xl bg-[#EC5A87] px-4 py-2 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Clapperboard className="w-3.5 h-3.5" />
-                    <span>Post a Reel</span>
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Share Photo</span>
                   </button>
                   {matchedContactsList.length === 0 && (
                     <button
@@ -3186,7 +3249,7 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
             ) : (
               <div className="space-y-3.5">
                 {filteredPosts.map((post) => renderPostCard(post, 'feed'))}
-                {hasMorePosts && onLoadMorePosts && feedFilter !== 'reels' && (
+                {hasMorePosts && onLoadMorePosts && (
                   <div className="pt-1 flex justify-center">
                     <button
                       type="button"
@@ -3648,48 +3711,30 @@ export const GgFeedSection: React.FC<GgFeedSectionProps> = ({
         {/* VIDEOS / REELS TOP TAB */}
         {feedSubTab === 'videos' && (
           <div className="space-y-3.5">
-            <div className="rounded-2xl border border-[#F5DCE6] bg-white p-3.5 flex items-center justify-between gap-2 shadow-2xs">
-              <div>
-                <h2 className="text-sm font-bold text-[#111b21]">
-                  Videos &amp; Reels
-                </h2>
-                <p className="text-[11px] text-[#667781]">
-                  Short videos from you, your friends, and saved contacts
-                </p>
+            <div className="rounded-2xl border border-[#F4C4D5] bg-gradient-to-br from-[#FFF7FA] via-white to-[#EEF5FF] p-8 sm:p-10 text-center space-y-3.5 shadow-2xs">
+              <div className="w-16 h-16 rounded-2xl bg-[#FCE7EF] text-[#EC5A87] flex items-center justify-center mx-auto shadow-2xs">
+                <Clapperboard className="w-8 h-8" />
               </div>
-              <button
-                type="button"
-                onClick={() => openPostComposerWithMode('reel', true)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#EC5A87] px-3.5 text-xs font-bold text-white hover:bg-[#D94674] cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Post Reel</span>
-              </button>
-            </div>
-
-            {filteredVideoPosts.length === 0 ? (
-              <div className="rounded-2xl border border-[#F5DCE6] bg-white p-8 text-center space-y-3">
-                <Clapperboard className="w-10 h-10 text-[#D98BA6] mx-auto" />
-                <div className="text-sm font-bold text-[#111b21]">
-                  No Reels videos yet
-                </div>
-                <p className="text-xs text-[#667781] max-w-xs mx-auto">
-                  Upload a vertical short video from your device — it automatically compresses cleanly before sharing.
-                </p>
+              <div className="inline-block rounded-full bg-[#1877F2]/10 text-[#1877F2] px-4 py-1 text-xs font-bold tracking-wide uppercase">
+                Upcoming
+              </div>
+              <h2 className="text-lg font-extrabold text-[#111b21]">
+                Reels &amp; Short Videos — Upcoming
+              </h2>
+              <p className="text-xs sm:text-sm text-[#667781] max-w-sm mx-auto leading-relaxed">
+                Reels is launching soon on GG MESSAGE! You&apos;ll be able to watch and share short vertical videos with friends and contacts right here.
+              </p>
+              <div className="pt-2">
                 <button
                   type="button"
-                  onClick={() => openPostComposerWithMode('reel', true)}
-                  className="min-h-[42px] rounded-xl bg-[#EC5A87] px-4 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setFeedSubTab('feed')}
+                  className="min-h-[42px] rounded-xl bg-[#EC5A87] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#D94674] inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
                 >
-                  <Clapperboard className="w-4 h-4" />
-                  <span>Create First Reel</span>
+                  <Home className="w-4 h-4" />
+                  <span>Back to Feed</span>
                 </button>
               </div>
-            ) : (
-              <div className="space-y-3.5">
-                {filteredVideoPosts.map((post) => renderPostCard(post, 'videos'))}
-              </div>
-            )}
+            </div>
           </div>
         )}
 

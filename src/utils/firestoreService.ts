@@ -183,6 +183,7 @@ import {
   getDemoProfilesPage,
   getDemoStoriesSlice,
   isDemoEntityId,
+  searchDemoProfiles,
 } from './ggDemoPool';
 
 const SETTINGS_COL = 'settings';
@@ -9892,9 +9893,10 @@ export const firestoreService = {
       }
     }
 
-    // 3. Fallback plain ID or @handle.top
+    // 3. Fallback plain ID or @handle.gg (with backward-compatible .top normalization)
     if (!candidateId && !candidateHandle) {
-      if (raw.startsWith('@') || raw.toLowerCase().endsWith('.top')) {
+      const lowRaw = raw.toLowerCase();
+      if (raw.startsWith('@') || lowRaw.endsWith('.gg') || lowRaw.endsWith('.top')) {
         candidateHandle = formatGgHandle(raw).toLowerCase();
       } else {
         candidateId = raw;
@@ -9920,10 +9922,17 @@ export const firestoreService = {
 
     if (candidateHandle) {
       try {
+        const normalizedGg = formatGgHandle(candidateHandle).toLowerCase();
+        const legacyTop = normalizedGg.endsWith('.gg')
+          ? `${normalizedGg.slice(0, -3)}.top`
+          : normalizedGg;
+        const handleVariants = Array.from(
+          new Set([candidateHandle, normalizedGg, legacyTop].filter(Boolean))
+        ).slice(0, 10);
         const exactSnap = await getDocs(
           query(
             collection(db, CLIENTS_COL),
-            where('ggHandle', '==', candidateHandle),
+            where('ggHandle', 'in', handleVariants),
             limit(5)
           )
         );
@@ -9939,6 +9948,141 @@ export const firestoreService = {
     }
 
     return this.findExactGgPeerByPhone(cleanExclude, raw);
+  },
+
+  async searchGgCustomersByHandleOrName(
+    excludeClientId: string,
+    rawQuery: string,
+    maxResults = 12
+  ): Promise<CustomerChatPeer[]> {
+    const cleanExclude = String(excludeClientId || '').trim();
+    const raw = String(rawQuery || '').trim();
+    if (raw.length < 2) return [];
+    const safeLimit = Math.min(20, Math.max(1, Math.floor(maxResults)));
+    const low = raw.toLowerCase();
+    const isHandleStyle =
+      raw.startsWith('@') || low.endsWith('.gg') || low.endsWith('.top');
+
+    const toPublicPeer = (docId: string, data: Client): CustomerChatPeer =>
+      clientToCustomerChatPeer(docId, data, undefined, {
+        includePhone: false,
+        isSavedContact: false,
+      });
+
+    const resultsMap = new Map<string, CustomerChatPeer>();
+    const pushDoc = (docId: string, data: Client) => {
+      const cid = String(data.id || docId || '').trim();
+      if (!cid || cid === cleanExclude || resultsMap.has(cid)) return;
+      if (!String(data.name || '').trim()) return;
+      resultsMap.set(cid, toPublicPeer(docId, data));
+    };
+
+    try {
+      const cleanHandlePrefix = `@${low
+        .replace(/^@+/, '')
+        .replace(/\.(gg|top)$/, '')
+        .replace(/[^a-z0-9._]+/g, '_')
+        .replace(/^[._]+|[._]+$/g, '')}`;
+
+      const queriesToRun: Promise<void>[] = [];
+
+      if (cleanHandlePrefix.length >= 2) {
+        const exactGg = formatGgHandle(raw).toLowerCase();
+        const exactTop = exactGg.endsWith('.gg')
+          ? `${exactGg.slice(0, -3)}.top`
+          : exactGg;
+        queriesToRun.push(
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('ggHandle', 'in', Array.from(new Set([exactGg, exactTop]))),
+              limit(6)
+            )
+          )
+            .then((snap) => snap.docs.forEach((d) => pushDoc(d.id, d.data() as Client)))
+            .catch(() => undefined),
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('ggHandle', '>=', cleanHandlePrefix),
+              where('ggHandle', '<=', `${cleanHandlePrefix}\uf8ff`),
+              limit(safeLimit)
+            )
+          )
+            .then((snap) => snap.docs.forEach((d) => pushDoc(d.id, d.data() as Client)))
+            .catch(() => undefined)
+        );
+      }
+
+      if (!isHandleStyle) {
+        const capPrefix =
+          raw.charAt(0).toUpperCase() + raw.slice(1).trim();
+        queriesToRun.push(
+          getDocs(
+            query(
+              collection(db, CLIENTS_COL),
+              where('name', '>=', capPrefix),
+              where('name', '<=', `${capPrefix}\uf8ff`),
+              limit(safeLimit)
+            )
+          )
+            .then((snap) => snap.docs.forEach((d) => pushDoc(d.id, d.data() as Client)))
+            .catch(() => undefined)
+        );
+        if (raw !== capPrefix) {
+          queriesToRun.push(
+            getDocs(
+              query(
+                collection(db, CLIENTS_COL),
+                where('name', '>=', raw),
+                where('name', '<=', `${raw}\uf8ff`),
+                limit(safeLimit)
+              )
+            )
+              .then((snap) => snap.docs.forEach((d) => pushDoc(d.id, d.data() as Client)))
+              .catch(() => undefined)
+          );
+        }
+      }
+
+      await Promise.all(queriesToRun);
+
+      // Bounded scan fallback (max 150) for derived handles or case-insensitive substrings when few indexed hits exist
+      if (resultsMap.size < 4) {
+        const fallbackSnap = await getDocs(
+          query(collection(db, CLIENTS_COL), limit(150))
+        ).catch(() => null);
+        if (fallbackSnap) {
+          const handleSlugQ = cleanHandlePrefix.replace(/^@/, '');
+          for (const d of fallbackSnap.docs) {
+            if (resultsMap.size >= safeLimit) break;
+            const data = d.data() as Client;
+            const cid = String(data.id || d.id || '').trim();
+            if (!cid || cid === cleanExclude || resultsMap.has(cid)) continue;
+            const derivedHandle = deriveDefaultGgHandle({
+              id: cid,
+              name: data.name,
+              ggHandle: data.ggHandle,
+            }).toLowerCase();
+            const nameLower = String(data.name || '').toLowerCase();
+            if (
+              (isHandleStyle &&
+                handleSlugQ.length >= 2 &&
+                derivedHandle.includes(handleSlugQ)) ||
+              (!isHandleStyle &&
+                (nameLower.includes(low) ||
+                  (handleSlugQ.length >= 2 && derivedHandle.includes(handleSlugQ))))
+            ) {
+              pushDoc(d.id, data);
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal search lookup
+    }
+
+    return Array.from(resultsMap.values()).slice(0, safeLimit);
   },
 
   async updateClientPresence(
@@ -12487,6 +12631,17 @@ export const firestoreService = {
   ): CustomerChatPeer | null {
     if (!demoEnabled || !isDemoEntityId(profileId)) return null;
     return getDemoProfileById(profileId);
+  },
+
+  searchDemoProfiles(
+    rawQuery: string,
+    params: { limit?: number; excludeIds?: Set<string>; demoEnabled: boolean }
+  ): CustomerChatPeer[] {
+    if (!params.demoEnabled) return [];
+    return searchDemoProfiles(rawQuery, {
+      limit: params.limit,
+      excludeIds: params.excludeIds,
+    });
   },
 };
 

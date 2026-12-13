@@ -7,28 +7,19 @@ import {
   GgStory,
 } from '../types/business';
 
-export const DEMO_MALE_COUNT = 1000;
-export const DEMO_FEMALE_COUNT = 2000;
-export const DEMO_TOTAL_COUNT = DEMO_MALE_COUNT + DEMO_FEMALE_COUNT; // 3,000
+export const DEMO_MALE_COUNT = 253;
+export const DEMO_FEMALE_COUNT = 323;
+export const DEMO_TOTAL_COUNT = DEMO_MALE_COUNT + DEMO_FEMALE_COUNT; // 576 unique Indian profiles
 
-const MALE_PORTRAITS = [
-  '/assets/demo/m_01.jpg',
-  '/assets/demo/m_02.jpg',
-  '/assets/demo/m_03.jpg',
-  '/assets/demo/m_04.jpg',
-  '/assets/demo/m_05.jpg',
-] as const;
+const MALE_PORTRAITS: readonly string[] = Array.from(
+  { length: DEMO_MALE_COUNT },
+  (_, idx) => `/assets/demo/avatars/m_${String(idx + 1).padStart(3, '0')}.jpg`
+);
 
-const FEMALE_PORTRAITS = [
-  '/assets/demo/f_01.jpg',
-  '/assets/demo/f_02.jpg',
-  '/assets/demo/f_03.jpg',
-  '/assets/demo/f_04.jpg',
-  '/assets/demo/f_05.jpg',
-  '/assets/demo/f_06.jpg',
-  '/assets/demo/f_07.jpg',
-  '/assets/demo/f_08.jpg',
-] as const;
+const FEMALE_PORTRAITS: readonly string[] = Array.from(
+  { length: DEMO_FEMALE_COUNT },
+  (_, idx) => `/assets/demo/avatars/f_${String(idx + 1).padStart(3, '0')}.jpg`
+);
 
 const EVERYDAY_SCENES = [
   '/assets/demo/scene_01.jpg',
@@ -37,165 +28,92 @@ const EVERYDAY_SCENES = [
   '/assets/demo/scene_04.jpg',
 ] as const;
 
-// 40 distinct ordinary Indian & Bangladeshi male first names (40 * 25 surnames = 1,000 unique names)
+// 23 Indian male first names * 11 Indian surnames = 253 unique male names
 const MALE_FIRST_NAMES = [
+  'Aarav',
   'Arjun',
   'Subhajit',
-  'Tanmay',
+  'Rohan',
+  'Aditya',
   'Anirban',
   'Sourav',
-  'Rohan',
+  'Vikram',
+  'Karthik',
+  'Siddharth',
+  'Pranav',
+  'Nikhil',
+  'Kunal',
+  'Gaurav',
+  'Harsh',
+  'Manish',
+  'Deepak',
+  'Rajesh',
+  'Vivek',
   'Pritam',
   'Sayan',
-  'Arnab',
-  'Debashis',
-  'Bikram',
-  'Koushik',
-  'Joydeep',
-  'Avishek',
-  'Sujoy',
-  'Rajdeep',
-  'Dipankar',
-  'Ritwik',
-  'Indranil',
-  'Amit',
-  'Vivek',
-  'Gourav',
-  'Pradip',
-  'Prosenjit',
-  'Mainak',
-  'Tariqul',
-  'Rakibul',
-  'Shakib',
-  'Farhan',
-  'Nafis',
-  'Imtiaz',
-  'Tanvir',
-  'Mahfuz',
-  'Ashik',
-  'Sabbir',
-  'Sajib',
-  'Naimur',
-  'Mehedi',
-  'Kamrul',
-  'Rafiq',
+  'Abhishek',
+  'Varun',
 ] as const;
 
-// 80 distinct ordinary Indian & Bangladeshi female first names (80 * 25 surnames = 2,000 unique names)
+const MALE_SURNAMES = [
+  'Sharma',
+  'Verma',
+  'Patel',
+  'Nair',
+  'Reddy',
+  'Iyer',
+  'Kulkarni',
+  'Chatterjee',
+  'Das',
+  'Gupta',
+  'Singh',
+] as const;
+
+// 17 Indian female first names * 19 Indian surnames = 323 unique female names
 const FEMALE_FIRST_NAMES = [
   'Ananya',
-  'Moumita',
-  'Sreoshi',
-  'Puja',
-  'Trisha',
-  'Riya',
-  'Priyanka',
+  'Priya',
+  'Kavya',
   'Shreya',
-  'Arpita',
-  'Susmita',
-  'Rituparna',
-  'Debolina',
-  'Payel',
-  'Koyel',
-  'Sohini',
-  'Bristi',
-  'Meghna',
-  'Sayantika',
-  'Ankita',
-  'Tanushree',
-  'Subhashree',
-  'Oindrila',
-  'Sudeshna',
-  'Gargi',
-  'Adrija',
-  'Nibedita',
-  'Piyali',
-  'Madhurima',
-  'Sampa',
-  'Barnali',
-  'Keya',
-  'Taniya',
-  'Laboni',
-  'Sumona',
-  'Rupsha',
-  'Nandini',
-  'Ishita',
-  'Debarati',
-  'Swagata',
-  'Poulomi',
-  'Kavita',
+  'Diya',
   'Neha',
   'Sneha',
-  'Roshni',
+  'Pooja',
+  'Meera',
   'Aarti',
-  'Pallavi',
-  'Dipika',
-  'Monika',
-  'Sunita',
-  'Kiran',
-  'Shalini',
-  'Komal',
   'Divya',
-  'Sakshi',
-  'Bhavna',
-  'Nisha',
-  'Aditi',
+  'Nandini',
+  'Ishita',
   'Ritika',
-  'Shruti',
-  'Mousumi',
-  'Nusrat',
-  'Tasnim',
-  'Farhana',
-  'Jannatul',
-  'Lamia',
-  'Mim',
-  'Sumaiya',
-  'Sadia',
-  'Samira',
-  'Afrin',
-  'Maliha',
-  'Tanjina',
-  'Sabrina',
-  'Sharmin',
-  'Tahmina',
-  'Farzana',
-  'Nabila',
-  'Raisa',
-  'Humayra',
-  'Nadia',
+  'Riya',
+  'Swati',
+  'Pallavi',
 ] as const;
 
-// 25 ordinary Indian & Bangladeshi surnames
-const SURNAMES = [
-  'Haldar',
-  'Chatterjee',
-  'Mukherjee',
-  'Roy',
-  'Das',
-  'Mondal',
-  'Sen',
-  'Saha',
-  'Biswas',
-  'Ghosh',
+const FEMALE_SURNAMES = [
+  'Sharma',
+  'Patel',
+  'Nair',
+  'Reddy',
+  'Iyer',
+  'Kulkarni',
+  'Joshi',
+  'Mehta',
+  'Agarwal',
   'Banerjee',
-  'Sarkar',
-  'Chakraborty',
-  'Paul',
-  'Bose',
-  'Dutta',
-  'Adhikary',
-  'Barman',
-  'Mollah',
-  'Rahman',
-  'Islam',
-  'Ahmed',
-  'Hossain',
-  'Hasan',
-  'Chowdhury',
+  'Mukherjee',
+  'Ghosh',
+  'Sen',
+  'Deshmukh',
+  'Rao',
+  'Pillai',
+  'Kapoor',
+  'Malhotra',
+  'Tiwari',
 ] as const;
 
 interface DemoLocation {
-  country: 'India' | 'Bangladesh';
+  country: 'India';
   district: string;
   state: string;
 }
@@ -203,77 +121,67 @@ interface DemoLocation {
 const INDIA_LOCATIONS: readonly DemoLocation[] = [
   { country: 'India', district: 'Kolkata', state: 'West Bengal' },
   { country: 'India', district: 'Howrah', state: 'West Bengal' },
-  { country: 'India', district: 'Hooghly', state: 'West Bengal' },
-  { country: 'India', district: 'Nadia', state: 'West Bengal' },
-  { country: 'India', district: 'Barasat', state: 'West Bengal' },
   { country: 'India', district: 'Siliguri', state: 'West Bengal' },
   { country: 'India', district: 'Durgapur', state: 'West Bengal' },
-  { country: 'India', district: 'Bardhaman', state: 'West Bengal' },
-  { country: 'India', district: 'Murshidabad', state: 'West Bengal' },
-  { country: 'India', district: 'Malda', state: 'West Bengal' },
-  { country: 'India', district: 'Asansol', state: 'West Bengal' },
-  { country: 'India', district: 'Medinipur', state: 'West Bengal' },
+  { country: 'India', district: 'Mumbai', state: 'Maharashtra' },
+  { country: 'India', district: 'Pune', state: 'Maharashtra' },
+  { country: 'India', district: 'Nagpur', state: 'Maharashtra' },
+  { country: 'India', district: 'Nashik', state: 'Maharashtra' },
+  { country: 'India', district: 'Bengaluru', state: 'Karnataka' },
+  { country: 'India', district: 'Mysuru', state: 'Karnataka' },
+  { country: 'India', district: 'Mangaluru', state: 'Karnataka' },
+  { country: 'India', district: 'Chennai', state: 'Tamil Nadu' },
+  { country: 'India', district: 'Coimbatore', state: 'Tamil Nadu' },
+  { country: 'India', district: 'Madurai', state: 'Tamil Nadu' },
+  { country: 'India', district: 'Kochi', state: 'Kerala' },
+  { country: 'India', district: 'Thiruvananthapuram', state: 'Kerala' },
+  { country: 'India', district: 'Hyderabad', state: 'Telangana' },
+  { country: 'India', district: 'Warangal', state: 'Telangana' },
+  { country: 'India', district: 'Ahmedabad', state: 'Gujarat' },
+  { country: 'India', district: 'Surat', state: 'Gujarat' },
+  { country: 'India', district: 'Vadodara', state: 'Gujarat' },
+  { country: 'India', district: 'New Delhi', state: 'Delhi' },
+  { country: 'India', district: 'Gurugram', state: 'Haryana' },
+  { country: 'India', district: 'Noida', state: 'Uttar Pradesh' },
+  { country: 'India', district: 'Lucknow', state: 'Uttar Pradesh' },
+  { country: 'India', district: 'Varanasi', state: 'Uttar Pradesh' },
+  { country: 'India', district: 'Jaipur', state: 'Rajasthan' },
+  { country: 'India', district: 'Udaipur', state: 'Rajasthan' },
+  { country: 'India', district: 'Chandigarh', state: 'Chandigarh' },
+  { country: 'India', district: 'Bhubaneswar', state: 'Odisha' },
   { country: 'India', district: 'Guwahati', state: 'Assam' },
-  { country: 'India', district: 'Agartala', state: 'Tripura' },
   { country: 'India', district: 'Patna', state: 'Bihar' },
   { country: 'India', district: 'Ranchi', state: 'Jharkhand' },
-  { country: 'India', district: 'Bhubaneswar', state: 'Odisha' },
-  { country: 'India', district: 'Pune', state: 'Maharashtra' },
-  { country: 'India', district: 'Bengaluru', state: 'Karnataka' },
-  { country: 'India', district: 'Lucknow', state: 'Uttar Pradesh' },
-];
-
-const BANGLADESH_LOCATIONS: readonly DemoLocation[] = [
-  { country: 'Bangladesh', district: 'Dhaka', state: 'Dhaka' },
-  { country: 'Bangladesh', district: 'Chattogram', state: 'Chattogram' },
-  { country: 'Bangladesh', district: 'Sylhet', state: 'Sylhet' },
-  { country: 'Bangladesh', district: 'Rajshahi', state: 'Rajshahi' },
-  { country: 'Bangladesh', district: 'Khulna', state: 'Khulna' },
-  { country: 'Bangladesh', district: 'Cumilla', state: 'Chattogram' },
-  { country: 'Bangladesh', district: 'Gazipur', state: 'Dhaka' },
-  { country: 'Bangladesh', district: 'Narayanganj', state: 'Dhaka' },
-  { country: 'Bangladesh', district: 'Rangpur', state: 'Rangpur' },
-  { country: 'Bangladesh', district: 'Mymensingh', state: 'Mymensingh' },
-  { country: 'Bangladesh', district: 'Barishal', state: 'Barishal' },
-  { country: 'Bangladesh', district: 'Bogura', state: 'Rajshahi' },
-  { country: 'Bangladesh', district: "Cox's Bazar", state: 'Chattogram' },
-  { country: 'Bangladesh', district: 'Jashore', state: 'Khulna' },
+  { country: 'India', district: 'Indore', state: 'Madhya Pradesh' },
+  { country: 'India', district: 'Bhopal', state: 'Madhya Pradesh' },
+  { country: 'India', district: 'Visakhapatnam', state: 'Andhra Pradesh' },
 ];
 
 const INDIA_COLLEGES = [
-  'Calcutta University',
+  'University of Calcutta',
+  'University of Delhi',
+  'University of Mumbai',
+  'Anna University, Chennai',
+  'Savitribai Phule Pune University',
+  'Bangalore University',
+  'Osmania University, Hyderabad',
   'Jadavpur University',
-  'Presidency College',
-  'Scottish Church College',
-  'North Bengal University',
-  'Burdwan University',
-  'Kalyani University',
-  'Vidyasagar College',
-  'Asutosh College',
-  'St. Xavier’s College, Kolkata',
+  'Banaras Hindu University',
+  'Cochin University of Science and Technology',
+  'Gujarat University, Ahmedabad',
+  'Panjab University, Chandigarh',
+  'Utkal University, Bhubaneswar',
+  'Patna University',
   'Gauhati University',
-  'Patna College',
-] as const;
-
-const BANGLADESH_COLLEGES = [
-  'University of Dhaka',
-  'Jahangirnagar University',
-  'University of Chittagong',
-  'Rajshahi University',
-  'Khulna University',
-  'Sylhet MC College',
-  'Eden Mohila College',
-  'BRAC University',
-  'North South University',
-  'Comilla Victoria College',
+  'Devi Ahilya Vishwavidyalaya, Indore',
 ] as const;
 
 const WORKING_TITLES = [
   'Boutique Owner',
   'School Teacher',
   'Graphic Designer',
-  'Accountant at Local Firm',
-  'Software Developer',
+  'Accountant',
+  'Software Engineer',
   'Home Baker & Pastry Artist',
   'Makeup & Saree Stylist',
   'Staff Nurse at City Clinic',
@@ -281,40 +189,40 @@ const WORKING_TITLES = [
   'Digital Content Creator',
   'Freelance Photographer',
   'Retail Store Manager',
-  'Interior Decorator',
-  'Tuition Educator',
+  'Interior Designer',
+  'Academic Tutor',
   'Fashion Merchandiser',
   'Pharmacist',
 ] as const;
 
 const DEMO_BIOS = [
-  'Simple life, good tea, and evening walks.',
-  'Loves books, rain songs, and weekend family time.',
-  'Chasing small dreams with big patience.',
-  'Coffee, photography, and quiet rooftop evenings.',
-  'Passionate about ethnic fashion and handmade crafts.',
+  'Simple life, masala chai, and evening walks.',
+  'Loves books, monsoon music, and weekend family time.',
+  'Chasing small dreams with quiet patience.',
+  'Filter coffee, street photography, and rooftop sunsets.',
+  'Passionate about Indian handlooms and ethnic fashion.',
   'Music lover. Always learning something new.',
-  'Weekend traveler exploring Bengal & nearby hills.',
-  'Happiness is good food and honest friends.',
+  'Weekend traveler exploring hills and heritage towns.',
+  'Happiness is good homemade food and honest friends.',
   'Positive vibes, warm heart, everyday gratitude.',
-  'Art, sketches, and morning balcony sunlight.',
-  'Proudly rooted in culture and modern dreams.',
+  'Sketches, plants, and morning balcony sunlight.',
+  'Proudly rooted in culture with modern dreams.',
   'Keeping life peaceful, kind, and meaningful.',
 ] as const;
 
 const DEMO_POST_CAPTIONS = [
-  'Evening kulhad chai and quiet rooftop breeze — the best part of the day.',
-  'Morning sunlight on balcony flowers makes every weekday feel lighter.',
-  'Rainy afternoon views from home with hot tea and old Bengali songs.',
+  'Evening kulhad chai and quiet terrace breeze — best part of the day.',
+  'Morning sunlight on balcony plants makes every weekday feel lighter.',
+  'Monsoon clouds from home with hot tea and classic melodies.',
   'Warm evening lights and marigold garlands bringing festive joy home.',
-  'Caught up with college friends after classes today. Simple moments matter most!',
-  'Trying out a new casual look for the weekend family dinner.',
-  'Nothing beats a quiet morning walk before the city wakes up.',
+  'Caught up with college friends after classes today. Simple moments matter!',
+  'Trying out a fresh casual look for the weekend family dinner.',
+  'Nothing beats a peaceful morning walk before the city wakes up.',
   'Picked up fresh bangles and cotton kurtis today — feeling festive already!',
-  'Grateful for peaceful evenings, warm food, and genuine people around.',
-  'Weekend market visit done early! Wishing everyone a bright Sunday.',
-  'A good cup of coffee by the window and a long reading list for the week.',
-  'Sunset skies looked unreal from the terrace today.',
+  'Grateful for calm evenings, home-cooked food, and genuine people around.',
+  'Early morning local market visit done! Wishing everyone a bright Sunday.',
+  'A cup of filter coffee by the window and a long reading list for the week.',
+  'Sunset colours looked unreal from the rooftop today.',
 ] as const;
 
 const DEMO_STORY_CAPTIONS = [
@@ -323,7 +231,7 @@ const DEMO_STORY_CAPTIONS = [
   'Weekend walk outdoors',
   'Campus courtyard today',
   'Quiet rooftop sunset',
-  'Rainy afternoon tea',
+  'Monsoon afternoon tea',
   'Festive home corners',
   'Coffee break by the window',
 ] as const;
@@ -337,81 +245,79 @@ const DEMO_REACTIONS_SAMPLE: readonly GgReactionType[] = [
   'wow',
 ];
 
-function isBangladeshiWeightedName(firstName: string, surname: string): boolean {
-  const bdFirsts = new Set([
-    'Tariqul',
-    'Rakibul',
-    'Shakib',
-    'Farhan',
-    'Nafis',
-    'Imtiaz',
-    'Tanvir',
-    'Mahfuz',
-    'Ashik',
-    'Sabbir',
-    'Sajib',
-    'Naimur',
-    'Mehedi',
-    'Kamrul',
-    'Rafiq',
-    'Nusrat',
-    'Tasnim',
-    'Farhana',
-    'Jannatul',
-    'Lamia',
-    'Mim',
-    'Sumaiya',
-    'Sadia',
-    'Samira',
-    'Afrin',
-    'Maliha',
-    'Tanjina',
-    'Sabrina',
-    'Sharmin',
-    'Tahmina',
-    'Farzana',
-    'Nabila',
-    'Raisa',
-    'Humayra',
-  ]);
-  const bdSurnames = new Set(['Rahman', 'Islam', 'Ahmed', 'Hossain', 'Hasan', 'Mollah']);
-  return bdFirsts.has(firstName) || bdSurnames.has(surname);
-}
+// Bijective 1-to-1 global index table interleaving all 253 males & 323 females without duplicates
+const GLOBAL_SLOT_MAP: readonly { gender: GgDemoGender; slot: number }[] = (() => {
+  const arr: Array<{ gender: GgDemoGender; slot: number }> = [];
+  let m = 0;
+  let f = 0;
+  while (m < DEMO_MALE_COUNT || f < DEMO_FEMALE_COUNT) {
+    if (f < DEMO_FEMALE_COUNT) {
+      arr.push({ gender: 'female', slot: f });
+      f += 1;
+    }
+    if (f < DEMO_FEMALE_COUNT && arr.length % 4 !== 0) {
+      arr.push({ gender: 'female', slot: f });
+      f += 1;
+    }
+    if (m < DEMO_MALE_COUNT) {
+      arr.push({ gender: 'male', slot: m });
+      m += 1;
+    }
+  }
+  return arr;
+})();
+
+const MALE_GLOBAL_POSITIONS: readonly number[] = (() => {
+  const lookup = new Array<number>(DEMO_MALE_COUNT).fill(0);
+  GLOBAL_SLOT_MAP.forEach((entry, idx) => {
+    if (entry.gender === 'male') lookup[entry.slot] = idx;
+  });
+  return lookup;
+})();
+
+const FEMALE_GLOBAL_POSITIONS: readonly number[] = (() => {
+  const lookup = new Array<number>(DEMO_FEMALE_COUNT).fill(0);
+  GLOBAL_SLOT_MAP.forEach((entry, idx) => {
+    if (entry.gender === 'female') lookup[entry.slot] = idx;
+  });
+  return lookup;
+})();
 
 /**
- * Deterministic bijection across 1,000 male slots (`0..999`) or 2,000 female slots (`0..1999`).
- * Since 373 is coprime to 1000 and 617 is coprime to 2000, every slot maps to a unique (firstName, surname) pair!
+ * Deterministic bijection across all 253 male (`0..252`) and 323 female (`0..322`) Indian profiles.
+ * Every slot receives a distinct Indian name, distinct `@xxxxx.gg` handle, and a strictly unique portrait photo.
  */
 export function buildDemoProfileAt(
   gender: GgDemoGender,
   slotIndex: number
 ): CustomerChatPeer {
   const totalForGender = gender === 'male' ? DEMO_MALE_COUNT : DEMO_FEMALE_COUNT;
-  const safeSlot = ((Math.floor(slotIndex) % totalForGender) + totalForGender) % totalForGender;
+  const safeSlot =
+    ((Math.floor(slotIndex) % totalForGender) + totalForGender) % totalForGender;
   const padded = String(safeSlot + 1).padStart(4, '0');
   const id = `demo-${gender === 'male' ? 'm' : 'f'}-${padded}`;
 
-  // Bijective permutation so names look completely organic across consecutive IDs
+  // Coprime bijective permutations (101 coprime to 253, 137 coprime to 323)
   const permuted =
     gender === 'male'
-      ? (safeSlot * 373 + 119) % DEMO_MALE_COUNT
-      : (safeSlot * 617 + 347) % DEMO_FEMALE_COUNT;
+      ? (safeSlot * 101 + 17) % DEMO_MALE_COUNT
+      : (safeSlot * 137 + 29) % DEMO_FEMALE_COUNT;
 
   const firstList = gender === 'male' ? MALE_FIRST_NAMES : FEMALE_FIRST_NAMES;
-  const firstIdx = Math.floor(permuted / SURNAMES.length);
-  const surnameIdx = permuted % SURNAMES.length;
+  const surnameList = gender === 'male' ? MALE_SURNAMES : FEMALE_SURNAMES;
+  const firstIdx = Math.floor(permuted / surnameList.length);
+  const surnameIdx = permuted % surnameList.length;
   const firstName = firstList[firstIdx];
-  const surname = SURNAMES[surnameIdx];
+  const surname = surnameList[surnameIdx];
   const name = `${firstName} ${surname}`;
 
-  const bdFlag =
-    isBangladeshiWeightedName(firstName, surname) || safeSlot % 3 === 1;
-  const locPool = bdFlag ? BANGLADESH_LOCATIONS : INDIA_LOCATIONS;
-  const loc = locPool[(safeSlot * 7 + surnameIdx) % locPool.length];
+  const loc = INDIA_LOCATIONS[(safeSlot * 7 + surnameIdx) % INDIA_LOCATIONS.length];
 
-  const portraits = gender === 'male' ? MALE_PORTRAITS : FEMALE_PORTRAITS;
-  const avatarUrl = portraits[(safeSlot + firstIdx) % portraits.length];
-  const coverUrl = EVERYDAY_SCENES[(safeSlot * 3 + surnameIdx) % EVERYDAY_SCENES.length];
+  // Strict 1-to-1 unique portrait per account (never repeated across two accounts)
+  const avatarUrl =
+    gender === 'male' ? MALE_PORTRAITS[safeSlot] : FEMALE_PORTRAITS[safeSlot];
+  const coverUrl =
+    EVERYDAY_SCENES[(safeSlot * 3 + surnameIdx) % EVERYDAY_SCENES.length];
 
   const age = 19 + ((safeSlot * 5 + firstIdx) % 18); // 19..36
   const birthYear = 2026 - age;
@@ -420,10 +326,8 @@ export function buildDemoProfileAt(
   const birthday = `${birthYear}-${String(birthMonth).padStart(2, '0')}-${String(birthDay).padStart(2, '0')}`;
 
   const isStudent = age <= 23 || (age <= 26 && safeSlot % 2 === 0);
-  const collegePool =
-    loc.country === 'Bangladesh' ? BANGLADESH_COLLEGES : INDIA_COLLEGES;
   const schoolName = isStudent
-    ? collegePool[(safeSlot + surnameIdx) % collegePool.length]
+    ? INDIA_COLLEGES[(safeSlot + surnameIdx) % INDIA_COLLEGES.length]
     : undefined;
   const workTitle = !isStudent
     ? WORKING_TITLES[(safeSlot + firstIdx) % WORKING_TITLES.length]
@@ -440,13 +344,13 @@ export function buildDemoProfileAt(
   return {
     id,
     name,
-    ggHandle: `@${cleanSlug}.top`,
+    ggHandle: `@${cleanSlug}.gg`,
     profilePhotoDataUrl: avatarUrl,
     coverPhotoDataUrl: coverUrl,
     bio: DEMO_BIOS[(safeSlot + firstIdx + surnameIdx) % DEMO_BIOS.length],
     age,
     birthday,
-    country: loc.country,
+    country: 'India',
     district: loc.district,
     city: loc.district,
     state: loc.state,
@@ -459,7 +363,7 @@ export function buildDemoProfileAt(
     lastSeen: new Date(Date.now() - lastSeenMinAgo * 60_000).toISOString(),
     isDemo: true,
     demoGender: gender,
-    // Strictly hide fullPhone / normalizedPhone / phoneTail for showcase accounts
+    // Strictly hide fullPhone / normalizedPhone / phoneTail for demo accounts
     fullPhone: undefined,
     normalizedPhone: undefined,
     phoneTail: undefined,
@@ -468,22 +372,20 @@ export function buildDemoProfileAt(
 }
 
 /**
- * Resolves global interleaved index `0..2999` in a natural 2 female : 1 male ratio
- * matching the 2,000 female + 1,000 male pool without ever instantiating all 3,000 items.
+ * Resolves global interleaved index `0..575` bijectively across all 576 Indian demo profiles.
  */
-export function buildDemoProfileByGlobalIndex(globalIndex: number): CustomerChatPeer {
-  const safe = ((Math.floor(globalIndex) % DEMO_TOTAL_COUNT) + DEMO_TOTAL_COUNT) % DEMO_TOTAL_COUNT;
-  const triad = Math.floor(safe / 3); // 0..999
-  const posInTriad = safe % 3;
-  if (posInTriad === 2) {
-    return buildDemoProfileAt('male', triad);
-  }
-  const femaleSlot = triad * 2 + posInTriad;
-  return buildDemoProfileAt('female', femaleSlot);
+export function buildDemoProfileByGlobalIndex(
+  globalIndex: number
+): CustomerChatPeer {
+  const safe =
+    ((Math.floor(globalIndex) % DEMO_TOTAL_COUNT) + DEMO_TOTAL_COUNT) %
+    DEMO_TOTAL_COUNT;
+  const entry = GLOBAL_SLOT_MAP[safe];
+  return buildDemoProfileAt(entry.gender, entry.slot);
 }
 
 /**
- * O(1) lookup by demo profile ID (`demo-m-0001`..`demo-m-1000` or `demo-f-0001`..`demo-f-2000`).
+ * O(1) lookup by demo profile ID (`demo-m-0001`..`demo-m-0253` or `demo-f-0001`..`demo-f-0323`).
  */
 export function getDemoProfileById(id: string): CustomerChatPeer | null {
   const clean = String(id || '').trim();
@@ -501,7 +403,44 @@ export function isDemoEntityId(id?: string | null): boolean {
 }
 
 /**
- * Bounded paginated query over the 3,000 demo profiles. Never materializes all 3,000 profiles.
+ * Search across all 576 Indian demo profiles by name, `@xxxxx.gg` handle, or city/state.
+ * Returns up to `limit` matching demo profiles without touching Firestore.
+ */
+export function searchDemoProfiles(
+  rawQuery: string,
+  opts?: { limit?: number; excludeIds?: Set<string> }
+): CustomerChatPeer[] {
+  const raw = String(rawQuery || '').trim().toLowerCase();
+  if (raw.length < 2) return [];
+  const normalizedHandleQ = raw
+    .replace(/^@+/, '')
+    .replace(/\.(gg|top)$/, '');
+  const safeLimit = Math.min(24, Math.max(1, Math.floor(opts?.limit ?? 12)));
+  const matches: CustomerChatPeer[] = [];
+
+  for (let i = 0; i < DEMO_TOTAL_COUNT; i += 1) {
+    const peer = buildDemoProfileByGlobalIndex(i);
+    if (opts?.excludeIds?.has(peer.id)) continue;
+    const handleLower = String(peer.ggHandle || '').toLowerCase();
+    const cityLower = String(peer.city || '').toLowerCase();
+    const stateLower = String(peer.state || '').toLowerCase();
+    if (
+      peer.name.toLowerCase().includes(raw) ||
+      handleLower.includes(raw) ||
+      (normalizedHandleQ.length >= 2 && handleLower.includes(normalizedHandleQ)) ||
+      cityLower.includes(raw) ||
+      stateLower.includes(raw)
+    ) {
+      matches.push(peer);
+      if (matches.length >= safeLimit) break;
+    }
+  }
+
+  return matches;
+}
+
+/**
+ * Bounded paginated query over the Indian demo profiles.
  */
 export function getDemoProfilesPage(params: {
   offset?: number;
@@ -561,7 +500,7 @@ export function getDemoStoriesSlice(params?: {
   let cursor = start;
 
   while (cursor < DEMO_TOTAL_COUNT && stories.length < safeLimit) {
-    // Spread across the pool smoothly
+    // 17 is coprime to 576 so stories spread smoothly across all 576 Indian profiles
     const globalIdx = (cursor * 17 + 5) % DEMO_TOTAL_COUNT;
     cursor += 1;
     const author = buildDemoProfileByGlobalIndex(globalIdx);
@@ -620,6 +559,7 @@ export function getDemoFeedPostsPage(params: {
   let scanned = 0;
 
   while (cursor < DEMO_TOTAL_COUNT && posts.length < safeLimit && scanned < safeLimit * 3) {
+    // 13 is coprime to 576
     const globalIdx = (cursor * 13 + 3) % DEMO_TOTAL_COUNT;
     const seq = cursor;
     cursor += 1;
@@ -638,7 +578,6 @@ export function getDemoFeedPostsPage(params: {
     const isTextOnly = seq % 5 === 3;
     const kind: GgFeedPost['kind'] = isTextOnly ? 'text' : 'photo';
 
-    // Alternate natural everyday scenes and candid portraits
     const mediaUrl = isTextOnly
       ? undefined
       : seq % 2 === 0
@@ -649,7 +588,6 @@ export function getDemoFeedPostsPage(params: {
     const commentsCount = 2 + ((seq * 5) % 19);
     const sharesCount = (seq * 3) % 9;
 
-    // Include 2 sample liker IDs from the demo pool so "Liked by <Name> and N others" renders naturally
     const likerA = buildDemoProfileByGlobalIndex((globalIdx + 11) % DEMO_TOTAL_COUNT);
     const likerB = buildDemoProfileByGlobalIndex((globalIdx + 29) % DEMO_TOTAL_COUNT);
     if (!seenAuthorIds.has(likerA.id)) {
@@ -708,13 +646,12 @@ export function demoIdToGlobalIndex(profileId: string): number | null {
   if (!Number.isInteger(num) || num < 1 || num > max) return null;
   const slot = num - 1;
   return gender === 'male'
-    ? slot * 3 + 2
-    : Math.floor(slot / 2) * 3 + (slot % 2);
+    ? MALE_GLOBAL_POSITIONS[slot]
+    : FEMALE_GLOBAL_POSITIONS[slot];
 }
 
 /**
- * Generates a deterministic set of linked demo friends (`<= 12`) for any of the 3,000 demo profiles
- * so visiting any demo profile shows realistic friends and enables multi-hop friend-of-friend browsing.
+ * Generates a deterministic set of linked demo friends (`<= 12`) for any Indian demo profile.
  */
 export function getDemoFriendsPreviewForProfile(
   profileId: string,
@@ -738,9 +675,7 @@ export function getDemoFriendsPreviewForProfile(
 }
 
 /**
- * Returns the 1 distinct realistic Feed post belonging to any of the 3,000 demo profiles
- * so visiting any demo profile directly (via Friends, Stories, Likes, Comments, or Friend-of-Friend)
- * displays its own post cleanly without extra Firestore reads.
+ * Returns the 1 distinct realistic Feed post belonging to any Indian demo profile.
  */
 export function getDemoPostForProfile(profileId: string): GgFeedPost | null {
   const globalIdx = demoIdToGlobalIndex(profileId);
@@ -796,8 +731,7 @@ const DEMO_SAMPLE_COMMENT_LINES = [
 ] as const;
 
 /**
- * Generates deterministic sample comments for a demo Feed post so users can tap
- * any demo commenter to visit their profile too.
+ * Generates deterministic sample comments for a demo Feed post.
  */
 export function getDemoPostSampleComments(post: GgFeedPost): GgFeedComment[] {
   const globalIdx = demoIdToGlobalIndex(post.authorId);

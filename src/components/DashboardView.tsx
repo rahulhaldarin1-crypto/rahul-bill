@@ -33,6 +33,11 @@ import {
   todayIsoDate,
 } from '../utils/calculations';
 import { isProductBoostActive } from '../utils/smartDiscovery';
+import {
+  DEMO_FEMALE_COUNT,
+  DEMO_MALE_COUNT,
+  DEMO_TOTAL_COUNT,
+} from '../utils/ggDemoPool';
 import { ADMIN_CREST_PATH, BrandLogo } from './BrandLogo';
 
 interface DashboardViewProps {
@@ -551,7 +556,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-[#6B5B7B] mt-1 leading-relaxed">
-              Controls the 3,000 curated demo profiles (1,000 Male · 2,000 Female), Feed posts, Stories &amp; friend suggestions without affecting real user accounts.
+              Controls {DEMO_TOTAL_COUNT.toLocaleString()} curated Indian demo profiles ({DEMO_MALE_COUNT} Male · {DEMO_FEMALE_COUNT} Female with unique photos), Feed posts, Stories &amp; friend suggestions without affecting real user accounts.
             </p>
             {demoError && (
               <p className="text-xs font-semibold text-[#BE123C] mt-1.5">
@@ -563,7 +568,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
           <span className="text-xs font-mono-num font-semibold text-[#5B4B6B]">
-            3,000 Profiles
+            {DEMO_TOTAL_COUNT.toLocaleString()} Profiles
           </span>
           <button
             type="button"

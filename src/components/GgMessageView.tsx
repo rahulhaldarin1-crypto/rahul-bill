@@ -157,6 +157,7 @@ import {
   GgVerifiedBlueTick,
   ProfilePhotoLightbox,
 } from './CustomerAvatar';
+import { GgChatHead, GgFloatingChatHead } from './GgChatHead';
 import { GgFeedSection, GgFeedSubTab } from './GgFeedSection';
 import { GgToolsProfileHub } from './GgToolsProfileHub';
 import { GgPhoneAuthFlow } from './GgPhoneAuthFlow';
@@ -731,6 +732,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   >('idle');
   const [exactPhoneMatchPeer, setExactPhoneMatchPeer] =
     useState<CustomerChatPeer | null>(null);
+  const [remoteFeedSearchPeers, setRemoteFeedSearchPeers] = useState<
+    CustomerChatPeer[]
+  >([]);
+  const [remoteFeedSearchLoading, setRemoteFeedSearchLoading] = useState(false);
+  const [floatingChatHeads, setFloatingChatHeads] = useState<
+    GgFloatingChatHead[]
+  >([]);
   const [connections, setConnections] = useState<GgConnectionRecord[]>([]);
   const [connectionBusyPeerId, setConnectionBusyPeerId] = useState<string | null>(
     null
@@ -1731,6 +1739,57 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     };
   }, [myId, searchText, parsedPhoneSearch.isCompletePhone]);
 
+  // Debounced @handle.gg, name, and Indian demo profile search for Feed search & recommendations
+  useEffect(() => {
+    const trimmed = searchText.trim();
+    if (!myId || trimmed.length < 2) {
+      setRemoteFeedSearchPeers([]);
+      setRemoteFeedSearchLoading(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setRemoteFeedSearchLoading(true);
+    const timer = window.setTimeout(() => {
+      const demoMatches = demoModeEnabled
+        ? api.searchDemoProfiles(trimmed, {
+            limit: 12,
+            excludeIds: twoWayBlockedIdSet,
+            demoEnabled: true,
+          })
+        : [];
+
+      void api
+        .searchGgCustomersByHandleOrName(myId, trimmed, 12)
+        .then((realMatches) => {
+          if (cancelled) return;
+          const seen = new Set<string>();
+          const combined: CustomerChatPeer[] = [];
+          for (const p of [...realMatches, ...demoMatches]) {
+            if (!p?.id || p.id === myId || twoWayBlockedIdSet.has(p.id) || seen.has(p.id)) {
+              continue;
+            }
+            seen.add(p.id);
+            combined.push(sanitizePeerForInspect(p));
+          }
+          setRemoteFeedSearchPeers(combined);
+          setRemoteFeedSearchLoading(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setRemoteFeedSearchPeers(
+            demoMatches.map((p) => sanitizePeerForInspect(p))
+          );
+          setRemoteFeedSearchLoading(false);
+        });
+    }, 260);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [myId, searchText, demoModeEnabled, twoWayBlockedIdSet, sanitizePeerForInspect]);
+
   // Real-time customer connections subscription
   useEffect(() => {
     if (!myId) return;
@@ -1808,20 +1867,47 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               nextUnread > prevUnread &&
               t.lastSenderId !== myId
             ) {
-              const awayFromThread = t.id !== activeThreadIdRef.current;
+              const awayFromThread =
+                t.id !== activeThreadIdRef.current ||
+                bottomTabRef.current !== 'chats' ||
+                Boolean(inspectedPeerRef.current) ||
+                Boolean(featurePanelKeyRef.current);
               const inBg = isGgWindowInBackground();
+              const senderName =
+                t.participantAId === myId
+                  ? t.participantBName || 'Customer'
+                  : t.participantAName || 'Customer';
+              const senderAvatar =
+                t.participantAId === myId
+                  ? t.participantBAvatar
+                  : t.participantAAvatar;
+              const knownSender = directoryByIdRef.current.get(peerIdForThread);
+              const chatHeadPeer: CustomerChatPeer = knownSender
+                ? sanitizePeerForInspect(knownSender)
+                : {
+                    id: peerIdForThread,
+                    name: senderName,
+                    profilePhotoDataUrl: senderAvatar,
+                  };
+
               if (awayFromThread) {
                 hasNewBackgroundIncoming = true;
+                setFloatingChatHeads((prev) => {
+                  const nextHead: GgFloatingChatHead = {
+                    threadId: t.id,
+                    peer: chatHeadPeer,
+                    senderName: chatHeadPeer.savedContactName || chatHeadPeer.name || senderName,
+                    senderAvatar: chatHeadPeer.profilePhotoDataUrl || senderAvatar,
+                    previewText: t.lastMessageText || 'New message',
+                    unreadCount: Math.max(1, nextUnread),
+                    updatedAtMs: Date.now(),
+                    kycVerified: chatHeadPeer.kycVerified,
+                  };
+                  const filtered = prev.filter((h) => h.threadId !== t.id);
+                  return [nextHead, ...filtered].slice(0, 3);
+                });
               }
               if (awayFromThread || inBg) {
-                const senderName =
-                  t.participantAId === myId
-                    ? t.participantBName || 'Customer'
-                    : t.participantAName || 'Customer';
-                const senderAvatar =
-                  t.participantAId === myId
-                    ? t.participantBAvatar
-                    : t.participantAAvatar;
                 showGgIncomingMessageNotification(
                   {
                     threadId: t.id,
@@ -1832,14 +1918,13 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     connectionId: t.connectionId,
                   },
                   () => {
+                    setFloatingChatHeads((prev) =>
+                      prev.filter((h) => h.threadId !== t.id)
+                    );
                     setInboxSubView('main');
                     setBottomTab('chats');
                     setActiveThreadId(t.id);
-                    setActivePeerOverride({
-                      id: peerIdForThread,
-                      name: senderName,
-                      profilePhotoDataUrl: senderAvatar,
-                    });
+                    setActivePeerOverride(chatHeadPeer);
                   }
                 );
               }
@@ -1850,6 +1935,22 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
             playGgIncomingMessageSound();
           }
         }
+        // Clear any floating Chat Heads whose thread now has 0 unread messages
+        const unreadMap = new Map<string, number>();
+        for (const t of nextThreads) {
+          unreadMap.set(t.id, Math.max(0, Number(t.unreadCountByUser?.[myId]) || 0));
+        }
+        setFloatingChatHeads((prev) =>
+          prev
+            .filter((h) => {
+              const unread = unreadMap.get(h.threadId);
+              return unread === undefined || unread > 0;
+            })
+            .map((h) => {
+              const unread = unreadMap.get(h.threadId);
+              return unread !== undefined ? { ...h, unreadCount: unread } : h;
+            })
+        );
         setThreads(nextThreads);
         setThreadsLoading(false);
       },
@@ -1859,7 +1960,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
     );
     return () => unsub();
-  }, [myId, userPrefs.mutedPeerIds, twoWayBlockedIdSet]);
+  }, [myId, userPrefs.mutedPeerIds, twoWayBlockedIdSet, sanitizePeerForInspect]);
 
   // Real-time messages subscription for selected thread (plays chime on new incoming message)
   useEffect(() => {
@@ -4989,6 +5090,64 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     setFeaturePanelKey(section);
   };
 
+  // Live core-subscriber normalized phone -> registered user lookup (re-matches automatically as new users join Firestore)
+  const phoneKeyToLivePeerMap = useMemo(() => {
+    const map = new Map<string, CustomerChatPeer>();
+    for (const peer of directoryById.values()) {
+      if (!peer.id || peer.id === myId) continue;
+      const candidateKeys = new Set<string>();
+      const coreNorm = extractCoreSubscriberDigits(peer.normalizedPhone);
+      if (coreNorm) candidateKeys.add(coreNorm);
+      const normKey = normalizeContactDigitsKey(peer.normalizedPhone);
+      if (normKey) candidateKeys.add(normKey);
+      for (const digits of peer.phoneDigitsList || []) {
+        const coreD = extractCoreSubscriberDigits(digits);
+        if (coreD) candidateKeys.add(coreD);
+        const k = normalizeContactDigitsKey(digits);
+        if (k) candidateKeys.add(k);
+        if (digits.length >= 7) candidateKeys.add(digits);
+      }
+      for (const k of candidateKeys) {
+        if (!map.has(k)) {
+          map.set(k, peer);
+        }
+      }
+    }
+    return map;
+  }, [directoryById, myId]);
+
+  const { matchedRegisteredPhoneContacts, unregisteredPhoneContacts } = useMemo(() => {
+    const matchedMap = new Map<string, CustomerChatPeer>();
+    const unmatchedList: SavedPhoneContactEntry[] = [];
+
+    for (const entry of deviceContacts) {
+      const coreKey = extractCoreSubscriberDigits(entry.phone);
+      const digitsOnly = entry.phone.replace(/\D/g, '');
+      const livePeer =
+        (coreKey ? phoneKeyToLivePeerMap.get(coreKey) : undefined) ||
+        phoneKeyToLivePeerMap.get(entry.normalizedKey) ||
+        (digitsOnly ? phoneKeyToLivePeerMap.get(digitsOnly) : undefined);
+
+      if (livePeer && livePeer.id !== myId) {
+        if (!matchedMap.has(livePeer.id)) {
+          matchedMap.set(livePeer.id, {
+            ...livePeer,
+            savedContactName: entry.name || livePeer.savedContactName,
+          });
+        }
+      } else {
+        unmatchedList.push(entry);
+      }
+    }
+
+    return {
+      matchedRegisteredPhoneContacts: Array.from(matchedMap.values()),
+      unregisteredPhoneContacts: unmatchedList.sort((a, b) =>
+        (a.name || a.phone).localeCompare(b.name || b.phone)
+      ),
+    };
+  }, [deviceContacts, phoneKeyToLivePeerMap, myId]);
+
   // Allowed authors for Stories & Feed (strictly logged-in user + matched/connected contacts only — never public strangers or blocked accounts)
   const { allowedFeedAuthorIds, feedPeersById, feedMatchedPeersList } = useMemo(() => {
     const map = new Map<string, CustomerChatPeer>();
@@ -5007,6 +5166,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     for (const peer of realtimeDirectoryPeers) addPeer(peer);
     for (const peer of directoryPeers) addPeer(peer);
     for (const peer of syncedContacts) addPeer(peer);
+    for (const peer of matchedRegisteredPhoneContacts) addPeer(peer);
     for (const c of connections) {
       if (c.status === 'accepted') {
         const pid = c.requesterId === myId ? c.receiverId : c.requesterId;
@@ -5039,6 +5199,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     realtimeDirectoryPeers,
     directoryPeers,
     syncedContacts,
+    matchedRegisteredPhoneContacts,
     connections,
     threads,
     directoryById,
@@ -5323,64 +5484,6 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
     });
   }, [allThreads, chatFilter, searchText, myId, directoryById]);
 
-  // Live core-subscriber normalized phone -> registered user lookup (re-matches automatically as new users join Firestore)
-  const phoneKeyToLivePeerMap = useMemo(() => {
-    const map = new Map<string, CustomerChatPeer>();
-    for (const peer of directoryById.values()) {
-      if (!peer.id || peer.id === myId) continue;
-      const candidateKeys = new Set<string>();
-      const coreNorm = extractCoreSubscriberDigits(peer.normalizedPhone);
-      if (coreNorm) candidateKeys.add(coreNorm);
-      const normKey = normalizeContactDigitsKey(peer.normalizedPhone);
-      if (normKey) candidateKeys.add(normKey);
-      for (const digits of peer.phoneDigitsList || []) {
-        const coreD = extractCoreSubscriberDigits(digits);
-        if (coreD) candidateKeys.add(coreD);
-        const k = normalizeContactDigitsKey(digits);
-        if (k) candidateKeys.add(k);
-        if (digits.length >= 7) candidateKeys.add(digits);
-      }
-      for (const k of candidateKeys) {
-        if (!map.has(k)) {
-          map.set(k, peer);
-        }
-      }
-    }
-    return map;
-  }, [directoryById, myId]);
-
-  const { matchedRegisteredPhoneContacts, unregisteredPhoneContacts } = useMemo(() => {
-    const matchedMap = new Map<string, CustomerChatPeer>();
-    const unmatchedList: SavedPhoneContactEntry[] = [];
-
-    for (const entry of deviceContacts) {
-      const coreKey = extractCoreSubscriberDigits(entry.phone);
-      const digitsOnly = entry.phone.replace(/\D/g, '');
-      const livePeer =
-        (coreKey ? phoneKeyToLivePeerMap.get(coreKey) : undefined) ||
-        phoneKeyToLivePeerMap.get(entry.normalizedKey) ||
-        (digitsOnly ? phoneKeyToLivePeerMap.get(digitsOnly) : undefined);
-
-      if (livePeer && livePeer.id !== myId) {
-        if (!matchedMap.has(livePeer.id)) {
-          matchedMap.set(livePeer.id, {
-            ...livePeer,
-            savedContactName: entry.name || livePeer.savedContactName,
-          });
-        }
-      } else {
-        unmatchedList.push(entry);
-      }
-    }
-
-    return {
-      matchedRegisteredPhoneContacts: Array.from(matchedMap.values()),
-      unregisteredPhoneContacts: unmatchedList.sort((a, b) =>
-        (a.name || a.phone).localeCompare(b.name || b.phone)
-      ),
-    };
-  }, [deviceContacts, phoneKeyToLivePeerMap, myId]);
-
   const friendAndSyncedPeers = useMemo<CustomerChatPeer[]>(() => {
     const map = new Map<string, CustomerChatPeer>();
     for (const p of syncedContacts) {
@@ -5621,12 +5724,34 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
   activePeerRef.current = activePeer;
   const activeThreadIdRef = useRef(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
+  const directoryByIdRef = useRef(directoryById);
+  directoryByIdRef.current = directoryById;
+  const inspectedPeerRef = useRef(inspectedPeer);
+  inspectedPeerRef.current = inspectedPeer;
+  const featurePanelKeyRef = useRef(featurePanelKey);
+  featurePanelKeyRef.current = featurePanelKey;
   const sidebarTabRef = useRef(sidebarTab);
   sidebarTabRef.current = sidebarTab;
   const inboxSubViewRef = useRef(inboxSubView);
   inboxSubViewRef.current = inboxSubView;
   const bottomTabRef = useRef(bottomTab);
   bottomTabRef.current = bottomTab;
+
+  // Auto-dismiss a Chat Head when the user is actively viewing that 1-on-1 chat
+  useEffect(() => {
+    if (
+      bottomTab === 'chats' &&
+      activeThreadId &&
+      !inspectedPeer &&
+      !featurePanelKey
+    ) {
+      setFloatingChatHeads((prev) =>
+        prev.some((h) => h.threadId === activeThreadId)
+          ? prev.filter((h) => h.threadId !== activeThreadId)
+          : prev
+      );
+    }
+  }, [bottomTab, activeThreadId, inspectedPeer, featurePanelKey]);
   const chatFilterRef = useRef(chatFilter);
   chatFilterRef.current = chatFilter;
   const hasInboxModalRef = useRef(hasInboxModalOpen);
@@ -7751,6 +7876,8 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
                     busyPeerId={connectionBusyPeerId}
                     exactPhoneSearchStatus={exactPhoneSearchStatus}
                     exactPhoneMatchPeer={exactPhoneMatchPeer}
+                    remoteSearchPeers={remoteFeedSearchPeers}
+                    remoteSearchLoading={remoteFeedSearchLoading}
                     searchText={searchText}
                     onSearchTextChange={setSearchText}
                     totalChatUnreadCount={totalUnreadCount}
@@ -11403,6 +11530,29 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
               })()}
             </div>
           </div>,
+          document.body
+        )}
+
+      {/* Messenger-style Floating Draggable Chat Heads */}
+      {typeof document !== 'undefined' &&
+        floatingChatHeads.length > 0 &&
+        callPhase === 'idle' &&
+        createPortal(
+          <GgChatHead
+            heads={floatingChatHeads}
+            onOpenHead={(head) => {
+              setFloatingChatHeads((prev) =>
+                prev.filter((h) => h.threadId !== head.threadId)
+              );
+              void handleOpenDirectChat(head.peer);
+            }}
+            onDismissHead={(threadId) =>
+              setFloatingChatHeads((prev) =>
+                prev.filter((h) => h.threadId !== threadId)
+              )
+            }
+            onDismissAll={() => setFloatingChatHeads([])}
+          />,
           document.body
         )}
 

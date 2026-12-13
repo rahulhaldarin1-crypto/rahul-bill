@@ -1148,6 +1148,18 @@ export const api = {
     return firestoreService.findGgMessagePeerByHandleOrId(excludeClientId, rawInput);
   },
 
+  searchGgCustomersByHandleOrName(
+    excludeClientId: string,
+    rawQuery: string,
+    maxResults = 12
+  ) {
+    return firestoreService.searchGgCustomersByHandleOrName(
+      excludeClientId,
+      rawQuery,
+      maxResults
+    );
+  },
+
   fetchBoostedProducts() {
     return firestoreService.fetchBoostedProducts();
   },
@@ -1582,6 +1594,13 @@ export const api = {
 
   fetchDemoProfileById(profileId: string, demoEnabled: boolean) {
     return firestoreService.fetchDemoProfileById(profileId, demoEnabled);
+  },
+
+  searchDemoProfiles(
+    rawQuery: string,
+    params: { limit?: number; excludeIds?: Set<string>; demoEnabled: boolean }
+  ) {
+    return firestoreService.searchDemoProfiles(rawQuery, params);
   },
 };
 

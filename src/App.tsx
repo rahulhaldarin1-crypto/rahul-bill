@@ -17,6 +17,7 @@ import {
 } from './firebase';
 import { type PluginListenerHandle } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
+import { DEMO_TOTAL_COUNT } from './utils/ggDemoPool';
 import { AdminLockView } from './components/AdminLockView';
 import { ApkUpdateModal } from './components/ApkUpdateModal';
 import { AppBackground } from './components/AppBackground';
@@ -1740,7 +1741,7 @@ export default function App() {
       setDemoEnabled(updated.demoEnabled);
       showToast(
         updated.demoEnabled
-          ? 'GG MESSAGE Demo Mode turned ON (3,000 profiles active in Feed).'
+          ? `GG MESSAGE Demo Mode turned ON (${DEMO_TOTAL_COUNT.toLocaleString()} Indian profiles active in Feed).`
           : 'GG MESSAGE Demo Mode turned OFF (demo profiles hidden).'
       );
     } catch (err) {

@@ -415,7 +415,7 @@ export const GgQrCardModal: React.FC<GgQrCardModalProps> = ({
       const peer = await api.findGgMessagePeerByHandleOrId(customer.id, clean);
       if (!peer) {
         setScanError(
-          `No registered GG MESSAGE profile matched "${clean.slice(0, 60)}". Check the QR code, @handle.top, or ID and retry.`
+          `No registered GG MESSAGE profile matched "${clean.slice(0, 60)}". Check the QR code, @handle.gg, or ID and retry.`
         );
         return;
       }
@@ -794,7 +794,7 @@ export const GgQrCardModal: React.FC<GgQrCardModalProps> = ({
                   type="text"
                   value={manualCodeInput}
                   onChange={(e) => setManualCodeInput(e.target.value)}
-                  placeholder="Or paste @handle.top, ID, or QR link"
+                  placeholder="Or paste @handle.gg, ID, or QR link"
                   className="flex-1 min-w-0 rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-xs text-[#111b21] placeholder:text-[#667781] focus:border-[#0F4C5C] focus:outline-none"
                 />
                 <button
@@ -1834,7 +1834,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
         <div>
           <h4 className="text-sm font-bold text-[#111b21]">Profile Details</h4>
           <p className="text-xs text-[#667781]">
-            Edit your display name, unique .top handle, and contact address
+            Edit your display name, unique .gg handle, and contact address
           </p>
         </div>
 
@@ -1868,7 +1868,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
 
           <div>
             <label className="block text-xs font-semibold text-[#374151] mb-1">
-              Handle (.top)
+              Handle (.gg)
             </label>
             <input
               type="text"
@@ -1877,7 +1877,7 @@ export const GgProfileEditorForm: React.FC<GgProfileEditorFormProps> = ({
               onBlur={() =>
                 setHandleDraft(formatGgHandle(handleDraft, nameDraft, customer.id))
               }
-              placeholder="@username.top"
+              placeholder="@username.gg"
               className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0F4C5C] focus:border-[#0F4C5C] focus:outline-none"
             />
           </div>

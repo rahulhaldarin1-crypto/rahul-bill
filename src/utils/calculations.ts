@@ -2422,7 +2422,9 @@ export function formatGgHandle(
     .toLowerCase()
     .replace(/^@+/, '');
 
-  if (base.endsWith('.top')) {
+  if (base.endsWith('.gg')) {
+    base = base.slice(0, -3);
+  } else if (base.endsWith('.top')) {
     base = base.slice(0, -4);
   }
 
@@ -2446,7 +2448,7 @@ export function formatGgHandle(
     slug = [fromName || 'gg_user', idSuffix].filter(Boolean).join('_');
   }
 
-  return `@${slug}.top`;
+  return `@${slug}.gg`;
 }
 
 export function deriveDefaultGgHandle(customer?: {
@@ -2454,7 +2456,7 @@ export function deriveDefaultGgHandle(customer?: {
   name?: string;
   ggHandle?: string;
 } | null): string {
-  if (!customer) return '@gg_user.top';
+  if (!customer) return '@gg_user.gg';
   if (customer.ggHandle && String(customer.ggHandle).trim()) {
     return formatGgHandle(customer.ggHandle, customer.name, customer.id);
   }
@@ -2473,7 +2475,7 @@ export function deriveDefaultGgHandle(customer?: {
       ? `${cleanName}_${idTail}`
       : cleanName
     : `gg_user_${idTail || '01'}`;
-  return `@${slug}.top`;
+  return `@${slug}.gg`;
 }
 
 

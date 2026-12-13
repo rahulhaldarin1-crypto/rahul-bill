@@ -1859,11 +1859,11 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => openComposer('reel', true)}
+            onClick={() => setPostsTabFilter('reels')}
             className="min-h-[38px] rounded-xl hover:bg-[#FFF5F8] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#111b21] cursor-pointer"
           >
             <Clapperboard className="w-4 h-4 text-[#EC5A87]" />
-            <span>Add Reel Video</span>
+            <span>Reels (Upcoming)</span>
           </button>
         </div>
 
@@ -1897,11 +1897,33 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
           })}
         </div>
 
-        {ownPosts.length === 0 ? (
+        {postsTabFilter === 'reels' ? (
+          <div className="rounded-2xl border border-[#F4C4D5] bg-gradient-to-br from-[#FFF7FA] via-white to-[#EEF5FF] p-6 text-center space-y-2.5">
+            <div className="w-12 h-12 rounded-2xl bg-[#FCE7EF] text-[#EC5A87] flex items-center justify-center mx-auto">
+              <Clapperboard className="w-6 h-6" />
+            </div>
+            <div className="inline-block rounded-full bg-[#1877F2]/10 text-[#1877F2] px-3 py-0.5 text-[11px] font-bold tracking-wide uppercase">
+              Upcoming
+            </div>
+            <div className="text-sm font-bold text-[#111b21]">
+              Reels — Upcoming
+            </div>
+            <p className="text-xs text-[#667781] max-w-xs mx-auto leading-relaxed">
+              Short video Reels are coming soon to GG MESSAGE. Stay tuned for music, clips, and creator updates!
+            </p>
+            <button
+              type="button"
+              onClick={() => setPostsTabFilter('all')}
+              className="mt-1 inline-flex items-center justify-center rounded-xl bg-[#EC5A87] px-4 py-2 text-xs font-bold text-white hover:bg-[#D94674] cursor-pointer"
+            >
+              Back to Posts
+            </button>
+          </div>
+        ) : ownPosts.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-6 text-center space-y-1.5">
             <Clapperboard className="w-7 h-7 text-[#94A3B8] mx-auto" />
             <div className="text-xs font-bold text-[#111b21]">
-              No {postsTabFilter === 'reels' ? 'Reels' : 'posts'} shared yet
+              No posts shared yet
             </div>
             <p className="text-[11px] text-[#667781]">
               Anything you share here also appears in your friends&apos; Feed.
@@ -2514,7 +2536,7 @@ export const GgToolsProfileHub: React.FC<GgToolsProfileHubProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-[#374151] mb-1">
-                      Handle (.top)
+                      Handle (.gg)
                     </label>
                     <input
                       type="text"
