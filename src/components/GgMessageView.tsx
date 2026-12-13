@@ -3302,7 +3302,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
 
     if (targetPeer.isDemo || isDemoEntityId(targetPeer.id)) {
       setChatToast(
-        `Live ${mode === 'video' ? 'video' : 'audio'} calls are available with registered GG MESSAGE users. ${targetPeer.name} is a demo profile.`
+        `${targetPeer.name} is currently unavailable for live ${mode === 'video' ? 'video' : 'audio'} calls.`
       );
       return;
     }
@@ -3879,7 +3879,7 @@ export const GgMessageView: React.FC<GgMessageViewProps> = ({
       }
       const isDemoPeer = Boolean(peer.isDemo || isDemoEntityId(peer.id));
       if (isDemoPeer && !demoModeEnabled) {
-        setChatToast('Demo profiles are currently turned off.');
+        setChatToast('This profile is currently unavailable.');
         return;
       }
 
